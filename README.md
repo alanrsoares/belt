@@ -83,6 +83,8 @@ belt/
 | **`belt-pr`** (`belt pr`) | Terminal-friendly, visually compelling GitHub pull request overview & media uploader (infers PR from current git cwd by default) | `belt-pr`<br>`belt pr 142`<br>`belt-pr -c`<br>`belt-pr --checks --files`<br>`belt pr attach demo.png` |
 | **`belt`** | Runs any belt tool by name and serves every tool as a stdio MCP server | `belt jwt <TOKEN>`<br>`belt mcp` |
 
+`belt pr attach` needs Git ≥ 2.42 (`git worktree add --orphan`) and `gh`. It pushes media to a dedicated branch (default `pr-assets`, never the PR's head or base) on the remote that points at the PR's repository, then embeds it in the PR body. Images embed inline; video embeds as a link unless `--mp4-to-gif` (needs `ffmpeg`) turns it into a GIF. `-R` requires an explicit `TARGET`.
+
 ### `belt` as an MCP server
 
 `belt mcp` speaks MCP over stdio. It exposes:

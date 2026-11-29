@@ -70,6 +70,7 @@ USAGE
     belt-pr feat/auth                    # PR for branch feat/auth
     belt-pr https://github.com/o/r/pull/1
     belt-pr 142 -R owner/repo            # PR in another repository
+    belt-pr view attach                  # PR for a branch named `attach` or `view`
     belt-pr -c                           # compact one-screen summary
     belt-pr --checks --files             # expand all checks and changed files
     belt-pr attach demo.png              # upload media and embed in PR body
@@ -77,6 +78,9 @@ USAGE
 
 SUBCOMMANDS
     attach [TARGET] <FILE>    upload screenshot/GIF/video to a branch and embed in PR
+                              (-R requires TARGET; images embed inline, video as a link
+                              unless --mp4-to-gif)
+    view [TARGET]             explicit view form; frees the branch name `attach`
 
 OPTIONS
     -R, --repo <OWNER/REPO>   select repository ([HOST/]OWNER/REPO)
@@ -133,6 +137,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
     let mut cursor = ArgCursor::new(args.into_iter());
     let mut p = Parsed::default();
     let mut is_attach = false;
+    let mut is_view = false;
     let mut attach_positionals: Vec<String> = Vec::new();
     let mut section = DEFAULT_SECTION.to_string();
     let mut branch = DEFAULT_BRANCH.to_string();
@@ -197,6 +202,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
                 if val.trim().is_empty() {
                     return Err("--section cannot be empty".to_string());
                 }
+                if val.contains(['\n', '\r']) {
+                    return Err("--section must be a single line".to_string());
+                }
                 section = val;
             }
             "--branch" => {
@@ -227,7 +235,11 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
             }
             s if s.starts_with('-') => return Err(format!("unknown flag: {s}")),
             s => {
-                if !is_attach && p.target.is_none() && s == "attach" {
+                if !is_attach && !is_view && p.target.is_none() && s == "view" {
+                    is_view = true;
+                    continue;
+                }
+                if !is_attach && !is_view && p.target.is_none() && s == "attach" {
                     if p.compact
                         || p.hud
                         || p.all_files
@@ -267,6 +279,11 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
             }
             _ => unreachable!(),
         };
+        if p.repo.is_some() && p.target.is_none() {
+            return Err(
+                "`attach` with --repo requires a TARGET (PR number, branch or URL)".to_string(),
+            );
+        }
         p.action = Action::Attach(AttachOpts {
             file,
             section,
@@ -430,5 +447,20 @@ mod tests {
         assert!(parse(args(&["--hud", "attach", "a.png"])).is_err());
         assert!(parse(args(&["--comment"])).is_err());
         assert!(parse(args(&["--mp4-to-gif"])).is_err());
+        assert!(parse(args(&["attach", "a.png", "--section", "a\nb"])).is_err());
+        assert!(parse(args(&["attach", "a.png", "-R", "acme/app"])).is_err());
+    }
+
+    #[test]
+    fn view_subcommand_frees_attach_branch_name() {
+        let p = parse(args(&["view", "attach"])).unwrap();
+        assert_eq!(p.action, Action::View);
+        assert_eq!(p.target.as_deref(), Some("attach"));
+
+        let w = parse(args(&["view", "attach", "--web"])).unwrap();
+        assert_eq!(w.action, Action::Web);
+        assert_eq!(w.target.as_deref(), Some("attach"));
+
+        assert_eq!(parse(args(&["view"])).unwrap().target, None);
     }
 }

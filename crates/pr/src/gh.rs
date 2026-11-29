@@ -349,6 +349,15 @@ pub struct PrRef {
     pub owner: String,
     pub repo: String,
     pub number: u64,
+    pub head_ref: String,
+    pub base_ref: String,
+}
+
+impl PrRef {
+    /// `HOST/OWNER/REPO`, accepted by `gh --repo`.
+    pub fn repo_spec(&self) -> String {
+        format!("{}/{}/{}", self.host, self.owner, self.repo)
+    }
 }
 
 fn gh_not_found_err(e: io::Error) -> String {
@@ -425,11 +434,12 @@ fn run_gh_with_stdin(args: &[String], input: &str, label: &str) -> Result<(), St
         .spawn()
         .map_err(gh_not_found_err)?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(input.as_bytes())
-            .map_err(|e| format!("failed to write stdin to `{label}`: {e}"))?;
-    }
+    // Keep the write result, close stdin and reap the child before reporting:
+    // an early-exiting `gh` surfaces as a broken pipe, and its stderr is the real error.
+    let write_result = child
+        .stdin
+        .take()
+        .map(|mut stdin| stdin.write_all(input.as_bytes()));
 
     let output = child
         .wait_with_output()
@@ -443,10 +453,13 @@ fn run_gh_with_stdin(args: &[String], input: &str, label: &str) -> Result<(), St
             stderr
         });
     }
+    if let Some(Err(e)) = write_result {
+        return Err(format!("failed to write stdin to `{label}`: {e}"));
+    }
     Ok(())
 }
 
-/// Parse `gh pr view --json number,url` output into a [`PrRef`].
+/// Parse `gh pr view --json number,url,headRefName,baseRefName` output into a [`PrRef`].
 pub fn parse_pr_ref_json(raw: &str) -> Result<PrRef, String> {
     let root = parse(raw).map_err(|e| format!("failed to parse `gh pr view` JSON: {e}"))?;
     let url = root
@@ -455,11 +468,19 @@ pub fn parse_pr_ref_json(raw: &str) -> Result<PrRef, String> {
         .ok_or_else(|| "missing `url` in `gh pr view` response".to_string())?;
     let (host, owner, repo, number) =
         parse_pr_url(url).ok_or_else(|| format!("cannot parse PR URL: {url}"))?;
+    let ref_name = |key: &str| {
+        root.get(key)
+            .and_then(JsonValue::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("missing `{key}` in `gh pr view` response"))
+    };
     Ok(PrRef {
         host: host.to_string(),
         owner: owner.to_string(),
         repo: repo.to_string(),
         number,
+        head_ref: ref_name("headRefName")?,
+        base_ref: ref_name("baseRefName")?,
     })
 }
 
@@ -475,7 +496,7 @@ pub fn parse_pr_body_json(raw: &str) -> Result<String, String> {
 
 /// Resolve host, owner, repo, and number for a PR via `gh pr view`.
 pub fn fetch_pr_ref(target: Option<&str>, repo: Option<&str>) -> Result<PrRef, String> {
-    let args = build_view_fields_args(target, repo, "number,url");
+    let args = build_view_fields_args(target, repo, "number,url,headRefName,baseRefName");
     let raw = run_gh_stdout(&args, "gh pr view")?;
     parse_pr_ref_json(&raw)
 }
@@ -635,8 +656,10 @@ mod tests {
 
     #[test]
     fn parses_pr_ref_and_body_json() {
-        let pr = parse_pr_ref_json(r#"{"number":42,"url":"https://github.com/acme/app/pull/42"}"#)
-            .unwrap();
+        let pr = parse_pr_ref_json(
+            r#"{"number":42,"url":"https://github.com/acme/app/pull/42","headRefName":"feat/x","baseRefName":"main"}"#,
+        )
+        .unwrap();
         assert_eq!(
             pr,
             PrRef {
@@ -644,8 +667,12 @@ mod tests {
                 owner: "acme".to_string(),
                 repo: "app".to_string(),
                 number: 42,
+                head_ref: "feat/x".to_string(),
+                base_ref: "main".to_string(),
             }
         );
+        assert_eq!(pr.repo_spec(), "github.com/acme/app");
+        assert!(parse_pr_ref_json(r#"{"url":"https://github.com/acme/app/pull/42"}"#).is_err());
 
         assert_eq!(parse_pr_body_json(r#"{"body":"hello"}"#).unwrap(), "hello");
         assert_eq!(parse_pr_body_json(r#"{"body":null}"#).unwrap(), "");

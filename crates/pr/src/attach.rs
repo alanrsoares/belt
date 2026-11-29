@@ -19,15 +19,25 @@ pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "webm"];
 
 const FFMPEG_FILTER: &str = "fps=8,scale=1080:-1:flags=lanczos";
 
+/// Re-read attempts when the PR body changes between our read and our write.
+const BODY_WRITE_ATTEMPTS: usize = 3;
+
+/// Namespace for the per-invocation refs that hold a fetched asset branch.
+const TEMP_REF_PREFIX: &str = "refs/belt-pr-attach";
+
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn unique_temp_path(prefix: &str) -> PathBuf {
+fn unique_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{seq}", std::process::id()))
+    format!("{}-{nanos}-{seq}", std::process::id())
+}
+
+fn unique_temp_path(prefix: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("{prefix}-{}", unique_id()))
 }
 
 struct TempDirGuard {
@@ -37,7 +47,9 @@ struct TempDirGuard {
 impl TempDirGuard {
     fn create(prefix: &str) -> Result<Self, String> {
         let path = unique_temp_path(prefix);
-        fs::create_dir_all(&path)
+        // `create_dir` (not `_all`) fails on an existing path, so the guard
+        // only ever removes a directory this invocation created.
+        fs::create_dir(&path)
             .map_err(|e| format!("failed to create temp directory {}: {e}", path.display()))?;
         Ok(Self { path })
     }
@@ -53,10 +65,22 @@ impl Drop for TempDirGuard {
     }
 }
 
+fn quiet_git(repo_root: &Path, args: &[&str]) {
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 struct WorktreeGuard {
     repo_root: PathBuf,
     worktree_dir: PathBuf,
     temp_branch: Option<String>,
+    temp_ref: Option<String>,
     created: bool,
 }
 
@@ -66,6 +90,7 @@ impl WorktreeGuard {
             repo_root,
             worktree_dir,
             temp_branch: None,
+            temp_ref: None,
             created: false,
         }
     }
@@ -73,38 +98,21 @@ impl WorktreeGuard {
 
 impl Drop for WorktreeGuard {
     fn drop(&mut self) {
+        // Only tear down what this invocation created.
         if self.created {
-            let _ = Command::new("git")
-                .arg("-C")
-                .arg(&self.repo_root)
-                .args(["worktree", "remove", "--force"])
-                .arg(&self.worktree_dir)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-        if self.worktree_dir.exists() {
-            let _ = fs::remove_dir_all(&self.worktree_dir);
+            let dir = self.worktree_dir.to_string_lossy();
+            quiet_git(&self.repo_root, &["worktree", "remove", "--force", &dir]);
+            if self.worktree_dir.exists() {
+                let _ = fs::remove_dir_all(&self.worktree_dir);
+            }
         }
         if let Some(ref branch) = self.temp_branch {
-            let _ = Command::new("git")
-                .arg("-C")
-                .arg(&self.repo_root)
-                .args(["branch", "-D", branch])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            quiet_git(&self.repo_root, &["branch", "-D", branch]);
         }
-        let _ = Command::new("git")
-            .arg("-C")
-            .arg(&self.repo_root)
-            .args(["worktree", "prune"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        if let Some(ref temp_ref) = self.temp_ref {
+            quiet_git(&self.repo_root, &["update-ref", "-d", temp_ref]);
+        }
+        quiet_git(&self.repo_root, &["worktree", "prune"]);
     }
 }
 
@@ -170,15 +178,29 @@ pub fn sanitize_stem(raw: &str) -> String {
     }
 }
 
-/// Build the published asset filename: `pr-<number>-<sanitized-stem>.<ext>`.
-pub fn asset_filename(pr_number: u64, source: &Path, ext: &str) -> String {
+/// 32-bit FNV-1a-folded digest of `bytes`, as 8 hex chars. Not cryptographic:
+/// it only has to tell two different uploads apart in a filename.
+pub fn content_digest(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{:08x}", (h ^ (h >> 32)) as u32)
+}
+
+/// Build the published asset filename: `pr-<number>-<stem>-<digest>.<ext>`.
+///
+/// The digest keeps different bytes under the same stem at different URLs, so
+/// attaching a new `demo.png` never rewrites an earlier embed.
+pub fn asset_filename(pr_number: u64, source: &Path, ext: &str, digest: &str) -> String {
     let stem = source
         .file_stem()
         .and_then(|s| s.to_str())
         .map(sanitize_stem)
         .unwrap_or_else(|| "media".to_string());
     let ext = ext.to_ascii_lowercase();
-    format!("pr-{pr_number}-{stem}.{ext}")
+    format!("pr-{pr_number}-{stem}-{digest}.{ext}")
 }
 
 /// Build a safe markdown alt text from the source file stem.
@@ -202,17 +224,42 @@ pub fn alt_text(source: &Path, fallback: &str) -> String {
     }
 }
 
+/// Percent-encode each `/`-separated segment so `#`, `?`, spaces etc. in a
+/// branch name stay path data instead of becoming URL syntax.
+fn encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 /// Build the raw GitHub blob URL for an uploaded asset.
 pub fn asset_url(pr: &PrRef, branch: &str, filename: &str) -> String {
     format!(
-        "https://{}/{}/{}/blob/{branch}/{filename}?raw=true",
-        pr.host, pr.owner, pr.repo
+        "https://{}/{}/{}/blob/{}/{filename}?raw=true",
+        pr.host,
+        pr.owner,
+        pr.repo,
+        encode_path(branch)
     )
 }
 
-/// Build the markdown image embed for an uploaded asset.
-pub fn markdown_embed(alt: &str, url: &str) -> String {
-    format!("![{alt}]({url})")
+/// Build the markdown embed for an uploaded asset.
+///
+/// Images embed inline. Video is a plain link: GitHub does not render a video
+/// from `![]()`, so an image embed would show as a broken image.
+pub fn markdown_embed(alt: &str, url: &str, is_video: bool) -> String {
+    if is_video {
+        format!("[{alt}]({url})")
+    } else {
+        format!("![{alt}]({url})")
+    }
 }
 
 fn extract_embed_url(embed: &str) -> Option<&str> {
@@ -222,13 +269,41 @@ fn extract_embed_url(embed: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
-fn is_fence_delimiter(trimmed: &str) -> Option<char> {
-    if trimmed.starts_with("```") {
-        Some('`')
-    } else if trimmed.starts_with("~~~") {
-        Some('~')
-    } else {
-        None
+#[derive(Clone, Copy)]
+struct Fence {
+    ch: char,
+    len: usize,
+}
+
+/// Advance `state` over one trimmed line. Returns true if the line is a fence
+/// delimiter. A fence closes only on the same character, at least as long as
+/// the opener, with nothing after it (CommonMark).
+fn step_fence(state: &mut Option<Fence>, trimmed: &str) -> bool {
+    let Some(ch) = trimmed.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+        return false;
+    };
+    let len = trimmed.chars().take_while(|&c| c == ch).count();
+    if len < 3 {
+        return false;
+    }
+    let rest = &trimmed[len..];
+    match *state {
+        Some(open) => {
+            if open.ch == ch && len >= open.len && rest.trim().is_empty() {
+                *state = None;
+                true
+            } else {
+                false
+            }
+        }
+        None => {
+            // A backtick fence's info string may not contain a backtick.
+            if ch == '`' && rest.contains('`') {
+                return false;
+            }
+            *state = Some(Fence { ch, len });
+            true
+        }
     }
 }
 
@@ -236,33 +311,37 @@ fn is_level1_or_2_heading(trimmed: &str) -> bool {
     trimmed.starts_with("# ") || trimmed.starts_with("## ")
 }
 
+/// A line that is nothing but a markdown image/link ending in `(url)`.
+fn is_standalone_embed_of(line: &str, url_needle: &str) -> bool {
+    let t = line.trim();
+    (t.starts_with("![") || t.starts_with('[')) && t.ends_with(url_needle)
+}
+
+const UNCLOSED_FENCE: &str = "PR body has an unclosed code fence; fix it or use `--comment`";
+
 /// Splice `embed` into the `## <section>` block of a PR markdown body.
 ///
 /// - Creates `## <section>` at the end of the body if it does not exist.
-/// - If `## <section>` already exists, updates any line referencing the same URL
-///   in place (idempotent re-attach) or appends `embed` inside that section while
-///   preserving surrounding sections.
-/// - Ignores headings inside fenced code blocks.
-pub fn splice_markdown_section(body: &str, section: &str, embed: &str) -> String {
+/// - If `## <section>` already exists, replaces a standalone embed of the same
+///   URL in place (idempotent re-attach) or appends `embed` inside that section
+///   while preserving surrounding sections.
+/// - Ignores headings and embeds inside fenced code blocks.
+/// - Fails rather than append inside an unclosed code fence.
+pub fn splice_markdown_section(body: &str, section: &str, embed: &str) -> Result<String, String> {
     let normalized = body.replace("\r\n", "\n");
     let target_heading = format!("## {}", section.trim());
 
     if normalized.trim().is_empty() {
-        return format!("{target_heading}\n\n{embed}\n");
+        return Ok(format!("{target_heading}\n\n{embed}\n"));
     }
 
     let lines: Vec<&str> = normalized.lines().collect();
-    let mut fence: Option<char> = None;
+    let mut fence: Option<Fence> = None;
     let mut section_start: Option<usize> = None;
 
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-        if let Some(delim) = is_fence_delimiter(trimmed) {
-            match fence {
-                Some(open) if open == delim => fence = None,
-                None => fence = Some(delim),
-                _ => {}
-            }
+        if step_fence(&mut fence, trimmed) {
             continue;
         }
         if fence.is_none() && trimmed == target_heading {
@@ -272,26 +351,27 @@ pub fn splice_markdown_section(body: &str, section: &str, embed: &str) -> String
     }
 
     let Some(start) = section_start else {
+        if fence.is_some() {
+            return Err(UNCLOSED_FENCE.to_string());
+        }
         let trimmed_body = normalized.trim_end();
-        return format!("{trimmed_body}\n\n{target_heading}\n\n{embed}\n");
+        return Ok(format!("{trimmed_body}\n\n{target_heading}\n\n{embed}\n"));
     };
 
     let mut end = lines.len();
     fence = None;
     for (idx, line) in lines.iter().enumerate().skip(start + 1) {
         let trimmed = line.trim();
-        if let Some(delim) = is_fence_delimiter(trimmed) {
-            match fence {
-                Some(open) if open == delim => fence = None,
-                None => fence = Some(delim),
-                _ => {}
-            }
+        if step_fence(&mut fence, trimmed) {
             continue;
         }
         if fence.is_none() && is_level1_or_2_heading(trimmed) {
             end = idx;
             break;
         }
+    }
+    if fence.is_some() {
+        return Err(UNCLOSED_FENCE.to_string());
     }
 
     // Trim leading/trailing blank lines inside the matched section.
@@ -311,11 +391,14 @@ pub fn splice_markdown_section(body: &str, section: &str, embed: &str) -> String
         .collect();
 
     let mut replaced = false;
+    let mut in_fence: Option<Fence> = None;
     for line in &mut section_lines {
-        if line.trim() == embed
-            || url_needle
-                .as_deref()
-                .is_some_and(|needle| line.contains(needle))
+        if step_fence(&mut in_fence, line.trim()) || in_fence.is_some() {
+            continue;
+        }
+        if url_needle
+            .as_deref()
+            .is_some_and(|needle| is_standalone_embed_of(line, needle))
         {
             *line = embed.to_string();
             replaced = true;
@@ -355,7 +438,7 @@ pub fn splice_markdown_section(body: &str, section: &str, embed: &str) -> String
     }
 
     out.push('\n');
-    out
+    Ok(out)
 }
 
 fn run_git(repo: &Path, args: &[&str]) -> Result<String, String> {
@@ -390,7 +473,63 @@ fn find_repo_root() -> Result<PathBuf, String> {
         std::env::current_dir().map_err(|e| format!("failed to read current directory: {e}"))?;
     let root = run_git(&cwd, &["rev-parse", "--show-toplevel"])
         .map_err(|e| format!("`attach` must be run inside a git repository: {e}"))?;
-    Ok(PathBuf::from(root.trim()))
+    // Strip only git's line terminator: spaces are legal at the end of a path.
+    Ok(PathBuf::from(root.trim_end_matches(['\n', '\r'])))
+}
+
+/// Split a git remote URL into lowercase `(host, owner, repo)`.
+///
+/// Handles `https://host/o/r(.git)`, `ssh://git@host(:port)/o/r.git` and the
+/// scp form `git@host:o/r.git`.
+fn remote_slug(url: &str) -> Option<(String, String, String)> {
+    let url = url.trim();
+    let (authority, path) = if let Some((_, rest)) = url.split_once("://") {
+        rest.split_once('/')?
+    } else {
+        url.split_once(':')?
+    };
+    let host = authority.rsplit('@').next()?;
+    let host = if url.contains("://") {
+        host.split(':').next()?
+    } else {
+        host
+    };
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, repo) = path.split_once('/')?;
+    if host.is_empty() || owner.is_empty() || repo.is_empty() || repo.contains('/') {
+        return None;
+    }
+    Some((
+        host.to_ascii_lowercase(),
+        owner.to_ascii_lowercase(),
+        repo.to_ascii_lowercase(),
+    ))
+}
+
+/// Pick the git remote whose push URL is the PR's repository, preferring `origin`.
+fn select_remote(repo_root: &Path, pr: &PrRef) -> Result<String, String> {
+    let want = (
+        pr.host.to_ascii_lowercase(),
+        pr.owner.to_ascii_lowercase(),
+        pr.repo.to_ascii_lowercase(),
+    );
+    let listing = run_git(repo_root, &["remote"])?;
+    let mut names: Vec<&str> = listing.lines().map(str::trim).collect();
+    names.sort_by_key(|n| *n != "origin");
+
+    for name in names.into_iter().filter(|n| !n.is_empty()) {
+        let Ok(url) = run_git(repo_root, &["remote", "get-url", "--push", name]) else {
+            continue;
+        };
+        if remote_slug(&url).as_ref() == Some(&want) {
+            return Ok(name.to_string());
+        }
+    }
+    Err(format!(
+        "no git remote points at {}; run from a clone of that repository",
+        pr.repo_spec()
+    ))
 }
 
 fn run_ffmpeg(args: &[&str]) -> Result<(), String> {
@@ -449,13 +588,19 @@ pub fn transcode_to_gif(input: &Path, work_dir: &Path) -> Result<PathBuf, String
     Ok(gif_path)
 }
 
-/// Publish `src_file` to `origin/<branch>` as `dest_filename` using a temporary
+/// Publish `src_file` to `<remote>/<branch>` as `dest_filename` using a temporary
 /// `git worktree` that is always cleaned up on drop.
 ///
+/// The existing branch is fetched into an operation-specific ref (never
+/// `FETCH_HEAD`, which any concurrent fetch can overwrite) and pushed back
+/// without force, so a concurrent remote change makes the push fail instead of
+/// being overwritten.
+///
 /// Returns `Ok(true)` if a new commit was pushed, or `Ok(false)` if the exact
-/// file contents were already present on `origin/<branch>`.
+/// file contents were already present on `<remote>/<branch>`.
 pub fn publish_to_branch(
     repo_root: &Path,
+    remote: &str,
     branch: &str,
     src_file: &Path,
     dest_filename: &str,
@@ -469,22 +614,20 @@ pub fn publish_to_branch(
     let mut guard = WorktreeGuard::new(repo_root.to_path_buf(), wt_dir.clone());
 
     let remote_ref = format!("refs/heads/{branch}");
-    let remote_check = run_git(repo_root, &["ls-remote", "--heads", "origin", &remote_ref])?;
+    let remote_check = run_git(repo_root, &["ls-remote", "--heads", remote, &remote_ref])?;
 
     if !remote_check.trim().is_empty() {
-        run_git(repo_root, &["fetch", "origin", branch])?;
+        let temp_ref = format!("{TEMP_REF_PREFIX}/{}", unique_id());
+        let refspec = format!("{remote_ref}:{temp_ref}");
+        run_git(repo_root, &["fetch", remote, &refspec])?;
+        guard.temp_ref = Some(temp_ref.clone());
         run_git(
             repo_root,
-            &["worktree", "add", "--detach", &wt_str, "FETCH_HEAD"],
+            &["worktree", "add", "--detach", &wt_str, &temp_ref],
         )?;
         guard.created = true;
     } else {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp_branch = format!("belt-pr-attach-{}-{nanos}-{seq}", std::process::id());
+        let temp_branch = format!("belt-pr-attach-{}", unique_id());
         run_git(
             repo_root,
             &["worktree", "add", "--orphan", "-b", &temp_branch, &wt_str],
@@ -494,6 +637,12 @@ pub fn publish_to_branch(
     }
 
     let dest_path = wt_dir.join(dest_filename);
+    // The branch may already hold a symlink at this name; `copy` would write
+    // through it, so drop the entry first.
+    if fs::symlink_metadata(&dest_path).is_ok() {
+        fs::remove_file(&dest_path)
+            .map_err(|e| format!("failed to replace {}: {e}", dest_path.display()))?;
+    }
     fs::copy(src_file, &dest_path).map_err(|e| {
         format!(
             "failed to copy {} to {}: {e}",
@@ -519,10 +668,34 @@ pub fn publish_to_branch(
     let commit_msg = format!("Attach {dest_filename} for PR #{pr_number}");
     run_git(&wt_dir, &["commit", "--no-verify", "-m", &commit_msg])?;
 
-    let push_spec = format!("HEAD:refs/heads/{branch}");
-    run_git(&wt_dir, &["push", "origin", &push_spec])?;
+    let push_spec = format!("HEAD:{remote_ref}");
+    run_git(&wt_dir, &["push", remote, &push_spec])?;
 
     Ok(true)
+}
+
+/// Splice `embed` into the PR body, re-reading just before the write so an edit
+/// made in between (e.g. a bot rewriting its summary block) is not clobbered.
+/// `gh` has no conditional edit, so a small window remains; after
+/// [`BODY_WRITE_ATTEMPTS`] changing reads we give up and point at `--comment`.
+fn embed_into_body(
+    selector: &str,
+    repo_spec: &str,
+    section: &str,
+    embed: &str,
+) -> Result<(), String> {
+    let (t, r) = (Some(selector), Some(repo_spec));
+    for _ in 0..BODY_WRITE_ATTEMPTS {
+        let before = gh::fetch_pr_body(t, r)?;
+        let updated = splice_markdown_section(&before, section, embed)?;
+        if gh::fetch_pr_body(t, r)? != before {
+            continue;
+        }
+        return gh::edit_pr_body(t, r, &updated);
+    }
+    Err(format!(
+        "PR body kept changing during {BODY_WRITE_ATTEMPTS} attempts; retry or use `--comment`"
+    ))
 }
 
 /// Execute `belt-pr attach`.
@@ -537,6 +710,19 @@ pub fn run_attach(
     let repo_root = find_repo_root()?;
     let pr = gh::fetch_pr_ref(target, repo)?;
 
+    // The asset branch takes plain media commits; never the PR's own branch.
+    if opts.branch == pr.head_ref || opts.branch == pr.base_ref {
+        return Err(format!(
+            "`--branch {}` is the PR's {} branch; pick a dedicated asset branch",
+            opts.branch,
+            if opts.branch == pr.head_ref {
+                "head"
+            } else {
+                "base"
+            }
+        ));
+    }
+
     let _transcode_dir;
     let (upload_path, output_ext) = if opts.mp4_to_gif {
         let dir = TempDirGuard::create("belt-pr-attach-gif")?;
@@ -548,30 +734,43 @@ pub fn run_attach(
         (opts.file.clone(), source_ext)
     };
 
-    let filename = asset_filename(pr.number, &opts.file, &output_ext);
+    let bytes = fs::read(&upload_path)
+        .map_err(|e| format!("failed to read {}: {e}", upload_path.display()))?;
+    let filename = asset_filename(pr.number, &opts.file, &output_ext, &content_digest(&bytes));
     let alt = alt_text(&opts.file, &filename);
     let url = asset_url(&pr, &opts.branch, &filename);
-    let embed = markdown_embed(&alt, &url);
+    let embed = markdown_embed(&alt, &url, VIDEO_EXTENSIONS.contains(&output_ext.as_str()));
 
-    let pushed = publish_to_branch(&repo_root, &opts.branch, &upload_path, &filename, pr.number)?;
+    let remote = select_remote(&repo_root, &pr)?;
+    let pushed = publish_to_branch(
+        &repo_root,
+        &remote,
+        &opts.branch,
+        &upload_path,
+        &filename,
+        pr.number,
+    )?;
 
+    // Pin every call to the PR resolved above, not to whatever the current
+    // branch resolves to by the time each call runs.
+    let selector = pr.number.to_string();
+    let repo_spec = pr.repo_spec();
     if opts.comment {
-        gh::post_pr_comment(target, repo, &embed)?;
+        gh::post_pr_comment(Some(&selector), Some(&repo_spec), &embed)?;
     } else {
-        let current_body = gh::fetch_pr_body(target, repo)?;
-        let updated_body = splice_markdown_section(&current_body, &opts.section, &embed);
-        gh::edit_pr_body(target, repo, &updated_body)?;
+        embed_into_body(&selector, &repo_spec, &opts.section, &embed)?;
     }
 
+    // The GitHub mutation already succeeded: a failed status write must not
+    // turn into a reported failure (and a duplicate comment on retry).
     let status_note = if pushed { "uploaded" } else { "unchanged" };
     let target_desc = if opts.comment {
         format!("commented on PR #{}", pr.number)
     } else {
         format!("updated ## {} in PR #{}", opts.section, pr.number)
     };
-    writeln!(out, "{} {filename} ({status_note}) → {url}", c.green("✓"))
-        .map_err(|e| format!("failed to write output: {e}"))?;
-    writeln!(out, "  {target_desc}").map_err(|e| format!("failed to write output: {e}"))?;
+    let _ = writeln!(out, "{} {filename} ({status_note}) → {url}", c.green("✓"));
+    let _ = writeln!(out, "  {target_desc}");
 
     Ok(())
 }
@@ -586,6 +785,8 @@ mod tests {
             owner: "acme".to_string(),
             repo: "app".to_string(),
             number: 42,
+            head_ref: "feat/x".to_string(),
+            base_ref: "main".to_string(),
         }
     }
 
@@ -599,23 +800,73 @@ mod tests {
     }
 
     #[test]
+    fn digest_separates_contents() {
+        assert_eq!(content_digest(b"same"), content_digest(b"same"));
+        assert_ne!(content_digest(b"one"), content_digest(b"two"));
+        assert_eq!(content_digest(b"x").len(), 8);
+    }
+
+    #[test]
     fn builds_asset_filename_and_url_and_embed() {
         let pr = sample_pr();
-        let name = asset_filename(pr.number, Path::new("/tmp/My Demo (2).PNG"), "png");
-        assert_eq!(name, "pr-42-my-demo-2.png");
+        let name = asset_filename(
+            pr.number,
+            Path::new("/tmp/My Demo (2).PNG"),
+            "png",
+            "0a1b2c3d",
+        );
+        assert_eq!(name, "pr-42-my-demo-2-0a1b2c3d.png");
 
         let url = asset_url(&pr, "pr-assets", &name);
         assert_eq!(
             url,
-            "https://github.com/acme/app/blob/pr-assets/pr-42-my-demo-2.png?raw=true"
+            "https://github.com/acme/app/blob/pr-assets/pr-42-my-demo-2-0a1b2c3d.png?raw=true"
         );
 
         let alt = alt_text(Path::new("/tmp/My [Demo]\n(2).PNG"), &name);
         assert_eq!(alt, "My Demo (2)");
         assert_eq!(
-            markdown_embed(&alt, &url),
-            "![My Demo (2)](https://github.com/acme/app/blob/pr-assets/pr-42-my-demo-2.png?raw=true)"
+            markdown_embed(&alt, &url, false),
+            "![My Demo (2)](https://github.com/acme/app/blob/pr-assets/pr-42-my-demo-2-0a1b2c3d.png?raw=true)"
         );
+    }
+
+    #[test]
+    fn video_embeds_as_link_not_image() {
+        assert_eq!(
+            markdown_embed("clip", "https://x/y.mp4", true),
+            "[clip](https://x/y.mp4)"
+        );
+    }
+
+    #[test]
+    fn asset_url_encodes_branch_but_keeps_slashes() {
+        let url = asset_url(&sample_pr(), "a#b/c d?", "f.png");
+        assert_eq!(
+            url,
+            "https://github.com/acme/app/blob/a%23b/c%20d%3F/f.png?raw=true"
+        );
+    }
+
+    #[test]
+    fn parses_remote_urls() {
+        let want = Some((
+            "github.com".to_string(),
+            "acme".to_string(),
+            "app".to_string(),
+        ));
+        for url in [
+            "https://github.com/acme/app.git",
+            "https://github.com/Acme/App/",
+            "https://user:tok@github.com/acme/app",
+            "git@github.com:acme/app.git",
+            "ssh://git@github.com:22/acme/app.git",
+        ] {
+            assert_eq!(remote_slug(url), want, "{url}");
+        }
+        assert_eq!(remote_slug("/tmp/origin.git"), None);
+        assert_eq!(remote_slug("https://github.com/acme"), None);
+        assert_eq!(remote_slug("https://github.com/a/b/c"), None);
     }
 
     #[test]
@@ -649,68 +900,100 @@ mod tests {
         assert!(validate_media_path(dir.path(), false).is_err());
     }
 
+    const E1: &str = "![one](https://github.com/o/r/blob/pr-assets/pr-1-one.png?raw=true)";
+    const E2: &str = "![two](https://github.com/o/r/blob/pr-assets/pr-1-two.png?raw=true)";
+
     #[test]
     fn splice_into_empty_body() {
-        let embed = "![demo](https://github.com/o/r/blob/pr-assets/pr-1-demo.png?raw=true)";
         assert_eq!(
-            splice_markdown_section("", "Media", embed),
-            format!("## Media\n\n{embed}\n")
+            splice_markdown_section("", "Media", E1).unwrap(),
+            format!("## Media\n\n{E1}\n")
         );
         assert_eq!(
-            splice_markdown_section("   \n\n  ", "Media", embed),
-            format!("## Media\n\n{embed}\n")
+            splice_markdown_section("   \n\n  ", "Media", E1).unwrap(),
+            format!("## Media\n\n{E1}\n")
         );
     }
 
     #[test]
     fn splice_appends_new_section_when_missing() {
         let body = "## Summary\n\nFixes login flow.\n\n";
-        let embed = "![demo](https://github.com/o/r/blob/pr-assets/pr-1-demo.png?raw=true)";
         assert_eq!(
-            splice_markdown_section(body, "Media", embed),
-            format!("## Summary\n\nFixes login flow.\n\n## Media\n\n{embed}\n")
+            splice_markdown_section(body, "Media", E1).unwrap(),
+            format!("## Summary\n\nFixes login flow.\n\n## Media\n\n{E1}\n")
         );
     }
 
     #[test]
     fn splice_populates_empty_existing_section_preserving_following_sections() {
         let body = "## Summary\n\nHi\n\n## Media\n\n## Testing\n\ncargo test\n";
-        let embed = "![demo](https://github.com/o/r/blob/pr-assets/pr-1-demo.png?raw=true)";
         assert_eq!(
-            splice_markdown_section(body, "Media", embed),
-            format!("## Summary\n\nHi\n\n## Media\n\n{embed}\n\n## Testing\n\ncargo test\n")
+            splice_markdown_section(body, "Media", E1).unwrap(),
+            format!("## Summary\n\nHi\n\n## Media\n\n{E1}\n\n## Testing\n\ncargo test\n")
         );
     }
 
     #[test]
     fn splice_appends_second_asset_and_replaces_same_url_idempotently() {
-        let embed1 = "![one](https://github.com/o/r/blob/pr-assets/pr-1-one.png?raw=true)";
-        let embed2 = "![two](https://github.com/o/r/blob/pr-assets/pr-1-two.png?raw=true)";
-        let body = format!("## Summary\n\nHi\n\n## Media\n\n{embed1}\n\n## Notes\n\nDone\n");
+        let body = format!("## Summary\n\nHi\n\n## Media\n\n{E1}\n\n## Notes\n\nDone\n");
 
-        let with_two = splice_markdown_section(&body, "Media", embed2);
+        let with_two = splice_markdown_section(&body, "Media", E2).unwrap();
         assert_eq!(
             with_two,
-            format!("## Summary\n\nHi\n\n## Media\n\n{embed1}\n{embed2}\n\n## Notes\n\nDone\n")
+            format!("## Summary\n\nHi\n\n## Media\n\n{E1}\n{E2}\n\n## Notes\n\nDone\n")
         );
 
         let updated1 =
             "![one updated](https://github.com/o/r/blob/pr-assets/pr-1-one.png?raw=true)";
-        let replaced = splice_markdown_section(&with_two, "Media", updated1);
+        let replaced = splice_markdown_section(&with_two, "Media", updated1).unwrap();
         assert_eq!(
             replaced,
-            format!("## Summary\n\nHi\n\n## Media\n\n{updated1}\n{embed2}\n\n## Notes\n\nDone\n")
+            format!("## Summary\n\nHi\n\n## Media\n\n{updated1}\n{E2}\n\n## Notes\n\nDone\n")
+        );
+    }
+
+    #[test]
+    fn splice_keeps_prose_that_merely_mentions_the_url() {
+        let url = extract_embed_url(E1).unwrap();
+        let body = format!("## Media\n\nSee ({url}) for the old shot, before.\n");
+        assert_eq!(
+            splice_markdown_section(&body, "Media", E1).unwrap(),
+            format!("## Media\n\nSee ({url}) for the old shot, before.\n{E1}\n")
+        );
+    }
+
+    #[test]
+    fn splice_ignores_embeds_inside_fences() {
+        let body = format!("## Media\n\n```md\n{E1}\n```\n");
+        assert_eq!(
+            splice_markdown_section(&body, "Media", E1).unwrap(),
+            format!("## Media\n\n```md\n{E1}\n```\n{E1}\n")
         );
     }
 
     #[test]
     fn splice_ignores_headings_inside_fenced_code_blocks() {
         let body = "Example:\n```markdown\n## Media\n```\n";
-        let embed = "![demo](https://github.com/o/r/blob/pr-assets/pr-1-demo.png?raw=true)";
         assert_eq!(
-            splice_markdown_section(body, "Media", embed),
-            format!("Example:\n```markdown\n## Media\n```\n\n## Media\n\n{embed}\n")
+            splice_markdown_section(body, "Media", E1).unwrap(),
+            format!("Example:\n```markdown\n## Media\n```\n\n## Media\n\n{E1}\n")
         );
+    }
+
+    #[test]
+    fn splice_respects_fence_length_and_char() {
+        // The inner ``` does not close the 4-backtick fence; ~~~ cannot either.
+        let body = "````md\n```\n## Media\n~~~\n````\n";
+        assert_eq!(
+            splice_markdown_section(body, "Media", E1).unwrap(),
+            format!("{}\n## Media\n\n{E1}\n", body)
+        );
+    }
+
+    #[test]
+    fn splice_refuses_unclosed_fence() {
+        assert!(splice_markdown_section("text\n```\ncode\n", "Media", E1).is_err());
+        assert!(splice_markdown_section("## Media\n\n```\ncode\n", "Media", E1).is_err());
     }
 
     #[test]
@@ -718,14 +1001,12 @@ mod tests {
         let body = "## Media\r\n\r\n### Before\r\n\r\n![old](u0)\r\n\r\n## Next\r\n\r\nTail\r\n";
         let embed = "![new](u1)";
         assert_eq!(
-            splice_markdown_section(body, "Media", embed),
+            splice_markdown_section(body, "Media", embed).unwrap(),
             "## Media\n\n### Before\n\n![old](u0)\n![new](u1)\n\n## Next\n\nTail\n"
         );
     }
 
-    #[test]
-    fn publish_to_branch_creates_orphan_then_updates_and_cleans_up_worktrees() {
-        let dir = TempDirGuard::create("belt-pr-git-test").unwrap();
+    fn git_fixture(dir: &TempDirGuard) -> (PathBuf, PathBuf) {
         let bare = dir.path().join("origin.git");
         let work = dir.path().join("repo");
         fs::create_dir_all(&bare).unwrap();
@@ -741,23 +1022,32 @@ mod tests {
         fs::write(work.join("README.md"), b"hello\n").unwrap();
         run_git(&work, &["add", "README.md"]).unwrap();
         run_git(&work, &["commit", "-m", "initial"]).unwrap();
+        (bare, work)
+    }
+
+    #[test]
+    fn publish_to_branch_creates_orphan_then_updates_and_cleans_up_worktrees() {
+        let dir = TempDirGuard::create("belt-pr-git-test").unwrap();
+        let (bare, work) = git_fixture(&dir);
 
         let asset1 = dir.path().join("shot1.png");
         fs::write(&asset1, b"png-bytes-1").unwrap();
 
         // First publish: creates orphan `pr-assets` on origin.
-        let pushed1 = publish_to_branch(&work, "pr-assets", &asset1, "pr-7-shot1.png", 7).unwrap();
+        let pushed1 =
+            publish_to_branch(&work, "origin", "pr-assets", &asset1, "pr-7-shot1.png", 7).unwrap();
         assert!(pushed1);
 
         // Re-publishing identical bytes is a clean no-op.
         let pushed_dup =
-            publish_to_branch(&work, "pr-assets", &asset1, "pr-7-shot1.png", 7).unwrap();
+            publish_to_branch(&work, "origin", "pr-assets", &asset1, "pr-7-shot1.png", 7).unwrap();
         assert!(!pushed_dup);
 
         // Second publish: updates existing `pr-assets` branch on origin.
         let asset2 = dir.path().join("shot2.png");
         fs::write(&asset2, b"png-bytes-2").unwrap();
-        let pushed2 = publish_to_branch(&work, "pr-assets", &asset2, "pr-7-shot2.png", 7).unwrap();
+        let pushed2 =
+            publish_to_branch(&work, "origin", "pr-assets", &asset2, "pr-7-shot2.png", 7).unwrap();
         assert!(pushed2);
 
         // Both files exist on origin's pr-assets branch.
@@ -765,10 +1055,86 @@ mod tests {
         let names: Vec<&str> = tree.lines().collect();
         assert_eq!(names, vec!["pr-7-shot1.png", "pr-7-shot2.png"]);
 
-        // No leftover worktrees or temp local branches in the working repo.
+        // No leftover worktrees, temp branches or temp refs in the working repo.
         let wt_list = run_git(&work, &["worktree", "list", "--porcelain"]).unwrap();
         assert_eq!(wt_list.matches("worktree ").count(), 1);
         let branches = run_git(&work, &["branch", "--list", "belt-pr-attach-*"]).unwrap();
         assert!(branches.trim().is_empty());
+        let refs = run_git(&work, &["for-each-ref", TEMP_REF_PREFIX]).unwrap();
+        assert!(refs.trim().is_empty());
+    }
+
+    #[test]
+    fn select_remote_matches_the_prs_repository() {
+        let dir = TempDirGuard::create("belt-pr-remote-test").unwrap();
+        let (_, work) = git_fixture(&dir);
+
+        // `origin` is a local path: no match, so no upload target.
+        assert!(select_remote(&work, &sample_pr()).is_err());
+
+        run_git(
+            &work,
+            &["remote", "add", "fork", "git@github.com:me/app.git"],
+        )
+        .unwrap();
+        assert!(select_remote(&work, &sample_pr()).is_err());
+
+        run_git(
+            &work,
+            &[
+                "remote",
+                "add",
+                "upstream",
+                "https://github.com/Acme/app.git",
+            ],
+        )
+        .unwrap();
+        assert_eq!(select_remote(&work, &sample_pr()).unwrap(), "upstream");
+
+        // `origin` wins when it also matches.
+        run_git(
+            &work,
+            &["remote", "set-url", "origin", "git@github.com:acme/app.git"],
+        )
+        .unwrap();
+        assert_eq!(select_remote(&work, &sample_pr()).unwrap(), "origin");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publish_replaces_a_symlink_at_the_destination() {
+        let dir = TempDirGuard::create("belt-pr-symlink-test").unwrap();
+        let (bare, work) = git_fixture(&dir);
+
+        let outside = dir.path().join("outside.txt");
+        fs::write(&outside, b"keep me").unwrap();
+
+        // Seed `pr-assets` on origin with a symlink named like the upload.
+        let seed = dir.path().join("seed");
+        fs::create_dir_all(&seed).unwrap();
+        run_git(&seed, &["init"]).unwrap();
+        run_git(&seed, &["config", "user.name", "Test User"]).unwrap();
+        run_git(&seed, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(&seed, &["config", "commit.gpgsign", "false"]).unwrap();
+        std::os::unix::fs::symlink(&outside, seed.join("pr-1-shot.png")).unwrap();
+        run_git(&seed, &["add", "pr-1-shot.png"]).unwrap();
+        run_git(&seed, &["commit", "-m", "seed"]).unwrap();
+        run_git(
+            &seed,
+            &["push", bare.to_str().unwrap(), "HEAD:refs/heads/pr-assets"],
+        )
+        .unwrap();
+
+        let asset = dir.path().join("shot.png");
+        fs::write(&asset, b"png").unwrap();
+        publish_to_branch(&work, "origin", "pr-assets", &asset, "pr-1-shot.png", 1).unwrap();
+
+        assert_eq!(fs::read(&outside).unwrap(), b"keep me");
+        let blob = run_git(
+            &bare,
+            &["cat-file", "-p", "refs/heads/pr-assets:pr-1-shot.png"],
+        )
+        .unwrap();
+        assert_eq!(blob, "png");
     }
 }
