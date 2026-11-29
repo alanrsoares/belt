@@ -80,8 +80,10 @@ belt/
 | **`jwt`** | Zero-dependency JWT inspector, claim extractor & claim humanizer | `jwt <TOKEN>`<br>`pbpaste \| jwt`<br>`jwt -c exp,sub <TOKEN>` |
 | **`fanout`** | Concurrent quality gate & task matrix runner with topological DAG, Git change detection & live TUI | `fanout`<br>`fanout lint typecheck test --bail`<br>`fanout --since main`<br>`fanout check:full --dry-run`<br>`fanout --filter '@acme/*' --topological` |
 | **`webdriver`** | Zero-dependency browser automation, persistent sessions & screenshot engine. Terse one-line-per-step output (`ok` / `warn` / `err`), `text=` and `role=` locators, buffered console errors, streaming `--repl` | `webdriver --session my-app http://localhost:3000 wait-for-hydration click 'role=button:Save' console`<br>`webdriver https://app.dev viewport 1440 900 screenshot out.png --full-page`<br>`webdriver --repl < script.wd`<br>`webdriver --list-sessions` |
-| **`belt-pr`** (`belt pr`) | Terminal-friendly, visually compelling GitHub pull request overview (infers PR from current git cwd by default) | `belt-pr`<br>`belt pr 142`<br>`belt-pr -c`<br>`belt-pr --checks --files` |
+| **`belt-pr`** (`belt pr`) | Terminal-friendly, visually compelling GitHub pull request overview & media uploader (infers PR from current git cwd by default) | `belt-pr`<br>`belt pr 142`<br>`belt-pr -c`<br>`belt-pr --checks --files`<br>`belt pr attach demo.png` |
 | **`belt`** | Runs any belt tool by name and serves every tool as a stdio MCP server | `belt jwt <TOKEN>`<br>`belt mcp` |
+
+`belt pr attach` needs Git ≥ 2.42 (`git worktree add --orphan`) and `gh`. It pushes media to a dedicated branch (default `pr-assets`) on the remote whose fetch and push URLs all point at the PR's repository. It reuses an existing branch only if it holds nothing but `pr-<n>-…` media, and refuses to overwrite a file with different bytes, then embeds it in the PR body. Images embed inline; video embeds as a link unless `--mp4-to-gif` (needs `ffmpeg`) turns it into a GIF. `-R` requires an explicit `TARGET`. Editing the body is read-modify-write and `gh` has no conditional edit, so a concurrent edit in that instant can be overwritten; use `--comment` to avoid touching the body.
 
 ### `belt` as an MCP server
 

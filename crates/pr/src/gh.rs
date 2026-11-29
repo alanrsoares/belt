@@ -92,7 +92,7 @@ pub fn fetch_pr_json(
     String::from_utf8(output.stdout).map_err(|e| format!("`gh` emitted non-UTF-8 output: {e}"))
 }
 
-fn parse_pr_url(url: &str) -> Option<(&str, &str, &str, u64)> {
+pub(crate) fn parse_pr_url(url: &str) -> Option<(&str, &str, &str, u64)> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
@@ -342,6 +342,184 @@ pub fn fetch_review_threads(url: &str) -> Result<ThreadCounts, String> {
     ))
 }
 
+/// Minimal identity for a GitHub PR resolved from `gh pr view`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrRef {
+    pub host: String,
+    pub owner: String,
+    pub repo: String,
+    pub number: u64,
+    pub head_ref: String,
+    pub base_ref: String,
+}
+
+impl PrRef {
+    /// `HOST/OWNER/REPO`, accepted by `gh --repo`.
+    pub fn repo_spec(&self) -> String {
+        format!("{}/{}/{}", self.host, self.owner, self.repo)
+    }
+}
+
+fn gh_not_found_err(e: io::Error) -> String {
+    if e.kind() == ErrorKind::NotFound {
+        "`gh` CLI not found on PATH — install from https://cli.github.com/".to_string()
+    } else {
+        format!("failed to run `gh`: {e}")
+    }
+}
+
+/// Build argv for `gh pr view [TARGET] [--repo REPO] --json <fields>`.
+pub fn build_view_fields_args(
+    target: Option<&str>,
+    repo: Option<&str>,
+    fields: &str,
+) -> Vec<String> {
+    let mut args = vec!["pr".to_string(), "view".to_string()];
+    if let Some(t) = target {
+        args.push(t.to_string());
+    }
+    if let Some(r) = repo {
+        args.push("--repo".to_string());
+        args.push(r.to_string());
+    }
+    args.push("--json".to_string());
+    args.push(fields.to_string());
+    args
+}
+
+/// Build argv for `gh pr <subcmd> [TARGET] [--repo REPO] --body-file -`.
+pub fn build_pr_body_stdin_args(
+    subcmd: &str,
+    target: Option<&str>,
+    repo: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec!["pr".to_string(), subcmd.to_string()];
+    if let Some(t) = target {
+        args.push(t.to_string());
+    }
+    if let Some(r) = repo {
+        args.push("--repo".to_string());
+        args.push(r.to_string());
+    }
+    args.push("--body-file".to_string());
+    args.push("-".to_string());
+    args
+}
+
+fn run_gh_stdout(args: &[String], label: &str) -> Result<String, String> {
+    let output = Command::new("gh")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(gh_not_found_err)?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("`{label}` exited with {}", output.status)
+        } else {
+            stderr
+        });
+    }
+
+    String::from_utf8(output.stdout).map_err(|e| format!("`{label}` emitted non-UTF-8 output: {e}"))
+}
+
+fn run_gh_with_stdin(args: &[String], input: &str, label: &str) -> Result<(), String> {
+    let mut child = Command::new("gh")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(gh_not_found_err)?;
+
+    // Keep the write result, close stdin and reap the child before reporting:
+    // an early-exiting `gh` surfaces as a broken pipe, and its stderr is the real error.
+    let write_result = child
+        .stdin
+        .take()
+        .map(|mut stdin| stdin.write_all(input.as_bytes()));
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("failed to wait on `{label}`: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("`{label}` exited with {}", output.status)
+        } else {
+            stderr
+        });
+    }
+    if let Some(Err(e)) = write_result {
+        return Err(format!("failed to write stdin to `{label}`: {e}"));
+    }
+    Ok(())
+}
+
+/// Parse `gh pr view --json number,url,headRefName,baseRefName` output into a [`PrRef`].
+pub fn parse_pr_ref_json(raw: &str) -> Result<PrRef, String> {
+    let root = parse(raw).map_err(|e| format!("failed to parse `gh pr view` JSON: {e}"))?;
+    let url = root
+        .get("url")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| "missing `url` in `gh pr view` response".to_string())?;
+    let (host, owner, repo, number) =
+        parse_pr_url(url).ok_or_else(|| format!("cannot parse PR URL: {url}"))?;
+    let ref_name = |key: &str| {
+        root.get(key)
+            .and_then(JsonValue::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("missing `{key}` in `gh pr view` response"))
+    };
+    Ok(PrRef {
+        host: host.to_string(),
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+        number,
+        head_ref: ref_name("headRefName")?,
+        base_ref: ref_name("baseRefName")?,
+    })
+}
+
+/// Parse `gh pr view --json body` output into the PR body string.
+pub fn parse_pr_body_json(raw: &str) -> Result<String, String> {
+    let root = parse(raw).map_err(|e| format!("failed to parse `gh pr view` JSON: {e}"))?;
+    Ok(root
+        .get("body")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// Resolve host, owner, repo, and number for a PR via `gh pr view`.
+pub fn fetch_pr_ref(target: Option<&str>, repo: Option<&str>) -> Result<PrRef, String> {
+    let args = build_view_fields_args(target, repo, "number,url,headRefName,baseRefName");
+    let raw = run_gh_stdout(&args, "gh pr view")?;
+    parse_pr_ref_json(&raw)
+}
+
+/// Fetch the current markdown body of a PR via `gh pr view --json body`.
+pub fn fetch_pr_body(target: Option<&str>, repo: Option<&str>) -> Result<String, String> {
+    let args = build_view_fields_args(target, repo, "body");
+    let raw = run_gh_stdout(&args, "gh pr view")?;
+    parse_pr_body_json(&raw)
+}
+
+/// Post a comment on a PR via `gh pr comment --body-file -`.
+pub fn post_pr_comment(target: Option<&str>, repo: Option<&str>, body: &str) -> Result<(), String> {
+    let args = build_pr_body_stdin_args("comment", target, repo);
+    run_gh_with_stdin(&args, body, "gh pr comment")
+}
+
+/// Replace the PR body via `gh pr edit --body-file -`.
+pub fn edit_pr_body(target: Option<&str>, repo: Option<&str>, body: &str) -> Result<(), String> {
+    let args = build_pr_body_stdin_args("edit", target, repo);
+    run_gh_with_stdin(&args, body, "gh pr edit")
+}
+
 /// Open a PR in the user's default browser via `gh pr view --web`.
 pub fn open_pr_web(target: Option<&str>, repo: Option<&str>) -> Result<(), String> {
     let args = build_view_args(target, repo, true);
@@ -349,13 +527,7 @@ pub fn open_pr_web(target: Option<&str>, repo: Option<&str>) -> Result<(), Strin
         .args(&args)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| {
-            if e.kind() == ErrorKind::NotFound {
-                "`gh` CLI not found on PATH — install from https://cli.github.com/".to_string()
-            } else {
-                format!("failed to run `gh`: {e}")
-            }
-        })?;
+        .map_err(gh_not_found_err)?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -460,5 +632,49 @@ mod tests {
         assert_eq!(files[100].path, "src/f101.rs");
         assert_eq!(files[100].additions, 7);
         assert_eq!(files[100].deletions, 2);
+    }
+
+    #[test]
+    fn builds_view_fields_and_body_stdin_args() {
+        assert_eq!(
+            build_view_fields_args(None, None, "number,url"),
+            ["pr", "view", "--json", "number,url"]
+        );
+        assert_eq!(
+            build_view_fields_args(Some("42"), Some("o/r"), "body"),
+            ["pr", "view", "42", "--repo", "o/r", "--json", "body"]
+        );
+        assert_eq!(
+            build_pr_body_stdin_args("comment", Some("42"), Some("o/r")),
+            ["pr", "comment", "42", "--repo", "o/r", "--body-file", "-"]
+        );
+        assert_eq!(
+            build_pr_body_stdin_args("edit", None, None),
+            ["pr", "edit", "--body-file", "-"]
+        );
+    }
+
+    #[test]
+    fn parses_pr_ref_and_body_json() {
+        let pr = parse_pr_ref_json(
+            r#"{"number":42,"url":"https://github.com/acme/app/pull/42","headRefName":"feat/x","baseRefName":"main"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            pr,
+            PrRef {
+                host: "github.com".to_string(),
+                owner: "acme".to_string(),
+                repo: "app".to_string(),
+                number: 42,
+                head_ref: "feat/x".to_string(),
+                base_ref: "main".to_string(),
+            }
+        );
+        assert_eq!(pr.repo_spec(), "github.com/acme/app");
+        assert!(parse_pr_ref_json(r#"{"url":"https://github.com/acme/app/pull/42"}"#).is_err());
+
+        assert_eq!(parse_pr_body_json(r#"{"body":"hello"}"#).unwrap(), "hello");
+        assert_eq!(parse_pr_body_json(r#"{"body":null}"#).unwrap(), "");
     }
 }
