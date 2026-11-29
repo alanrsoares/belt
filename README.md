@@ -83,7 +83,7 @@ belt/
 | **`belt-pr`** (`belt pr`) | Terminal-friendly, visually compelling GitHub pull request overview & media uploader (infers PR from current git cwd by default) | `belt-pr`<br>`belt pr 142`<br>`belt-pr -c`<br>`belt-pr --checks --files`<br>`belt pr attach demo.png` |
 | **`belt`** | Runs any belt tool by name and serves every tool as a stdio MCP server | `belt jwt <TOKEN>`<br>`belt mcp` |
 
-`belt pr attach` needs Git ≥ 2.42 (`git worktree add --orphan`) and `gh`. It pushes media to a dedicated branch (default `pr-assets`) on the remote whose fetch and push URLs all point at the PR's repository. It reuses an existing branch only if it holds nothing but `pr-<n>-…` media, and refuses to overwrite a file with different bytes, then embeds it in the PR body. Images embed inline; video embeds as a link unless `--mp4-to-gif` (needs `ffmpeg`) turns it into a GIF. `-R` requires an explicit `TARGET`.
+`belt pr attach` needs Git ≥ 2.42 (`git worktree add --orphan`) and `gh`. It pushes media to a dedicated branch (default `pr-assets`) on the remote whose fetch and push URLs all point at the PR's repository. It reuses an existing branch only if it holds nothing but `pr-<n>-…` media, and refuses to overwrite a file with different bytes, then embeds it in the PR body. Images embed inline; video embeds as a link unless `--mp4-to-gif` (needs `ffmpeg`) turns it into a GIF. `-R` requires an explicit `TARGET`. Editing the body is read-modify-write and `gh` has no conditional edit, so a concurrent edit in that instant can be overwritten; use `--comment` to avoid touching the body.
 
 ### `belt` as an MCP server
 

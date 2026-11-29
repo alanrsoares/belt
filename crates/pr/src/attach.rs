@@ -316,13 +316,35 @@ fn is_level1_or_2_heading(trimmed: &str) -> bool {
     trimmed.starts_with("# ") || trimmed.starts_with("## ")
 }
 
-/// A line that is nothing but a markdown image/link ending in `(url)`.
+/// A line that is exactly one markdown image/link whose destination is `(url)`:
+/// `[label](url)` or `![label](url)`, with the label's brackets balanced and
+/// nothing before or after.
 fn is_standalone_embed_of(line: &str, url_needle: &str) -> bool {
     let t = line.trim();
-    (t.starts_with("![") || t.starts_with('['))
-        && t.ends_with(url_needle)
-        // exactly one link: `![a](b) see [c](u)` is prose, not an embed
-        && t.matches("](").count() == 1
+    let t = t.strip_prefix('!').unwrap_or(t);
+    if !t.starts_with('[') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut escaped = false;
+    for (i, c) in t.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &t[i + 1..] == url_needle;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Names this tool publishes: `pr-<number>-…` with a supported media extension,
@@ -1048,6 +1070,23 @@ mod tests {
             splice_markdown_section(&body, "Media", E1).unwrap(),
             format!("## Media\n\n{line}\n{E1}\n")
         );
+    }
+
+    #[test]
+    fn standalone_embed_is_exactly_one_link() {
+        let n = "(u)";
+        assert!(is_standalone_embed_of("![a](u)", n));
+        assert!(is_standalone_embed_of("  [a](u)  ", n));
+        assert!(is_standalone_embed_of("![a [b]](u)", n));
+        assert!(!is_standalone_embed_of("![old] See [prior result](u)", n));
+        assert!(!is_standalone_embed_of(
+            "![old](v) See [prior result](u)",
+            n
+        ));
+        assert!(!is_standalone_embed_of("text ![a](u)", n));
+        assert!(!is_standalone_embed_of("![a](u) text", n));
+        assert!(!is_standalone_embed_of("![a](v)", n));
+        assert!(!is_standalone_embed_of("[unclosed (u)", n));
     }
 
     #[test]
