@@ -1,5 +1,6 @@
 //! `pr` — terminal-friendly, visually compelling GitHub pull request overview.
 
+mod attach;
 mod cli;
 mod gh;
 mod model;
@@ -43,6 +44,15 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> i32 {
                 1
             }
         },
+        Action::Attach(ref opts) => {
+            match attach::run_attach(p.target.as_deref(), p.repo.as_deref(), opts, &c, &mut out) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("{} {e}", c.red("error:"));
+                    1
+                }
+            }
+        }
         Action::View => run_view(&p, &c, &mut out),
     }
 }
