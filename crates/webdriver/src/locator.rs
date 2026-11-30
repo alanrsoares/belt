@@ -55,10 +55,45 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
   // `a >> b` finds `a`, then `b` among its descendants, so two same-named
   // controls (a toolbar `Delete` and a dialog `Delete`) can be told apart.
   find(spec) {
-    return spec.split(/\s>>\s/).reduce(
+    return window.__wd.split(spec).reduce(
       (root, part) => root && window.__wd.findIn(root, part.trim()),
       document
     ) || null;
+  },
+  // Splits on ` >> ` outside CSS brackets, parentheses and quotes, so
+  // `sel=[aria-label="A >> B"]` stays whole. `text=` and `role=` values are
+  // plain text: an apostrophe there is not a quote.
+  split(spec) {
+    const parts = [];
+    let from = 0, depth = 0, quote = null, plain = false;
+    const begin = (i) => {
+      plain = /^\s*(text|role)=/.test(spec.slice(i, i + 12));
+      depth = 0;
+      quote = null;
+    };
+    begin(0);
+    for (let i = 0; i < spec.length; i++) {
+      const ch = spec[i];
+      if (!plain) {
+        if (quote) {
+          if (ch === '\\') i++;
+          else if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'") quote = ch;
+        else if (ch === '[' || ch === '(') depth++;
+        else if (ch === ']' || ch === ')') depth = Math.max(0, depth - 1);
+        if (quote) continue;
+      }
+      if (depth === 0 && /^\s>>\s/.test(spec.slice(i, i + 4))) {
+        parts.push(spec.slice(from, i));
+        from = i + 4;
+        i = from - 1;
+        begin(from);
+      }
+    }
+    parts.push(spec.slice(from));
+    return parts;
   },
   findIn(root, spec) {
     const all = () => (root === document ? document.body : root).querySelectorAll('*:not([data-wd-overlay])');

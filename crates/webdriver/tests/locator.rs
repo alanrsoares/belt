@@ -27,7 +27,8 @@ fn role_matches_inputs_by_label_for_and_aria_labelledby() {
 }
 
 const SCOPED: &str = "data:text/html,<button id='bar'>Delete</button>\
-<div role='alertdialog'><button id='dlg'>Delete</button><p>Sure?</p></div>";
+<div role='alertdialog'><button id='dlg'>Delete</button><p>Sure?</p></div>\
+<button aria-label='A >> B'>Odd</button><div>Don't <button>Go</button></div>";
 
 #[test]
 fn chaining_scopes_a_locator_to_a_container() {

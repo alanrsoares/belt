@@ -862,18 +862,17 @@ impl CdpSession {
     /// Visible text of `selector`, else of `main`/`article`/body, blank runs
     /// collapsed and capped. Far cheaper than `get_html` for reading a page.
     pub fn page_text(&mut self, selector: Option<&str>) -> Result<String, String> {
-        // shortcut: CSS selectors only, no `text=`/`role=` locators; upgrade when agents need them.
         let pick = match selector {
             Some(sel) => format!(
-                "document.querySelector({})",
+                "window.__wd.find({})",
                 JsonValue::String(sel.to_string()).to_json_string()
             ),
             None => "(document.querySelector('main, article, [role=main]') || document.body)"
                 .to_string(),
         };
-        let js = format!(
+        let js = locator::with_prelude(&format!(
             "(()=>{{const e={pick};if(!e)return null;const t=e.innerText.replace(/[ \\t]+\\n/g,'\\n').replace(/\\n{{3,}}/g,'\\n\\n').trim();return t.length>{TEXT_LIMIT}?t.slice(0,{TEXT_LIMIT})+'\\n[truncated '+(t.length-{TEXT_LIMIT})+' chars]':t}})()"
-        );
+        ));
         match self.evaluate(&js)?.as_str() {
             Some(t) => Ok(t.to_string()),
             None => Err(format!(
