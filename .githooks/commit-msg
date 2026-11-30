@@ -1,0 +1,3 @@
+#!/bin/sh
+# Enable with `just hooks` (git config core.hooksPath .githooks).
+exec "$(git rev-parse --show-toplevel)/scripts/lint-commit.sh" "$(head -n 1 "$1")"

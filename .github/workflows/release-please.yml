@@ -1,0 +1,41 @@
+name: Release Please
+
+# Keeps one release PR open on main with a version bump and changelog per
+# changed crate. Merging it tags each bumped crate as <crate>-vX.Y.Z and
+# creates its GitHub release; release.yml then builds and attaches binaries.
+#
+# Set a RELEASE_PLEASE_TOKEN secret (a PAT with contents and pull-requests
+# write) so CI runs on the release PR; PRs opened with GITHUB_TOKEN do not
+# trigger workflows.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: rp
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+      # Tags created with GITHUB_TOKEN do not fire release.yml's tag trigger,
+      # so start it once per released crate.
+      - name: Build and attach binaries
+        if: ${{ steps.rp.outputs.releases_created == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTPUTS: ${{ toJSON(steps.rp.outputs) }}
+        run: |
+          printf '%s' "$OUTPUTS" |
+            jq -r 'to_entries[] | select(.key | endswith("--tag_name")) | .value' |
+            while IFS= read -r tag; do
+              gh workflow run release.yml --repo "$GITHUB_REPOSITORY" -f tag="$tag"
+            done

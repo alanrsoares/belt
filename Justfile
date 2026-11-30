@@ -94,11 +94,21 @@ clean:
     cargo clean
 
 # ------------------------------------------------------------------------------
+# Commits
+# ------------------------------------------------------------------------------
+
+# Lint commit messages locally (CI lints the PR title and commits too)
+hooks:
+    git config core.hooksPath .githooks
+
+# ------------------------------------------------------------------------------
 # Release
 # ------------------------------------------------------------------------------
 
-# Tag and push a release; CI builds binaries and publishes the GitHub release
-release version:
+# Releases are cut by release-please: merge its "chore(release)" PR and it tags
+# each bumped crate as <crate>-vX.Y.Z; release.yml then builds and attaches the
+# binaries. To release one crate by hand: just release-tag webdriver 0.4.0
+release-tag crate version:
     @test -z "$(git status --porcelain)" || (echo "working tree is dirty"; exit 1)
-    git tag "v{{version}}"
-    git push origin "v{{version}}"
+    git tag "{{crate}}-v{{version}}"
+    git push origin "{{crate}}-v{{version}}"

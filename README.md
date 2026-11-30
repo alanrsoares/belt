@@ -10,7 +10,8 @@ ad-hoc shell functions with something versioned, testable, and shareable.
 ## Install
 
 Prebuilt binaries for macOS (arm64/x64), Linux (x64/arm64), and Windows (x64) ship with every
-tagged release:
+release. Each tool is versioned and released on its own (`webdriver-v0.4.0`); the installer fetches
+the newest release of each tool, or pin one with `BELT_VERSION=webdriver-v0.4.0`:
 
 ### macOS & Linux (sh)
 
@@ -196,8 +197,26 @@ the mode: `NO_COLOR` on a terminal keeps the live view.
    workspace = true
    ```
 3. Add `"crates/<tool>"` to `members` and `default-members` in the root `Cargo.toml`.
-4. Register the binary in `crates/belt/src/lib.rs` (`TOOLS`), `Justfile` (`install-all`), `install.sh`, `install.ps1`, and `.github/workflows/release.yml`.
+4. Register the binary in `crates/belt/src/lib.rs` (`TOOLS`), `Justfile` (`install-all`), `install.sh`, and `install.ps1`. Add the crate to `release-please-config.json` and `.release-please-manifest.json` so it is versioned and released; `release.yml` finds the binary from the crate's manifest.
 5. `cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`
+
+## Commits
+
+Commits and PR titles are Conventional Commits with a **required scope**:
+`type(scope): subject`, subject in the imperative, lowercase, 50 characters or fewer.
+The scope is a crate (`belt`, `fanout`, `jwt`, `local-common`, `portkill`, `pr`,
+`webdriver`) or an area (`bench`, `ci`, `deps`, `docs`, `install`, `justfile`,
+`release`, `repo`, `skills`). `scripts/lint-commit.sh` holds the rules; `just hooks`
+enables them as a `commit-msg` hook, and CI checks the PR title and every commit.
+
+## Releases
+
+[release-please](https://github.com/googleapis/release-please) keeps one `chore(release)` PR open
+on `main`. It bumps each changed crate on its own (a change to `local-common` bumps every crate that
+depends on it), writes per-crate changelogs from the commit messages, and merging it tags
+`<crate>-vX.Y.Z` and creates the GitHub release. `release.yml` then builds that crate's binary for
+every platform and attaches `<binary>-<os>-<arch>.tar.gz`. Set a `RELEASE_PLEASE_TOKEN` secret (a
+PAT) if CI should run on the release PR itself.
 
 ## Status
 

@@ -9,7 +9,10 @@
 #
 # Options (env vars):
 #   GITHUB_TOKEN / GH_TOKEN   auth to lift anonymous GitHub API rate limits
-#   BELT_VERSION              install a specific tag (e.g. v0.1.0); default: latest
+#   BELT_VERSION              install a specific release tag: <crate>-vX.Y.Z
+#                             (e.g. webdriver-v0.4.0) installs that tool at that
+#                             version; v0.1.0-v0.3.0 are the old all-in-one bundles.
+#                             Default: the newest release of each tool.
 #   BELT_BIN_DIR              install destination (default ~/.local/bin)
 #   BELT_API_URL              override the release endpoint (testing/mirrors)
 set -eu
@@ -24,19 +27,37 @@ say() { printf '%s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 # --- tool selection ----------------------------------------------------------
+# Releases are per crate (<crate>-vX.Y.Z) and carry one tool each, so "latest"
+# means the newest release of every tool. v0.1.0-v0.3.0 predate that and ship
+# one bundle holding all tools.
+case "${BELT_VERSION:-}" in
+  '') MODE=latest ;;
+  v0.1.* | v0.2.* | v0.3.0 | 0.1.* | 0.2.* | 0.3.0) MODE=bundle ;;
+  *) MODE=tag ;;
+esac
+
+EXPLICIT=0
 if [ "$#" -gt 0 ]; then
   TOOLS="$*"
+  EXPLICIT=1
   for tool in $TOOLS; do
     case " $ALL_TOOLS " in
       *" $tool "*) ;;
       *) fail "unknown tool: $tool (available: $ALL_TOOLS)" ;;
     esac
   done
-else
-  case "${BELT_VERSION:-}" in
-    v0.1.*|v0.2.*|v0.3.0|0.1.*|0.2.*|0.3.0) TOOLS="$LEGACY_TOOLS" ;;
-    *) TOOLS="$ALL_TOOLS" ;;
+elif [ "$MODE" = bundle ]; then
+  TOOLS="$LEGACY_TOOLS"
+elif [ "$MODE" = tag ]; then
+  # <crate>-vX.Y.Z; the pr crate builds the belt-pr binary.
+  TOOLS="${BELT_VERSION%-v*}"
+  [ "$TOOLS" != pr ] || TOOLS="belt-pr"
+  case " $ALL_TOOLS " in
+    *" $TOOLS "*) ;;
+    *) fail "BELT_VERSION '$BELT_VERSION' is not a <tool>-vX.Y.Z tag (available: $ALL_TOOLS)" ;;
   esac
+else
+  TOOLS="$ALL_TOOLS"
 fi
 
 # --- downloader (curl or wget) -----------------------------------------------
@@ -96,20 +117,19 @@ case "$(uname -m)" in
   *) fail "unsupported architecture: $(uname -m)" ;;
 esac
 
-ASSET="belt-${OS}-${ARCH}.tar.gz"
-
 # --- release lookup ----------------------------------------------------------
-# BELT_API_URL overrides the release endpoint (testing/mirrors).
+# BELT_API_URL overrides the release endpoint (testing/mirrors). Latest mode
+# reads the recent releases, newest first, and takes each tool's first asset.
 if [ -n "${BELT_API_URL:-}" ]; then
   API_URL="$BELT_API_URL"
-elif [ -n "${BELT_VERSION:-}" ]; then
-  API_URL="https://api.github.com/repos/${REPO}/releases/tags/${BELT_VERSION}"
+elif [ "$MODE" = latest ]; then
+  API_URL="https://api.github.com/repos/${REPO}/releases?per_page=100"
 else
-  API_URL="https://api.github.com/repos/${REPO}/releases/latest"
+  API_URL="https://api.github.com/repos/${REPO}/releases/tags/${BELT_VERSION}"
 fi
 
 say "» platform: ${OS}-${ARCH}"
-say "» looking up release (${BELT_VERSION:-latest})…"
+say "» looking up ${BELT_VERSION:-the latest releases}…"
 RELEASE_JSON=$(fetch "$API_URL") ||
   fail "no release found. If you hit the anonymous GitHub API rate limit, pass a token:
        GITHUB_TOKEN=\$(gh auth token) sh install.sh
@@ -142,50 +162,67 @@ pick_asset() {
   printf '%s\n' "$ASSETS" | awk -F'\t' -v name="$1" '$1 == name { print $2; exit }'
 }
 
-TARBALL_REF=$(pick_asset "$ASSET")
-[ -n "$TARBALL_REF" ] || fail "this release has no ${OS}-${ARCH} build ($ASSET).
-       CI builds macos-arm64, macos-x64, linux-x64, linux-arm64, and windows-x64."
-
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/belt-install.XXXXXX")
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
-say "» downloading ${ASSET}…"
-fetch_to "$TARBALL_REF" "$TMP_DIR/$ASSET"
+if command -v shasum >/dev/null 2>&1; then
+  HASHER="shasum -a 256"
+elif command -v sha256sum >/dev/null 2>&1; then
+  HASHER="sha256sum"
+else
+  HASHER=""
+fi
 
-# --- checksum (best effort: skipped when the sidecar or a hasher is absent) ---
-SUM_REF=$(pick_asset "${ASSET}.sha256")
-if [ -n "$SUM_REF" ]; then
-  if command -v shasum >/dev/null 2>&1; then
-    HASHER="shasum -a 256"
-  elif command -v sha256sum >/dev/null 2>&1; then
-    HASHER="sha256sum"
-  else
-    HASHER=""
-  fi
-  if [ -n "$HASHER" ]; then
-    fetch_to "$SUM_REF" "$TMP_DIR/$ASSET.sha256"
-    expected=$(awk '{ print $1; exit }' "$TMP_DIR/$ASSET.sha256")
-    actual=$($HASHER "$TMP_DIR/$ASSET" | awk '{ print $1; exit }')
+# fetch_asset <asset-name> <dir>: download, verify (best effort: skipped when
+# the sidecar or a hasher is absent) and unpack into <dir>. Returns 1 when the
+# release has no such asset.
+fetch_asset() {
+  ref=$(pick_asset "$1")
+  [ -n "$ref" ] || return 1
+  mkdir -p "$2"
+  say "» downloading $1…"
+  fetch_to "$ref" "$2/$1"
+  sum_ref=$(pick_asset "$1.sha256")
+  if [ -n "$sum_ref" ] && [ -n "$HASHER" ]; then
+    fetch_to "$sum_ref" "$2/$1.sha256"
+    expected=$(awk '{ print $1; exit }' "$2/$1.sha256")
+    actual=$($HASHER "$2/$1" | awk '{ print $1; exit }')
     [ "$expected" = "$actual" ] ||
-      fail "checksum mismatch for $ASSET
+      fail "checksum mismatch for $1
        expected $expected
        actual   $actual"
     say "» checksum ok"
   fi
-fi
+  tar -xzf "$2/$1" -C "$2"
+}
 
 # --- install -----------------------------------------------------------------
-tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR"
 mkdir -p "$BIN_DIR"
 
 EXE_EXT=""
 [ "$OS" = windows ] && EXE_EXT=".exe"
 
+INSTALLED=""
 for tool in $TOOLS; do
   bin="${tool}${EXE_EXT}"
-  [ -f "$TMP_DIR/$bin" ] || fail "$bin is missing from $ASSET"
-  install -m 755 "$TMP_DIR/$bin" "$BIN_DIR/$bin" 2>/dev/null || {
-    cp "$TMP_DIR/$bin" "$BIN_DIR/$bin"
+  if [ "$MODE" = bundle ]; then
+    asset="belt-${OS}-${ARCH}.tar.gz"
+  else
+    asset="${tool}-${OS}-${ARCH}.tar.gz"
+  fi
+  dir="$TMP_DIR/$asset.d"
+  if [ ! -d "$dir" ] && ! fetch_asset "$asset" "$dir"; then
+    # A tool that has not shipped yet should not block installing the rest.
+    if [ "$MODE" = latest ] && [ "$EXPLICIT" = 0 ]; then
+      say "- $tool: no ${OS}-${ARCH} release yet, skipped"
+      continue
+    fi
+    fail "no $asset in this release.
+       CI builds macos-arm64, macos-x64, linux-x64, linux-arm64, and windows-x64."
+  fi
+  [ -f "$dir/$bin" ] || fail "$bin is missing from $asset"
+  install -m 755 "$dir/$bin" "$BIN_DIR/$bin" 2>/dev/null || {
+    cp "$dir/$bin" "$BIN_DIR/$bin"
     chmod 755 "$BIN_DIR/$bin" 2>/dev/null || true
   }
   # Release binaries are ad-hoc signed by the linker but unnotarized; clear
@@ -193,14 +230,17 @@ for tool in $TOOLS; do
   if [ "$OS" = macos ] && command -v xattr >/dev/null 2>&1; then
     xattr -d com.apple.quarantine "$BIN_DIR/$bin" 2>/dev/null || true
   fi
+  INSTALLED="$INSTALLED $tool"
   say "✓ $BIN_DIR/$bin"
 done
+
+[ -n "$INSTALLED" ] || fail "nothing was installed"
 
 case ":$PATH:" in
   *":$BIN_DIR:"*)
     # An older copy earlier on PATH (cargo install, a previous BIN_DIR) would
     # keep answering to the name, and the new verbs would seem missing.
-    for tool in $TOOLS; do
+    for tool in $INSTALLED; do
       found=$(command -v "${tool}${EXE_EXT}" 2>/dev/null || true)
       if [ -n "$found" ] && [ "$found" != "$BIN_DIR/${tool}${EXE_EXT}" ]; then
         say "note: \`$tool\` runs $found, which comes before $BIN_DIR on PATH; remove it or reorder PATH"
