@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -36,9 +37,13 @@ impl BrowserInstance {
                 (dir, true)
             }
             None => {
+                // The counter keeps concurrent launches in one process apart
+                // where the clock is too coarse to.
+                static LAUNCHES: AtomicUsize = AtomicUsize::new(0);
                 let temp_dir = env::temp_dir().join(format!(
-                    "belt-webdriver-{}-{}",
+                    "belt-webdriver-{}-{}-{}",
                     std::process::id(),
+                    LAUNCHES.fetch_add(1, Ordering::Relaxed),
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_nanos())
