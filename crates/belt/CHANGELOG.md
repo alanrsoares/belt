@@ -1,0 +1,18 @@
+# Changelog
+
+## [0.4.0](https://github.com/alanrsoares/belt/compare/belt-v0.3.0...belt-v0.4.0) (2026-11-30)
+
+
+### Features
+
+* **belt:** add dispatcher and stdio MCP server ([939860a](https://github.com/alanrsoares/belt/commit/939860a6e46e043e1654e934573cea722d680aad))
+* **belt:** add dispatcher and stdio MCP server ([6148774](https://github.com/alanrsoares/belt/commit/6148774769a644978aa5af6d7847d3b95a258b84))
+* **belt:** add typed browser_* MCP tools ([#9](https://github.com/alanrsoares/belt/issues/9)) ([80ad584](https://github.com/alanrsoares/belt/commit/80ad58435035c999edfa65c05d778220ee187b89))
+* **belt:** keep webdriver alive across MCP calls ([#8](https://github.com/alanrsoares/belt/issues/8)) ([a3cd2d9](https://github.com/alanrsoares/belt/commit/a3cd2d9593797c6a7a5ed2a1f3bbb828d66716de))
+* **pr:** add terminal PR overview tool ([#10](https://github.com/alanrsoares/belt/issues/10)) ([720befe](https://github.com/alanrsoares/belt/commit/720befe7bbd177b761a56e78cb0146060924a282))
+
+
+### Bug Fixes
+
+* **belt:** cap MCP tool output at 1 MiB per stream ([1a838db](https://github.com/alanrsoares/belt/commit/1a838db78ee614263ecfc73ff935aca297aa3f06))
+* **belt:** time out hung MCP tool calls ([01bd0a1](https://github.com/alanrsoares/belt/commit/01bd0a1b5963030c92a4addeb3294da726ec626f))
