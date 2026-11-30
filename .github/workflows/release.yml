@@ -1,29 +1,55 @@
 name: Release
 
-# Cut a release by pushing a tag:
+# Builds one crate's binary on every platform and attaches it to that crate's
+# GitHub release. Tags are <crate>-vX.Y.Z (webdriver-v0.4.0).
 #
-#   git tag v0.1.0 && git push origin v0.1.0
+# release-please creates the tags and starts this workflow for each one
+# (release-please.yml). To release by hand, push the tag:
 #
-# Each runner builds every CLI natively (no cross-compilation) and uploads one
-# tarball holding all of them, plus a SHA256 sidecar. install.sh consumes those
-# assets by name, so keep the `belt-<os>-<arch>.tar.gz` shape stable.
+#   git tag webdriver-v0.4.0 && git push origin webdriver-v0.4.0
+#
+# Each runner builds natively (no cross-compilation) and uploads
+# `<binary>-<os>-<arch>.tar.gz` plus a SHA256 sidecar. install.sh consumes the
+# assets by name, so keep that shape stable. A library crate (local-common)
+# has no binary, so its release carries no assets.
 on:
   push:
-    tags: ["v*"]
+    tags: ["*-v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to build and release"
+        description: "Tag to build and release (e.g. webdriver-v0.4.0)"
         required: true
 
 permissions:
   contents: read
 
 env:
-  TOOLS: "portkill jwt fanout webdriver belt-pr belt"
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      crate: ${{ steps.plan.outputs.crate }}
+      bin: ${{ steps.plan.outputs.bin }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - id: plan
+        run: |
+          crate="${TAG%-v*}"
+          bin=$(cargo metadata --no-deps --format-version 1 |
+            jq -r --arg c "$crate" '.packages[] | select(.name == $c) | .targets[] | select(.kind | index("bin")) | .name' |
+            head -n 1)
+          echo "crate=$crate" >> "$GITHUB_OUTPUT"
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
+          echo "tag $TAG -> crate '$crate', binary '${bin:-none}'"
+
   build:
+    needs: plan
+    if: ${{ needs.plan.outputs.bin != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -37,40 +63,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
-
+          ref: ${{ env.TAG }}
       - uses: dtolnay/rust-toolchain@stable
-
-      - run: cargo build --workspace --release --locked
-
+      - run: cargo build --release --locked -p "${{ needs.plan.outputs.crate }}"
       - name: Package
         shell: bash
         run: |
           set -eu
-          stage="$(mktemp -d)"
-          bins=()
-          for tool in $TOOLS; do
-            bin="${tool}${{ matrix.ext }}"
-            cp "target/release/${bin}" "$stage/${bin}"
-            bins+=("${bin}")
-          done
-          name="belt-${{ matrix.target }}.tar.gz"
-          tar -czf "$name" -C "$stage" "${bins[@]}"
+          bin="${{ needs.plan.outputs.bin }}"
+          name="${bin}-${{ matrix.target }}.tar.gz"
+          tar -czf "$name" -C target/release "${bin}${{ matrix.ext }}"
           if command -v shasum >/dev/null 2>&1; then
             shasum -a 256 "$name" > "$name.sha256"
           else
             sha256sum "$name" > "$name.sha256"
           fi
-
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
           path: |
-            belt-*.tar.gz
-            belt-*.tar.gz.sha256
+            *.tar.gz
+            *.tar.gz.sha256
 
   release:
-    needs: build
+    needs: [plan, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -79,13 +95,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          # Re-runs land on an existing release; overwrite its assets instead.
+          # release-please has already created the release; a hand-pushed tag
+          # has not. Either way, overwrite assets on a re-run.
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --title "$TAG" \

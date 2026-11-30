@@ -7,7 +7,10 @@
 #
 # Options (env vars):
 #   GITHUB_TOKEN / GH_TOKEN   auth to lift anonymous GitHub API rate limits
-#   BELT_VERSION              install a specific tag (e.g. v0.1.0); default: latest
+#   BELT_VERSION              install a specific release tag: <crate>-vX.Y.Z
+#                             (e.g. webdriver-v0.4.0) installs that tool at that
+#                             version; v0.1.0-v0.3.0 are the old all-in-one bundles.
+#                             Default: the newest release of each tool.
 #   BELT_BIN_DIR              install destination (default $HOME\.local\bin)
 #   BELT_API_URL              override release endpoint
 [CmdletBinding()]
@@ -25,7 +28,15 @@ $DefaultBinDir = Join-Path $HOME ".local\bin"
 $BinDir = if ($env:BELT_BIN_DIR) { $env:BELT_BIN_DIR } else { $DefaultBinDir }
 $Token = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { "" }
 
-if ($Tools.Count -gt 0) {
+# Releases are per crate (<crate>-vX.Y.Z) and carry one tool each, so "latest"
+# means the newest release of every tool. v0.1.0-v0.3.0 predate that and ship
+# one bundle holding all tools.
+$Mode = if (-not $env:BELT_VERSION) { 'latest' }
+    elseif ($env:BELT_VERSION -match '^v?(0\.1\.|0\.2\.|0\.3\.0$)') { 'bundle' }
+    else { 'tag' }
+
+$Explicit = $Tools.Count -gt 0
+if ($Explicit) {
     foreach ($tool in $Tools) {
         if ($AllTools -notcontains $tool) {
             Write-Error "unknown tool: $tool (available: $($AllTools -join ' '))"
@@ -33,8 +44,17 @@ if ($Tools.Count -gt 0) {
         }
     }
     $SelectedTools = $Tools
-} elseif ($env:BELT_VERSION -match '^v?(0\.1\.|0\.2\.|0\.3\.0$)') {
+} elseif ($Mode -eq 'bundle') {
     $SelectedTools = $LegacyTools
+} elseif ($Mode -eq 'tag') {
+    # <crate>-vX.Y.Z; the pr crate builds the belt-pr binary.
+    $Crate = $env:BELT_VERSION -replace '-v[0-9][^-]*$', ''
+    if ($Crate -eq 'pr') { $Crate = 'belt-pr' }
+    if ($AllTools -notcontains $Crate) {
+        Write-Error "BELT_VERSION '$($env:BELT_VERSION)' is not a <tool>-vX.Y.Z tag (available: $($AllTools -join ' '))"
+        exit 1
+    }
+    $SelectedTools = @($Crate)
 } else {
     $SelectedTools = $AllTools
 }
@@ -44,8 +64,6 @@ $Arch = if ([Environment]::Is64BitOperatingSystem) { "x64" } else {
     exit 1
 }
 
-$Asset = "belt-windows-$Arch.tar.gz"
-
 $Headers = @{
     "User-Agent" = "belt-installer"
 }
@@ -53,85 +71,111 @@ if ($Token) {
     $Headers["Authorization"] = "Bearer $Token"
 }
 
+# Latest mode reads the recent releases, newest first, and takes each tool's
+# first asset.
 $ApiUrl = if ($env:BELT_API_URL) {
     $env:BELT_API_URL
-} elseif ($env:BELT_VERSION) {
-    "https://api.github.com/repos/$Repo/releases/tags/$($env:BELT_VERSION)"
+} elseif ($Mode -eq 'latest') {
+    "https://api.github.com/repos/$Repo/releases?per_page=100"
 } else {
-    "https://api.github.com/repos/$Repo/releases/latest"
+    "https://api.github.com/repos/$Repo/releases/tags/$($env:BELT_VERSION)"
 }
 
-$ReleaseVersion = if ($env:BELT_VERSION) { $env:BELT_VERSION } else { 'latest' }
+$ReleaseVersion = if ($env:BELT_VERSION) { $env:BELT_VERSION } else { 'the latest releases' }
 Write-Host ">> platform: windows-$Arch"
-Write-Host ">> looking up release ($ReleaseVersion)..."
+Write-Host ">> looking up $ReleaseVersion..."
 
 try {
-    $Release = Invoke-RestMethod -Uri $ApiUrl -Headers $Headers -Method Get
+    $Response = Invoke-RestMethod -Uri $ApiUrl -Headers $Headers -Method Get
 } catch {
     Write-Error "failed to look up release from $($ApiUrl): $_"
     exit 1
 }
 
-$DownloadUrl = $null
-$ShaUrl = $null
+# One release object, or an array of them; flatten to a list of assets.
+$Assets = @(foreach ($release in @($Response)) { foreach ($a in @($release.assets)) { $a } })
 
-foreach ($a in $Release.assets) {
-    if ($a.name -eq $Asset) {
-        $DownloadUrl = if ($Token) { $a.url } else { $a.browser_download_url }
-    } elseif ($a.name -eq "$Asset.sha256") {
-        $ShaUrl = if ($Token) { $a.url } else { $a.browser_download_url }
-    }
+function Find-AssetUrl($Name) {
+    $hit = $Assets | Where-Object { $_.name -eq $Name } | Select-Object -First 1
+    if (-not $hit) { return $null }
+    if ($Token) { return $hit.url } else { return $hit.browser_download_url }
 }
 
-if (-not $DownloadUrl) {
-    Write-Error "no asset found matching $Asset in release $($Release.tag_name)"
-    exit 1
+$DownloadHeaders = @{ "User-Agent" = "belt-installer" }
+if ($Token) {
+    $DownloadHeaders["Authorization"] = "Bearer $Token"
+    $DownloadHeaders["Accept"] = "application/octet-stream"
+}
+
+$TarExe = if (Test-Path "$env:SystemRoot\System32\tar.exe") { "$env:SystemRoot\System32\tar.exe" } else { "tar" }
+
+# Download, verify (when the release has a sidecar) and unpack into $Dir.
+# Returns $false when the release has no such asset.
+function Get-Asset($Name, $Dir) {
+    $url = Find-AssetUrl $Name
+    if (-not $url) { return $false }
+
+    New-Item -ItemType Directory -Path $Dir -Force | Out-Null
+    $TarFile = Join-Path $Dir $Name
+    Write-Host ">> downloading $Name..."
+    Invoke-RestMethod -Uri $url -Headers $DownloadHeaders -OutFile $TarFile
+
+    $shaUrl = Find-AssetUrl "$Name.sha256"
+    if ($shaUrl) {
+        $ShaFile = "$TarFile.sha256"
+        Invoke-RestMethod -Uri $shaUrl -Headers $DownloadHeaders -OutFile $ShaFile
+        $ExpectedSha = (Get-Content $ShaFile).Trim().Split(" ")[0]
+        $ActualSha = (Get-FileHash -Path $TarFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($ExpectedSha.ToLowerInvariant() -ne $ActualSha) {
+            Write-Error "checksum mismatch for $($Name):`n expected: $ExpectedSha`n actual:   $ActualSha"
+            exit 1
+        }
+        Write-Host ">> checksum ok"
+    }
+
+    & $TarExe -xzf $TarFile -C $Dir | Out-Null
+    return $true
 }
 
 $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("belt-install-" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
 
 try {
-    $TarFile = Join-Path $TmpDir $Asset
-    Write-Host ">> downloading $Asset..."
-
-    $DownloadHeaders = @{ "User-Agent" = "belt-installer" }
-    if ($Token) {
-        $DownloadHeaders["Authorization"] = "Bearer $Token"
-        $DownloadHeaders["Accept"] = "application/octet-stream"
-    }
-
-    Invoke-RestMethod -Uri $DownloadUrl -Headers $DownloadHeaders -OutFile $TarFile
-
-    if ($ShaUrl) {
-        $ShaFile = Join-Path $TmpDir "$Asset.sha256"
-        Invoke-RestMethod -Uri $ShaUrl -Headers $DownloadHeaders -OutFile $ShaFile
-        $ExpectedSha = (Get-Content $ShaFile).Trim().Split(" ")[0]
-        $ActualSha = (Get-FileHash -Path $TarFile -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($ExpectedSha.ToLowerInvariant() -ne $ActualSha) {
-            Write-Error "checksum mismatch:`n expected: $ExpectedSha`n actual:   $ActualSha"
-            exit 1
-        }
-        Write-Host ">> checksum ok"
-    }
-
     if (-not (Test-Path $BinDir)) {
         New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
     }
 
-    $TarExe = if (Test-Path "$env:SystemRoot\System32\tar.exe") { "$env:SystemRoot\System32\tar.exe" } else { "tar" }
-    & $TarExe -xzf $TarFile -C $TmpDir
-
+    $Installed = @()
     foreach ($tool in $SelectedTools) {
+        $Asset = if ($Mode -eq 'bundle') { "belt-windows-$Arch.tar.gz" } else { "$tool-windows-$Arch.tar.gz" }
+        $Dir = Join-Path $TmpDir "$Asset.d"
+        if (-not (Test-Path $Dir)) {
+            if (-not (Get-Asset $Asset $Dir)) {
+                # A tool that has not shipped yet should not block installing the rest.
+                if ($Mode -eq 'latest' -and -not $Explicit) {
+                    Write-Host "- ${tool}: no windows-$Arch release yet, skipped"
+                    continue
+                }
+                Write-Error "no $Asset in this release"
+                exit 1
+            }
+        }
+
         $ExeName = "$tool.exe"
-        $Src = Join-Path $TmpDir $ExeName
+        $Src = Join-Path $Dir $ExeName
         $Dest = Join-Path $BinDir $ExeName
         if (-not (Test-Path $Src)) {
-            Write-Host "[-] $ExeName not found in this release ($ReleaseVersion), skipped"
-            continue
+            Write-Error "$ExeName is missing from $Asset"
+            exit 1
         }
         Copy-Item -Path $Src -Destination $Dest -Force
+        $Installed += $tool
         Write-Host "[ok] $Dest"
+    }
+
+    if ($Installed.Count -eq 0) {
+        Write-Error "nothing was installed"
+        exit 1
     }
 
     $PathDirs = ($env:PATH -split [System.IO.Path]::PathSeparator)
