@@ -1,0 +1,14 @@
+# Changelog
+
+## [0.4.0](https://github.com/alanrsoares/belt/compare/portkill-v0.3.0...portkill-v0.4.0) (2026-11-30)
+
+
+### Features
+
+* **fanout:** CI-parseable report and per-task cost hint ([abc6a94](https://github.com/alanrsoares/belt/commit/abc6a949b9453b7e93f3b7618387e4b8b9090e5a))
+
+
+### Bug Fixes
+
+* **portkill:** gate lsof query and kill to non-Windows ([4c26435](https://github.com/alanrsoares/belt/commit/4c26435e5e648222db2b4e791047a1de4830bb41))
+* **portkill:** guard pid/port 0 and align table ([4fa377d](https://github.com/alanrsoares/belt/commit/4fa377d02591cda2423fd9f57c7a7d2fa56ee6c8))
