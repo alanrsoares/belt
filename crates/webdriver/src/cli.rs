@@ -212,6 +212,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {}button:Save         ARIA role + accessible name
     {}<css> or bare CSS    CSS selector
     {}e7                    Handle from the last snapshot (names come from Chrome)
+    a >> b                  Scope: find a, then b only inside it (role=dialog >> role=button:Delete)
 
     Actions retry until the element is present and visible, up to --timeout, so a
     wait-for before every click is unnecessary. Clicks and typing go through real
@@ -231,10 +232,11 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} <key>                    Key chord, e.g. Enter, Escape, Meta+O
     {} <loc> <text>              Append text (fires React onChange)
     {} <loc> <text>              Clear then type
+    fill-env / type-env <loc> <VAR>  Fill / type the value of $VAR (keeps secrets out of argv and echo)
     {} <js_expr>                 Evaluate JS, prints JSON result
     {} / {}                   Print current URL / page title
     {} <query>                  Interactive nodes whose name contains the text, or whose role matches; refs work with click
-    {} [css]                    Visible text of main/body or a CSS match (cheaper than html)
+    {} [loc]                    Visible text of main/body or a locator match (cheaper than html)
     {} accept [text]|dismiss    Answer later JS dialogs (default: accept); stays set
     {}                          Basic a11y findings (alt, labels, names, ids, lang); not a WCAG audit
     {} [--errors|--full|--clear]  Buffered console errors, repeats collapsed

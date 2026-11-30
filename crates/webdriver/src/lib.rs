@@ -387,6 +387,17 @@ fn run_step(
             session.type_text(selector, text, *clear, opts.default_timeout_ms)?;
             Outcome::ok()
         }
+        Step::TypeEnv {
+            selector,
+            var,
+            clear,
+        } => {
+            // The error names the variable, never a value.
+            let text = std::env::var(var)
+                .map_err(|_| format!("environment variable '{var}' is not set"))?;
+            session.type_text(selector, &text, *clear, opts.default_timeout_ms)?;
+            Outcome::ok()
+        }
         Step::Eval { expr } => Outcome::with(session.evaluate(expr)?.to_json_string()),
         Step::Snapshot { all } => {
             let nodes = session.snapshot(*all, SNAPSHOT_NODE_LIMIT)?;
@@ -550,6 +561,8 @@ fn verb_of(step: &Step) -> &'static str {
         Step::Press { .. } => "press",
         Step::Type { clear: true, .. } => "fill",
         Step::Type { .. } => "type",
+        Step::TypeEnv { clear: true, .. } => "fill-env",
+        Step::TypeEnv { .. } => "type-env",
         Step::Eval { .. } => "eval",
         Step::Snapshot { .. } => "snapshot",
         Step::Frame { .. } => "frame",

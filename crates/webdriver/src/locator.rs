@@ -6,6 +6,7 @@
 //! - `text=Some label` — innermost element whose text contains the substring
 //! - `role=button:Save` — implicit/explicit ARIA role plus accessible name
 //! - `sel=<css>` or a bare CSS selector
+//! - `a >> b` — `b` searched only inside the element `a` matches
 //!
 //! The prelude is idempotent and re-evaluated with every script, because a
 //! navigation wipes the page's JS context.
@@ -51,11 +52,55 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
     }[tag] || null;
   },
   // `data-wd-overlay` marks the recording cursor and captions, never targets.
+  // `a >> b` finds `a`, then `b` among its descendants, so two same-named
+  // controls (a toolbar `Delete` and a dialog `Delete`) can be told apart.
   find(spec) {
+    return window.__wd.split(spec).reduce(
+      (root, part) => root && window.__wd.findIn(root, part.trim()),
+      document
+    ) || null;
+  },
+  // Splits on ` >> ` outside CSS brackets, parentheses and quotes, so
+  // `sel=[aria-label="A >> B"]` stays whole. `text=` and `role=` values are
+  // plain text: an apostrophe there is not a quote.
+  split(spec) {
+    const parts = [];
+    let from = 0, depth = 0, quote = null, plain = false;
+    const begin = (i) => {
+      plain = /^\s*(text|role)=/.test(spec.slice(i, i + 12));
+      depth = 0;
+      quote = null;
+    };
+    begin(0);
+    for (let i = 0; i < spec.length; i++) {
+      const ch = spec[i];
+      if (!plain) {
+        if (quote) {
+          if (ch === '\\') i++;
+          else if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'") quote = ch;
+        else if (ch === '[' || ch === '(') depth++;
+        else if (ch === ']' || ch === ')') depth = Math.max(0, depth - 1);
+        if (quote) continue;
+      }
+      if (depth === 0 && /^\s>>\s/.test(spec.slice(i, i + 4))) {
+        parts.push(spec.slice(from, i));
+        from = i + 4;
+        i = from - 1;
+        begin(from);
+      }
+    }
+    parts.push(spec.slice(from));
+    return parts;
+  },
+  findIn(root, spec) {
+    const all = () => (root === document ? document.body : root).querySelectorAll('*:not([data-wd-overlay])');
     if (spec.startsWith('text=')) {
       const want = spec.slice(5).trim().toLowerCase();
       const hits = Array.prototype.filter.call(
-        document.querySelectorAll('body *:not([data-wd-overlay])'),
+        all(),
         (e) => (e.textContent || '').trim().toLowerCase().includes(want)
       );
       // Innermost match wins, so a wrapper div never shadows its own button.
@@ -67,11 +112,11 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
       const role = (sep < 0 ? rest : rest.slice(0, sep)).trim();
       const want = sep < 0 ? null : rest.slice(sep + 1).trim().toLowerCase();
       return Array.prototype.find.call(
-        document.querySelectorAll('body *:not([data-wd-overlay])'),
+        all(),
         (e) => window.__wd.role(e) === role && (want === null || window.__wd.name(e).includes(want))
       ) || null;
     }
-    return document.querySelector(spec.startsWith('sel=') ? spec.slice(4) : spec);
+    return root.querySelector(spec.startsWith('sel=') ? spec.slice(4) : spec);
   },
   require(spec) {
     const el = window.__wd.find(spec);
