@@ -1,0 +1,34 @@
+name: Commit lint
+
+# The PR title is what a squash merge lands on main; the commits are what a
+# merge or rebase lands. Both must be scoped Conventional Commits, see
+# scripts/lint-commit.sh.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Lint rules
+        run: sh scripts/lint-commit.test.sh
+      - name: PR title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: sh scripts/lint-commit.sh "$TITLE"
+      - name: Commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git log --format=%s "$BASE..$HEAD" | while IFS= read -r subject; do
+            sh scripts/lint-commit.sh "$subject" || touch "$RUNNER_TEMP/lint-failed"
+          done
+          test ! -e "$RUNNER_TEMP/lint-failed"

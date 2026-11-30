@@ -199,6 +199,15 @@ the mode: `NO_COLOR` on a terminal keeps the live view.
 4. Register the binary in `crates/belt/src/lib.rs` (`TOOLS`), `Justfile` (`install-all`), `install.sh`, `install.ps1`, and `.github/workflows/release.yml`.
 5. `cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`
 
+## Commits
+
+Commits and PR titles are Conventional Commits with a **required scope**:
+`type(scope): subject`, subject in the imperative, lowercase, 50 characters or fewer.
+The scope is a crate (`belt`, `fanout`, `jwt`, `local-common`, `portkill`, `pr`,
+`webdriver`) or an area (`bench`, `ci`, `deps`, `docs`, `install`, `justfile`,
+`release`, `repo`, `skills`). `scripts/lint-commit.sh` holds the rules; `just hooks`
+enables them as a `commit-msg` hook, and CI checks the PR title and every commit.
+
 ## Status
 
 - ✅ Workspace scaffolding + CI-ready lint policy + `.gitignore`.
