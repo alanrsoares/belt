@@ -30,9 +30,9 @@ default-members = [
     "crates/belt",
 ]
 
-# Inherited by every crate via `version.workspace = true`, etc.
+# Inherited by every crate via `edition.workspace = true`, etc. Versions are
+# per crate: release-please bumps each crate on its own.
 [workspace.package]
-version = "0.1.0"
 edition = "2021"
 authors = ["Alan R. Soares"]
 license = "MIT"
