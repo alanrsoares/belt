@@ -25,3 +25,35 @@ fn role_matches_inputs_by_label_for_and_aria_labelledby() {
     cdp.wait_for("role=textbox:Ship name", 2_000).unwrap();
     assert!(cdp.wait_for("role=textbox:Password", 500).is_err());
 }
+
+const SCOPED: &str = "data:text/html,<button id='bar'>Delete</button>\
+<div role='alertdialog'><button id='dlg'>Delete</button><p>Sure?</p></div>";
+
+#[test]
+fn chaining_scopes_a_locator_to_a_container() {
+    if find_browser(None).is_err() {
+        eprintln!("skipped: no Chromium-family browser found");
+        return;
+    }
+    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
+    cdp.navigate(SCOPED, 10_000).unwrap();
+
+    let id = |cdp: &mut _, spec: &str| {
+        let js = format!("window.__wd.find({spec:?}).id");
+        webdriver::cdp::CdpSession::evaluate(cdp, &webdriver::locator::with_prelude(&js))
+            .unwrap()
+            .to_json_string()
+    };
+    assert_eq!(id(&mut cdp, "role=button:Delete"), "\"bar\"");
+    assert_eq!(
+        id(&mut cdp, "role=alertdialog >> role=button:Delete"),
+        "\"dlg\""
+    );
+    assert_eq!(
+        id(&mut cdp, "sel=[role=alertdialog] >> text=Delete"),
+        "\"dlg\""
+    );
+    assert!(cdp
+        .wait_for("role=alertdialog >> role=button:Save", 300)
+        .is_err());
+}

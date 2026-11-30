@@ -37,6 +37,7 @@ Any verb that takes a selector accepts a locator:
 | `role=button:Save` | ARIA role and accessible name |
 | `sel=<css>` or bare CSS | CSS selector |
 | `ref=e7` | Handle from the last `snapshot` or `find` |
+| `a >> b` | Scope: find `a`, then `b` only inside it, e.g. `role=alertdialog >> role=button:Delete` when two buttons share a name. Chains (`a >> b >> c`); not for `ref=` |
 
 Actions retry until the element is present and visible, up to `--timeout`. Do not add `wait-for` before every `click`. Clicks and typing use real browser input events, so React `onChange` fires.
 
@@ -55,6 +56,8 @@ Actions retry until the element is present and visible, up to `--timeout`. Do no
 - `press <key>` — Key chord: `Enter`, `Escape`, `Meta+O`.
 - `type <loc> <text>` — Append text.
 - `fill <loc> <text>` — Clear, then type.
+- `fill-env <loc> <VAR>` — Like `fill`, with the text read from environment variable `VAR`, so a password stays out of the script, the argument list and the output. An unset `VAR` is an error.
+- `type-env <loc> <VAR>` — Same, appending like `type`.
 - `eval <js_expr>` — Evaluate JavaScript and print the JSON result.
 - `url` — Print the current URL.
 - `title` — Print the page title.
@@ -68,7 +71,7 @@ Actions retry until the element is present and visible, up to `--timeout`. Do no
 - `screenshot [path] [--full-page] [--selector <loc>]` — Capture a PNG.
 - `pdf [path]` — Print the page to PDF.
 - `html [path]` — Dump the current HTML to a file or stdout.
-- `record <path>|stop` — Screencast to a video (`.mp4`, `.mov`, `.webm`, `.gif`, `.mkv`) through `ffmpeg`. Without `ffmpeg`, it keeps JPEG frames and a `frames.ffconcat` list in `<path>.frames/`. While it records, a cursor shows, mouse moves glide, and typing goes one character at a time. A script that ends while it records stops the recording.
+- `record <path>|stop` — Screencast to a video (`.mp4`, `.mov`, `.webm`, `.gif`, `.mkv`) through `ffmpeg`. Without `ffmpeg`, it keeps JPEG frames and a `frames.ffconcat` list in `<path>.frames/`. While it records, a cursor shows, mouse moves glide, and typing goes one character at a time. A script that ends while it records stops the recording. A bare `stop` does the same, including in `--repl`.
 - `record speed <x>` — From here on, the video plays at `x` times real speed (`4` for a slow wait, `1` to go back). Captions and waits keep real time in the browser; only the video is shorter.
 - `if <loc> <step>` — Run the step only if the element is visible now. It checks once and does not wait. A skipped step prints `ok skipped: …`. Quote a locator that has spaces.
 - `unless <loc> <step>` — Run the step only if the element is not visible now: `unless "role=button:Import…" click role=button:Review` opens a folded panel and leaves an open one alone.

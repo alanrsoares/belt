@@ -6,6 +6,7 @@
 //! - `text=Some label` — innermost element whose text contains the substring
 //! - `role=button:Save` — implicit/explicit ARIA role plus accessible name
 //! - `sel=<css>` or a bare CSS selector
+//! - `a >> b` — `b` searched only inside the element `a` matches
 //!
 //! The prelude is idempotent and re-evaluated with every script, because a
 //! navigation wipes the page's JS context.
@@ -51,11 +52,20 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
     }[tag] || null;
   },
   // `data-wd-overlay` marks the recording cursor and captions, never targets.
+  // `a >> b` finds `a`, then `b` among its descendants, so two same-named
+  // controls (a toolbar `Delete` and a dialog `Delete`) can be told apart.
   find(spec) {
+    return spec.split(/\s>>\s/).reduce(
+      (root, part) => root && window.__wd.findIn(root, part.trim()),
+      document
+    ) || null;
+  },
+  findIn(root, spec) {
+    const all = () => (root === document ? document.body : root).querySelectorAll('*:not([data-wd-overlay])');
     if (spec.startsWith('text=')) {
       const want = spec.slice(5).trim().toLowerCase();
       const hits = Array.prototype.filter.call(
-        document.querySelectorAll('body *:not([data-wd-overlay])'),
+        all(),
         (e) => (e.textContent || '').trim().toLowerCase().includes(want)
       );
       // Innermost match wins, so a wrapper div never shadows its own button.
@@ -67,11 +77,11 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
       const role = (sep < 0 ? rest : rest.slice(0, sep)).trim();
       const want = sep < 0 ? null : rest.slice(sep + 1).trim().toLowerCase();
       return Array.prototype.find.call(
-        document.querySelectorAll('body *:not([data-wd-overlay])'),
+        all(),
         (e) => window.__wd.role(e) === role && (want === null || window.__wd.name(e).includes(want))
       ) || null;
     }
-    return document.querySelector(spec.startsWith('sel=') ? spec.slice(4) : spec);
+    return root.querySelector(spec.startsWith('sel=') ? spec.slice(4) : spec);
   },
   require(spec) {
     const el = window.__wd.find(spec);

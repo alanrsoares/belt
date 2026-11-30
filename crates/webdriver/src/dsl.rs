@@ -22,6 +22,13 @@ pub enum Step {
         text: String,
         clear: bool,
     },
+    /// Like `Type`, but the text is the value of environment variable `var`,
+    /// so a secret never appears in the script, the argument list or the echo.
+    TypeEnv {
+        selector: String,
+        var: String,
+        clear: bool,
+    },
     Eval {
         expr: String,
     },
@@ -345,6 +352,11 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
                 idx += 1;
                 steps.push(Step::RecordSpeed { factor });
             }
+            // Bare `stop` mirrors `--help` (`record <path> | stop`) and works in `--repl`.
+            "stop" => {
+                idx += 1;
+                steps.push(Step::Record { path: None });
+            }
             "record" => {
                 idx += 1;
                 let path = match tokens.get(idx) {
@@ -388,6 +400,21 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
                 steps.push(Step::Type {
                     selector,
                     text,
+                    clear,
+                });
+                idx += 2;
+            }
+            "type-env" | "fill-env" => {
+                let clear = tok == "fill-env";
+                idx += 1;
+                let (Some(selector), Some(var)) = (tokens.get(idx), tokens.get(idx + 1)) else {
+                    return Err(format!(
+                        "'{tok}' requires <locator> and <ENV_VAR> arguments"
+                    ));
+                };
+                steps.push(Step::TypeEnv {
+                    selector: selector.clone(),
+                    var: var.clone(),
                     clear,
                 });
                 idx += 2;
@@ -666,6 +693,8 @@ fn is_verb(s: &str) -> bool {
             | "click"
             | "type"
             | "fill"
+            | "type-env"
+            | "fill-env"
             | "eval"
             | "screenshot"
             | "pdf"
@@ -687,6 +716,7 @@ fn is_verb(s: &str) -> bool {
             | "snapshot"
             | "frame"
             | "record"
+            | "stop"
             | "caption"
             | "if"
             | "unless"
@@ -1160,5 +1190,35 @@ mod tests {
                 duration_ms: 0
             }]
         );
+    }
+
+    #[test]
+    fn bare_stop_is_record_stop() {
+        assert_eq!(
+            parse_script("stop", 1000).unwrap(),
+            vec![Step::Record { path: None }]
+        );
+        // `stop` after a screenshot is a step, not the file name.
+        assert_eq!(
+            parse_script("screenshot a.png stop", 1000).unwrap().len(),
+            2
+        );
+    }
+
+    #[test]
+    fn fill_env_names_a_variable_not_a_value() {
+        assert_eq!(
+            parse_script("fill-env '#pw' APP_PASSWORD", 1000).unwrap(),
+            vec![Step::TypeEnv {
+                selector: "#pw".into(),
+                var: "APP_PASSWORD".into(),
+                clear: true,
+            }]
+        );
+        assert!(matches!(
+            parse_script("type-env '#pw' X", 1000).unwrap()[0],
+            Step::TypeEnv { clear: false, .. }
+        ));
+        assert!(parse_script("fill-env '#pw'", 1000).is_err());
     }
 }
