@@ -2,10 +2,6 @@
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
   "bootstrap-sha": "157d02b456c16cd4c9bd4433a417745cb1c11f79",
   "bump-minor-pre-major": true,
-  "pull-request-title-pattern": "chore(release): release${component} ${version}",
-  "plugins": [
-    "cargo-workspace"
-  ],
   "release-type": "rust",
   "packages": {
     "crates/belt": {},
@@ -15,5 +11,9 @@
     "crates/pr": {},
     "crates/webdriver": {},
     "crates/local-common": {}
-  }
+  },
+  "group-pull-request-title-pattern": "chore(release): release ${branch}",
+  "plugins": [
+    "cargo-workspace"
+  ]
 }
