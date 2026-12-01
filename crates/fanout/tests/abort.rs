@@ -17,12 +17,18 @@ fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
+/// Running, not merely present: a killed process nobody reaped (no init in a
+/// container) still answers `kill -0` as a zombie.
 fn alive(pid: &str) -> bool {
-    Command::new("kill")
-        .args(["-0", pid])
+    Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+        .output()
+        .is_ok_and(|o| {
+            let stat = String::from_utf8_lossy(&o.stdout);
+            let stat = stat.trim();
+            !stat.is_empty() && !stat.starts_with('Z')
+        })
 }
 
 fn wait_for(mut done: impl FnMut() -> bool, what: &str) {
@@ -33,7 +39,8 @@ fn wait_for(mut done: impl FnMut() -> bool, what: &str) {
     }
 }
 
-fn abort_with(signal: &str, tag: &str) {
+fn abort_with(signals: &[&str], tag: &str) {
+    let signal = signals.join(" ");
     let dir = scratch(tag);
     let pidfile = dir.join("sleep.pid");
 
@@ -77,10 +84,13 @@ fn abort_with(signal: &str, tag: &str) {
     let sleep_pid = pid_of(&pidfile).unwrap();
     assert!(alive(&sleep_pid));
 
-    Command::new("kill")
-        .args([signal, &fanout.id().to_string()])
-        .status()
-        .unwrap();
+    let fanout_pid = fanout.id().to_string();
+    for sig in signals {
+        Command::new("kill")
+            .args([*sig, fanout_pid.as_str()])
+            .status()
+            .unwrap();
+    }
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
@@ -112,15 +122,20 @@ fn pid_of(pidfile: &Path) -> Option<String> {
 
 #[test]
 fn sigint_stops_running_tasks() {
-    abort_with("-INT", "int");
+    abort_with(&["-INT"], "int");
 }
 
 #[test]
 fn sigterm_stops_running_tasks() {
-    abort_with("-TERM", "term");
+    abort_with(&["-TERM"], "term");
 }
 
 #[test]
 fn sighup_stops_running_tasks() {
-    abort_with("-HUP", "hup");
+    abort_with(&["-HUP"], "hup");
+}
+
+#[test]
+fn a_second_signal_exits_without_leaking_the_tree() {
+    abort_with(&["-INT", "-INT"], "twice");
 }

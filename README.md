@@ -162,6 +162,10 @@ A child's `::error::` / `::warning::` / `::notice::` lines pass through; its
 the same blocks but says nothing until something fails. Colour does not pick
 the mode: `NO_COLOR` on a terminal keeps the live view.
 
+SIGINT (Ctrl-C), SIGTERM and SIGHUP stop the run cleanly: running tasks and
+their child processes are killed, unstarted ones are reported as cancelled, and
+`fanout` exits `130`. A second signal exits immediately.
+
 ## Conventions
 
 * **Edition 2021, `unsafe_code = "forbid"`, `clippy::all = warn`** — enforced
