@@ -165,6 +165,13 @@ pub fn execute_tasks(
         Condvar::new(),
     ));
 
+    let aborted = Arc::new(AtomicBool::new(false));
+    install_abort_handler(
+        Arc::clone(&scheduler),
+        Arc::clone(&bail_flag),
+        Arc::clone(&aborted),
+    );
+
     let pool_size = opts.jobs.min(num_tasks);
     let mut worker_handles = Vec::new();
 
@@ -485,11 +492,43 @@ pub fn execute_tasks(
         }
     }
 
-    if has_failures {
+    if aborted.load(Ordering::SeqCst) {
+        eprintln!("fanout: interrupted, running tasks were stopped");
+        EXIT_INTERRUPTED
+    } else if has_failures {
         1
     } else {
         0
     }
+}
+
+/// Exit status for a run cut short by SIGINT/SIGTERM/SIGHUP (the shell
+/// convention for SIGINT).
+const EXIT_INTERRUPTED: i32 = 130;
+
+/// Stop the run cleanly on SIGINT, SIGTERM and SIGHUP (Ctrl-C on Windows).
+///
+/// Tasks run in their own process groups, so the terminal's SIGINT never
+/// reaches them: without this, killing fanout would orphan every running
+/// task tree. The handler only asks for a bail; the workers terminate their
+/// own process groups through the same path `--bail` uses. A second signal
+/// is the escape hatch for a teardown that hangs, and exits at once.
+fn install_abort_handler(
+    sched: Arc<(Mutex<SchedulerState>, Condvar)>,
+    bail: Arc<AtomicBool>,
+    aborted: Arc<AtomicBool>,
+) {
+    // Fails only if a handler is already installed (a second run in one
+    // process); the first one keeps working, so there is nothing to do.
+    let _ = ctrlc::set_handler(move || {
+        if aborted.swap(true, Ordering::SeqCst) {
+            std::process::exit(EXIT_INTERRUPTED);
+        }
+        bail.store(true, Ordering::SeqCst);
+        let (lock, cvar) = &*sched;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).bail = true;
+        cvar.notify_all();
+    });
 }
 
 fn print_plan_header(tasks: &[TaskSpec], opts: &Options, s: &Styles) {
