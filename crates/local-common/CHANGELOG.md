@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/alanrsoares/belt/compare/local-common-v0.4.0...local-common-v0.4.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **fanout:** stop running tasks on SIGINT, SIGTERM and SIGHUP ([#21](https://github.com/alanrsoares/belt/issues/21)) ([25a9527](https://github.com/alanrsoares/belt/commit/25a9527b1a07f02036c2e915fbddc3c54ab7b3c0))
+
 ## [0.4.0](https://github.com/alanrsoares/belt/compare/local-common-v0.3.0...local-common-v0.4.0) (2026-11-30)
 
 

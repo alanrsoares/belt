@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.1](https://github.com/alanrsoares/belt/compare/fanout-v0.4.0...fanout-v0.4.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **fanout:** close task stdin and stop waiting on leaked pipes ([#20](https://github.com/alanrsoares/belt/issues/20)) ([973f882](https://github.com/alanrsoares/belt/commit/973f88234a0bc011e4cc3364a51b274583c4ff1f))
+* **fanout:** fail a task whose runner panics ([#23](https://github.com/alanrsoares/belt/issues/23)) ([4caf373](https://github.com/alanrsoares/belt/commit/4caf373e8c07c8c3a9f97c0a968c034b7e257863))
+* **fanout:** stop running tasks on SIGINT, SIGTERM and SIGHUP ([#21](https://github.com/alanrsoares/belt/issues/21)) ([25a9527](https://github.com/alanrsoares/belt/commit/25a9527b1a07f02036c2e915fbddc3c54ab7b3c0))
+
 ## [0.4.0](https://github.com/alanrsoares/belt/compare/fanout-v0.3.0...fanout-v0.4.0) (2026-11-30)
 
 
