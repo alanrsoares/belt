@@ -41,6 +41,19 @@ pub enum Event {
     WorkerExited,
 }
 
+/// Runs a task, turning a panic into a failed task. A worker that unwound
+/// would skip its `active_workers` decrement, so the others would wait on the
+/// condvar for a task that can never finish.
+fn survive_panic(run: impl FnOnce() -> (Outcome, i32, Tail)) -> (Outcome, i32, Tail) {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
+        let tail = Tail {
+            lines: vec!["internal error: the task runner panicked".to_string()],
+            omitted: 0,
+        };
+        (Outcome::Failed(1), 1, tail)
+    })
+}
+
 /// Sends [`Event::WorkerExited`] when dropped.
 struct WorkerExit(Sender<Event>);
 
@@ -235,16 +248,18 @@ pub fn execute_tasks(
                 let spec = &graph_ref.nodes[next_idx].spec;
                 let task_start = Instant::now();
 
-                let (outcome, exit_code, tail) = run_single_task(
-                    spec,
-                    timeout_ms,
-                    tail_cap,
-                    &tx_clone,
-                    next_idx,
-                    &bail_ref,
-                    color_opt,
-                    interactive,
-                );
+                let (outcome, exit_code, tail) = survive_panic(|| {
+                    run_single_task(
+                        spec,
+                        timeout_ms,
+                        tail_cap,
+                        &tx_clone,
+                        next_idx,
+                        &bail_ref,
+                        color_opt,
+                        interactive,
+                    )
+                });
 
                 let duration = task_start.elapsed();
 
@@ -1221,6 +1236,17 @@ mod tests {
             assert_eq!(resolve_runner_bin("npm.cmd"), "npm.cmd");
             assert_eq!(resolve_runner_bin("cargo.exe"), "cargo.exe");
         }
+    }
+
+    #[test]
+    fn a_panicking_task_becomes_a_failed_task() {
+        let (outcome, code, tail) = survive_panic(|| panic!("boom"));
+        assert_eq!(outcome, Outcome::Failed(1));
+        assert_eq!(code, 1);
+        assert!(tail.lines[0].contains("panicked"));
+
+        let ok = survive_panic(|| (Outcome::Passed, 0, Tail::default()));
+        assert_eq!(ok.0, Outcome::Passed);
     }
 
     #[cfg(unix)]
