@@ -2,7 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -37,6 +37,17 @@ pub enum Event {
         exit_code: i32,
         tail: Tail,
     },
+    /// A worker thread has stopped; it will take no more tasks.
+    WorkerExited,
+}
+
+/// Sends [`Event::WorkerExited`] when dropped.
+struct WorkerExit(Sender<Event>);
+
+impl Drop for WorkerExit {
+    fn drop(&mut self) {
+        let _ = self.0.send(Event::WorkerExited);
+    }
 }
 
 /// The last `--tail` lines a task printed, and how many earlier ones fell off.
@@ -86,6 +97,9 @@ struct SchedulerState {
 const FRAME: Duration = Duration::from_millis(50);
 /// Live view: spinner step.
 const SPIN: Duration = Duration::from_millis(80);
+/// How long a finished task's output pipes get to drain before the reader
+/// threads are left behind.
+const PIPE_GRACE: Duration = Duration::from_millis(500);
 /// Live summary: rows shown before passing tasks fold into "… N more".
 const SUMMARY_ROWS: usize = 10;
 
@@ -185,81 +199,87 @@ pub fn execute_tasks(
         let bail_on_fail = opts.bail;
         let color_opt = color_enabled;
 
-        let handle = thread::spawn(move || loop {
-            let (lock, cvar) = &*sched;
+        let handle = thread::spawn(move || {
+            // Reports this worker gone however it leaves (return or panic):
+            // detached readers can keep the channel open, so the event loop
+            // can't rely on a disconnect to know the workers are done.
+            let _exit = WorkerExit(tx_clone.clone());
+            loop {
+                let (lock, cvar) = &*sched;
 
-            let next_idx = {
-                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let next_idx = {
+                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
 
-                loop {
-                    if state.bail || state.completed >= num_tasks {
-                        return;
+                    loop {
+                        if state.bail || state.completed >= num_tasks {
+                            return;
+                        }
+
+                        if let Some((_, Reverse(idx))) = state.ready.pop() {
+                            state.active_workers += 1;
+                            break idx;
+                        }
+
+                        if state.active_workers == 0 {
+                            // Nothing running can unlock the rest (a prerequisite failed).
+                            return;
+                        }
+
+                        // Every completion and bail notifies, so no timeout is needed.
+                        state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
                     }
+                };
 
-                    if let Some((_, Reverse(idx))) = state.ready.pop() {
-                        state.active_workers += 1;
-                        break idx;
-                    }
+                let _ = tx_clone.send(Event::TaskStarted { index: next_idx });
 
-                    if state.active_workers == 0 {
-                        // Nothing running can unlock the rest (a prerequisite failed).
-                        return;
-                    }
+                let spec = &graph_ref.nodes[next_idx].spec;
+                let task_start = Instant::now();
 
-                    // Every completion and bail notifies, so no timeout is needed.
-                    state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
-                }
-            };
+                let (outcome, exit_code, tail) = run_single_task(
+                    spec,
+                    timeout_ms,
+                    tail_cap,
+                    &tx_clone,
+                    next_idx,
+                    &bail_ref,
+                    color_opt,
+                    interactive,
+                );
 
-            let _ = tx_clone.send(Event::TaskStarted { index: next_idx });
+                let duration = task_start.elapsed();
 
-            let spec = &graph_ref.nodes[next_idx].spec;
-            let task_start = Instant::now();
+                let _ = tx_clone.send(Event::TaskFinished {
+                    index: next_idx,
+                    outcome,
+                    duration,
+                    exit_code,
+                    tail,
+                });
 
-            let (outcome, exit_code, tail) = run_single_task(
-                spec,
-                timeout_ms,
-                tail_cap,
-                &tx_clone,
-                next_idx,
-                &bail_ref,
-                color_opt,
-                interactive,
-            );
+                // Update DAG and unlock dependents
+                {
+                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    state.completed += 1;
 
-            let duration = task_start.elapsed();
-
-            let _ = tx_clone.send(Event::TaskFinished {
-                index: next_idx,
-                outcome,
-                duration,
-                exit_code,
-                tail,
-            });
-
-            // Update DAG and unlock dependents
-            {
-                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-                state.completed += 1;
-
-                if outcome.is_bad() && bail_on_fail {
-                    state.bail = true;
-                    bail_ref.store(true, Ordering::SeqCst);
-                } else if outcome == Outcome::Passed {
-                    // Unlock dependents whose prerequisites have all passed
-                    for &dep_idx in &graph_ref.nodes[next_idx].dependents {
-                        if state.in_degrees[dep_idx] > 0 {
-                            state.in_degrees[dep_idx] -= 1;
-                            if state.in_degrees[dep_idx] == 0 {
-                                let rank = graph_ref.nodes[dep_idx].rank;
-                                state.ready.push((rank, Reverse(dep_idx)));
+                    if outcome.is_bad() && bail_on_fail {
+                        state.bail = true;
+                        bail_ref.store(true, Ordering::SeqCst);
+                    } else if outcome == Outcome::Passed {
+                        // Unlock dependents whose prerequisites have all passed
+                        for &dep_idx in &graph_ref.nodes[next_idx].dependents {
+                            if state.in_degrees[dep_idx] > 0 {
+                                state.in_degrees[dep_idx] -= 1;
+                                if state.in_degrees[dep_idx] == 0 {
+                                    let rank = graph_ref.nodes[dep_idx].rank;
+                                    state.ready.push((rank, Reverse(dep_idx)));
+                                }
                             }
                         }
                     }
-                }
 
-                state.active_workers -= 1;
-                cvar.notify_all();
+                    state.active_workers -= 1;
+                    cvar.notify_all();
+                }
             }
         });
 
@@ -279,6 +299,7 @@ pub fn execute_tasks(
     ];
     let mut results: Vec<Option<TaskResult>> = vec![None; num_tasks];
     let mut settled = 0;
+    let mut workers_left = pool_size;
     let mut painted_lines = 0;
     let mut frame: usize = 0;
     let mut last_tick = Instant::now();
@@ -329,6 +350,7 @@ pub fn execute_tasks(
 
         while let Some(event) = incoming.take() {
             match event {
+                Event::WorkerExited => workers_left -= 1,
                 Event::TaskStarted { index } => {
                     states[index].phase = Outcome::Running;
                     states[index].began = Some(Instant::now());
@@ -441,7 +463,9 @@ pub fn execute_tasks(
             let _ = out.flush();
         }
 
-        if settled == num_tasks || disconnected {
+        // Every worker gone means nothing more will settle (a bail, or a
+        // prerequisite that failed): the rest are cancelled below.
+        if settled == num_tasks || disconnected || workers_left == 0 {
             break;
         }
     }
@@ -607,6 +631,9 @@ fn run_single_task(
     let mut cmd = Command::new(&runner);
     cmd.args(&spec.args)
         .current_dir(&spec.cwd)
+        // The child's process group is a background group of the terminal, so
+        // inheriting stdin would let a read from the tty stop it with SIGTTIN.
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -640,6 +667,8 @@ fn run_single_task(
     let collected_tail = Arc::new(Mutex::new((VecDeque::new(), 0usize)));
     // Each reader reports EOF here; the exit check then polls fast.
     let (eof_tx, eof_rx) = mpsc::channel::<()>();
+    // Per pipe: bytes read since the last newline (see `pump_lines`).
+    let partials: Vec<Arc<Mutex<Vec<u8>>>> = (0..2).map(|_| Arc::default()).collect();
 
     let readers: Vec<_> = [
         child
@@ -653,13 +682,14 @@ fn run_single_task(
     ]
     .into_iter()
     .zip([false, true])
-    .map(|(pipe, is_stderr)| {
+    .zip(partials.iter().map(Arc::clone))
+    .map(|((pipe, is_stderr), partial)| {
         let tail = Arc::clone(&collected_tail);
         let tx = stream.then(|| tx.clone());
         let eof_tx = eof_tx.clone();
         thread::spawn(move || {
             if let Some(pipe) = pipe {
-                pump_lines(pipe, idx, is_stderr, &tail, tail_cap, tx.as_ref());
+                pump_lines(pipe, idx, is_stderr, &tail, tail_cap, tx.as_ref(), &partial);
             }
             let _ = eof_tx.send(());
         })
@@ -708,8 +738,32 @@ fn run_single_task(
 
     live_groups().retain(|&p| p != child_pid);
 
-    for r in readers {
-        let _ = r.join();
+    // A process the task left running (or one that escaped its group) can hold
+    // the pipes open long after the task is done. Give the readers a moment to
+    // drain what is buffered, then stop waiting: they exit on their own at EOF.
+    let grace = Instant::now() + PIPE_GRACE;
+    while open_pipes > 0 {
+        let left = grace.saturating_duration_since(Instant::now());
+        match eof_rx.recv_timeout(left) {
+            Ok(()) => open_pipes -= 1,
+            Err(_) => break,
+        }
+    }
+    for (r, partial) in readers.into_iter().zip(&partials) {
+        if r.is_finished() {
+            let _ = r.join();
+        } else {
+            // Still blocked on a leaked pipe: keep what it had read of an
+            // unterminated last line, which is often the failure message.
+            let rest = std::mem::take(&mut *partial.lock().unwrap_or_else(|e| e.into_inner()));
+            if !rest.is_empty() {
+                push_tail(
+                    &collected_tail,
+                    &String::from_utf8_lossy(trim_eol(&rest)),
+                    tail_cap,
+                );
+            }
+        }
     }
 
     let tail = {
@@ -730,22 +784,16 @@ fn run_single_task(
 /// set). Bytes that are not UTF-8 are replaced, never a reason to stop
 /// draining: an undrained pipe kills or stalls the child.
 fn pump_lines(
-    pipe: impl Read,
+    mut pipe: impl Read,
     idx: usize,
     is_stderr: bool,
     tail: &Mutex<(VecDeque<String>, usize)>,
     tail_cap: usize,
     tx: Option<&Sender<Event>>,
+    partial: &Mutex<Vec<u8>>,
 ) {
-    let mut reader = BufReader::new(pipe);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
-        let line = String::from_utf8_lossy(trim_eol(&buf)).into_owned();
+    let emit = |bytes: &[u8]| {
+        let line = String::from_utf8_lossy(trim_eol(bytes)).into_owned();
         push_tail(tail, &line, tail_cap);
         if let Some(tx) = tx {
             let _ = tx.send(Event::TaskLine {
@@ -754,6 +802,38 @@ fn pump_lines(
                 is_stderr,
             });
         }
+    };
+
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        // `partial` holds the unterminated tail of the stream. It lives
+        // outside this thread so the task can still collect it when a leaked
+        // pipe means EOF never comes.
+        let mut lines = Vec::new();
+        {
+            let mut p = partial.lock().unwrap_or_else(|e| e.into_inner());
+            let mut from = p.len();
+            p.extend_from_slice(&chunk[..n]);
+            while let Some(off) = p[from..].iter().position(|&b| b == b'\n') {
+                let rest = p.split_off(from + off + 1);
+                lines.push(std::mem::replace(&mut *p, rest));
+                from = 0;
+            }
+        }
+        for line in lines {
+            emit(&line);
+        }
+    }
+
+    let rest = std::mem::take(&mut *partial.lock().unwrap_or_else(|e| e.into_inner()));
+    if !rest.is_empty() {
+        emit(&rest);
     }
 }
 
@@ -1141,6 +1221,72 @@ mod tests {
             assert_eq!(resolve_runner_bin("npm.cmd"), "npm.cmd");
             assert_eq!(resolve_runner_bin("cargo.exe"), "cargo.exe");
         }
+    }
+
+    #[cfg(unix)]
+    fn sh_task(script: &str) -> TaskSpec {
+        TaskSpec {
+            name: "t".into(),
+            pkg_name: None,
+            script_name: "t".into(),
+            runner_bin: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: std::env::temp_dir(),
+            color_idx: 0,
+            estimated_cost: 1,
+        }
+    }
+
+    #[cfg(unix)]
+    fn run_sh(script: &str, timeout_ms: u64) -> (Outcome, Duration, Tail) {
+        let (tx, _rx) = mpsc::channel();
+        let started = Instant::now();
+        let (outcome, _, tail) = run_single_task(
+            &sh_task(script),
+            timeout_ms,
+            10,
+            &tx,
+            0,
+            &AtomicBool::new(false),
+            false,
+            false,
+        );
+        (outcome, started.elapsed(), tail)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn task_stdin_is_closed_not_inherited() {
+        // Inherited stdin would block here (or stop on SIGTTIN under a tty).
+        let (outcome, took, _) = run_sh("cat >/dev/null", 30_000);
+        assert_eq!(outcome, Outcome::Passed);
+        assert!(took < Duration::from_secs(10), "took {took:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leftover_background_process_does_not_hold_the_task_open() {
+        let (outcome, took, _) = run_sh("sleep 20 & echo done", 30_000);
+        assert_eq!(outcome, Outcome::Passed);
+        assert!(took < Duration::from_secs(10), "took {took:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unterminated_last_line_survives_a_leaked_pipe() {
+        // The message has no newline and EOF never comes: the reader is still
+        // blocked when the grace period ends.
+        let (outcome, took, tail) = run_sh("sleep 20 & printf 'fatal error' >&2; exit 1", 30_000);
+        assert_eq!(outcome, Outcome::Failed(1));
+        assert!(took < Duration::from_secs(10), "took {took:?}");
+        assert_eq!(tail.lines, vec!["fatal error".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lines_split_across_reads_are_reassembled() {
+        let (_, _, tail) = run_sh("printf 'a\\nb'; sleep 0.1; printf 'c\\r\\nd'", 30_000);
+        assert_eq!(tail.lines, vec!["a", "bc", "d"]);
     }
 
     #[test]
