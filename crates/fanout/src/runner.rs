@@ -6,7 +6,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -164,6 +164,13 @@ pub fn execute_tasks(
         }),
         Condvar::new(),
     ));
+
+    let aborted = Arc::new(AtomicBool::new(false));
+    install_abort_handler(
+        Arc::clone(&scheduler),
+        Arc::clone(&bail_flag),
+        Arc::clone(&aborted),
+    );
 
     let pool_size = opts.jobs.min(num_tasks);
     let mut worker_handles = Vec::new();
@@ -485,11 +492,61 @@ pub fn execute_tasks(
         }
     }
 
-    if has_failures {
+    // A signal that lands after every task already finished interrupted
+    // nothing, so it must not turn a finished run's verdict into 130.
+    let interrupted = aborted.load(Ordering::SeqCst)
+        && final_results
+            .iter()
+            .any(|r| r.outcome == Outcome::Cancelled);
+    if interrupted {
+        eprintln!("fanout: interrupted, running tasks were stopped");
+        EXIT_INTERRUPTED
+    } else if has_failures {
         1
     } else {
         0
     }
+}
+
+/// Process groups of the tasks running right now, so a second abort signal
+/// can kill them before exiting instead of orphaning them.
+static LIVE_GROUPS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn live_groups() -> MutexGuard<'static, Vec<u32>> {
+    LIVE_GROUPS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Exit status for a run cut short by SIGINT/SIGTERM/SIGHUP (the shell
+/// convention for SIGINT).
+const EXIT_INTERRUPTED: i32 = 130;
+
+/// Stop the run cleanly on SIGINT, SIGTERM and SIGHUP (Ctrl-C on Windows).
+///
+/// Tasks run in their own process groups, so the terminal's SIGINT never
+/// reaches them: without this, killing fanout would orphan every running
+/// task tree. The handler only asks for a bail; the workers terminate their
+/// own process groups through the same path `--bail` uses. A second signal
+/// is the escape hatch for a teardown that hangs, and exits at once.
+fn install_abort_handler(
+    sched: Arc<(Mutex<SchedulerState>, Condvar)>,
+    bail: Arc<AtomicBool>,
+    aborted: Arc<AtomicBool>,
+) {
+    // Fails only if a handler is already installed (a second run in one
+    // process); the first one keeps working, so there is nothing to do.
+    let _ = ctrlc::set_handler(move || {
+        if aborted.swap(true, Ordering::SeqCst) {
+            // Don't leave the task trees behind on the way out.
+            for &pid in live_groups().iter() {
+                local_common::process::kill_group(pid);
+            }
+            std::process::exit(EXIT_INTERRUPTED);
+        }
+        bail.store(true, Ordering::SeqCst);
+        let (lock, cvar) = &*sched;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).bail = true;
+        cvar.notify_all();
+    });
 }
 
 fn print_plan_header(tasks: &[TaskSpec], opts: &Options, s: &Styles) {
@@ -577,6 +634,9 @@ fn run_single_task(
         }
     };
 
+    let child_pid = child.id();
+    live_groups().push(child_pid);
+
     let collected_tail = Arc::new(Mutex::new((VecDeque::new(), 0usize)));
     // Each reader reports EOF here; the exit check then polls fast.
     let (eof_tx, eof_rx) = mpsc::channel::<()>();
@@ -645,6 +705,8 @@ fn run_single_task(
             open_pipes -= 1;
         }
     };
+
+    live_groups().retain(|&p| p != child_pid);
 
     for r in readers {
         let _ = r.join();

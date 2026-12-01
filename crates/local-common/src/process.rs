@@ -27,6 +27,28 @@ pub fn own_process_group(cmd: &mut Command) {
     }
 }
 
+/// Immediately SIGKILL (or `taskkill /F /T`) the process group whose leader is
+/// `pid`, without waiting. For last-resort exits where [`terminate`]'s polite
+/// TERM-then-KILL sequence has no time to run.
+pub fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .status();
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+    }
+}
+
 /// Force-terminate `child` and its whole process tree — so
 /// subprocesses forked by a `child` spawned via [`own_process_group`] don't
 /// outlive it.
