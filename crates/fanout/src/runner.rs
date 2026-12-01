@@ -86,6 +86,9 @@ struct SchedulerState {
 const FRAME: Duration = Duration::from_millis(50);
 /// Live view: spinner step.
 const SPIN: Duration = Duration::from_millis(80);
+/// How long a finished task's output pipes get to drain before the reader
+/// threads are left behind.
+const PIPE_GRACE: Duration = Duration::from_millis(500);
 /// Live summary: rows shown before passing tasks fold into "… N more".
 const SUMMARY_ROWS: usize = 10;
 
@@ -607,6 +610,9 @@ fn run_single_task(
     let mut cmd = Command::new(&runner);
     cmd.args(&spec.args)
         .current_dir(&spec.cwd)
+        // The child's process group is a background group of the terminal, so
+        // inheriting stdin would let a read from the tty stop it with SIGTTIN.
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -708,8 +714,21 @@ fn run_single_task(
 
     live_groups().retain(|&p| p != child_pid);
 
+    // A process the task left running (or one that escaped its group) can hold
+    // the pipes open long after the task is done. Give the readers a moment to
+    // drain what is buffered, then stop waiting: they exit on their own at EOF.
+    let grace = Instant::now() + PIPE_GRACE;
+    while open_pipes > 0 {
+        let left = grace.saturating_duration_since(Instant::now());
+        match eof_rx.recv_timeout(left) {
+            Ok(()) => open_pipes -= 1,
+            Err(_) => break,
+        }
+    }
     for r in readers {
-        let _ = r.join();
+        if r.is_finished() {
+            let _ = r.join();
+        }
     }
 
     let tail = {
@@ -1141,6 +1160,54 @@ mod tests {
             assert_eq!(resolve_runner_bin("npm.cmd"), "npm.cmd");
             assert_eq!(resolve_runner_bin("cargo.exe"), "cargo.exe");
         }
+    }
+
+    #[cfg(unix)]
+    fn sh_task(script: &str) -> TaskSpec {
+        TaskSpec {
+            name: "t".into(),
+            pkg_name: None,
+            script_name: "t".into(),
+            runner_bin: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: std::env::temp_dir(),
+            color_idx: 0,
+            estimated_cost: 1,
+        }
+    }
+
+    #[cfg(unix)]
+    fn run_sh(script: &str, timeout_ms: u64) -> (Outcome, Duration) {
+        let (tx, _rx) = mpsc::channel();
+        let started = Instant::now();
+        let (outcome, _, _) = run_single_task(
+            &sh_task(script),
+            timeout_ms,
+            10,
+            &tx,
+            0,
+            &AtomicBool::new(false),
+            false,
+            false,
+        );
+        (outcome, started.elapsed())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn task_stdin_is_closed_not_inherited() {
+        // Inherited stdin would block here (or stop on SIGTTIN under a tty).
+        let (outcome, took) = run_sh("cat >/dev/null", 30_000);
+        assert_eq!(outcome, Outcome::Passed);
+        assert!(took < Duration::from_secs(10), "took {took:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leftover_background_process_does_not_hold_the_task_open() {
+        let (outcome, took) = run_sh("sleep 20 & echo done", 30_000);
+        assert_eq!(outcome, Outcome::Passed);
+        assert!(took < Duration::from_secs(10), "took {took:?}");
     }
 
     #[test]
