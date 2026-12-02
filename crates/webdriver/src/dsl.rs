@@ -60,9 +60,10 @@ pub enum Step {
     Hover {
         selector: String,
     },
+    /// One or more files set on one file input in a single change.
     Upload {
         selector: String,
-        path: String,
+        paths: Vec<String>,
     },
     Url,
     Title,
@@ -150,8 +151,36 @@ pub fn parse_duration_ms(s: &str) -> Result<u64, String> {
     }
 }
 
+/// Values for a script template's placeholders, from `--var name=value`. A name given more than
+/// once holds a list.
+pub type Vars = std::collections::BTreeMap<String, Vec<String>>;
+
 /// Parse a multi-line script string into DSL steps.
 pub fn parse_script(script: &str, default_timeout_ms: u64) -> Result<Vec<Step>, String> {
+    parse_lines(script, default_timeout_ms, None)
+}
+
+/// Parse a script template: `{{name}}` takes the one value of `name` inside any token, and a
+/// whole token `{{name...}}` becomes one token per value. Placeholders are filled after each line
+/// is split into tokens, so a value with spaces or quotes stays in its token and cannot add a
+/// step. A placeholder with no value, or a value nothing uses, is an error, never a blank.
+/// Braces, not `${name}`: an `eval`'s JavaScript template literals use `${…}` themselves.
+pub fn parse_template(
+    script: &str,
+    default_timeout_ms: u64,
+    vars: &Vars,
+) -> Result<Vec<Step>, String> {
+    let mut used = std::collections::BTreeSet::new();
+    let steps = parse_lines(script, default_timeout_ms, Some((vars, &mut used)))?;
+    if let Some(unused) = vars.keys().find(|name| !used.contains(name.as_str())) {
+        return Err(format!("--var '{unused}' is not used by the script"));
+    }
+    Ok(steps)
+}
+
+type Fill<'a, 'b> = Option<(&'a Vars, &'b mut std::collections::BTreeSet<String>)>;
+
+fn parse_lines(script: &str, default_timeout_ms: u64, mut fill: Fill) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
 
     for line in script.lines() {
@@ -160,7 +189,10 @@ pub fn parse_script(script: &str, default_timeout_ms: u64) -> Result<Vec<Step>, 
             continue;
         }
 
-        let tokens = tokenize_line(trimmed)?;
+        let mut tokens = tokenize_line(trimmed)?;
+        if let Some((vars, used)) = fill.as_mut() {
+            tokens = fill_tokens(tokens, vars, used)?;
+        }
         if tokens.is_empty() {
             continue;
         }
@@ -170,6 +202,79 @@ pub fn parse_script(script: &str, default_timeout_ms: u64) -> Result<Vec<Step>, 
     }
 
     Ok(steps)
+}
+
+/// The name in `{{name}}` or `{{name...}}` at the start of `s`, with the placeholder's length and
+/// whether it is a list. Anything else (`{{a: 1}}`, `{{}}`) is not a placeholder: it stays as text.
+fn placeholder_at(s: &str) -> Option<(&str, usize, bool)> {
+    let inner = s.strip_prefix("{{")?;
+    let close = inner.find("}}")?;
+    let body = &inner[..close];
+    let (name, list) = match body.strip_suffix("...") {
+        Some(name) => (name, true),
+        None => (body, false),
+    };
+    let mut chars = name.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    (first_ok && rest_ok).then_some((name, close + 4, list))
+}
+
+/// Fill every placeholder in `tokens` from `vars`, recording each name used.
+fn fill_tokens(
+    tokens: Vec<String>,
+    vars: &Vars,
+    used: &mut std::collections::BTreeSet<String>,
+) -> Result<Vec<String>, String> {
+    let mut out = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let values_of = |name: &str| {
+            vars.get(name).ok_or_else(|| {
+                format!("template variable '{name}' is not set (pass --var {name}=...)")
+            })
+        };
+        if let Some((name, len, true)) = placeholder_at(&token) {
+            if len == token.len() {
+                out.extend(values_of(name)?.iter().cloned());
+                used.insert(name.to_string());
+                continue;
+            }
+        }
+        let mut filled = String::with_capacity(token.len());
+        let mut rest = token.as_str();
+        while let Some(at) = rest.find("{{") {
+            filled.push_str(&rest[..at]);
+            rest = &rest[at..];
+            match placeholder_at(rest) {
+                Some((name, _, true)) => {
+                    return Err(format!(
+                        "'{{{{{name}...}}}}' must be a whole token: it becomes one token per value"
+                    ));
+                }
+                Some((name, len, false)) => {
+                    let values = values_of(name)?;
+                    let [value] = values.as_slice() else {
+                        return Err(format!(
+                            "template variable '{name}' has {} values: use {{{{{name}...}}}} as a whole token",
+                            values.len()
+                        ));
+                    };
+                    filled.push_str(value);
+                    used.insert(name.to_string());
+                    rest = &rest[len..];
+                }
+                None => {
+                    filled.push_str("{{");
+                    rest = &rest[2..];
+                }
+            }
+        }
+        filled.push_str(rest);
+        out.push(filled);
+    }
+    Ok(out)
 }
 
 /// Split a line into tokens, respecting single and double quotes.
@@ -529,14 +634,23 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
             }
             "upload" => {
                 idx += 1;
-                let (Some(selector), Some(path)) = (tokens.get(idx), tokens.get(idx + 1)) else {
+                let Some(selector) = tokens.get(idx) else {
                     return Err("'upload' requires <locator> and <path> arguments".to_string());
                 };
+                // Paths run to the next verb or URL, so a CLI line can go on after them.
+                let paths: Vec<String> = tokens[idx + 1..]
+                    .iter()
+                    .take_while(|t| !is_verb(t) && !is_url(t))
+                    .cloned()
+                    .collect();
+                if paths.is_empty() {
+                    return Err("'upload' requires <locator> and <path> arguments".to_string());
+                }
+                idx += 1 + paths.len();
                 steps.push(Step::Upload {
                     selector: selector.clone(),
-                    path: path.clone(),
+                    paths,
                 });
-                idx += 2;
             }
             "hover" => {
                 idx += 1;
@@ -1171,7 +1285,7 @@ mod tests {
             parse_script("upload \"#file\" ./a.docx", 1000).unwrap(),
             vec![Step::Upload {
                 selector: "#file".into(),
-                path: "./a.docx".into()
+                paths: vec!["./a.docx".into()]
             }]
         );
         assert!(parse_script("upload #file", 1000).is_err());
@@ -1220,5 +1334,99 @@ mod tests {
             Step::TypeEnv { clear: false, .. }
         ));
         assert!(parse_script("fill-env '#pw'", 1000).is_err());
+    }
+
+    fn vars(pairs: &[(&str, &str)]) -> Vars {
+        let mut v = Vars::new();
+        for (k, val) in pairs {
+            v.entry((*k).to_string())
+                .or_default()
+                .push((*val).to_string());
+        }
+        v
+    }
+
+    #[test]
+    fn upload_takes_paths_up_to_the_next_verb() {
+        assert_eq!(
+            parse_script("upload '#f' a.png 'b c.png' wait 1s", 1000).unwrap(),
+            vec![
+                Step::Upload {
+                    selector: "#f".into(),
+                    paths: vec!["a.png".into(), "b c.png".into()]
+                },
+                Step::Wait { duration_ms: 1000 }
+            ]
+        );
+    }
+
+    #[test]
+    fn template_fills_a_value_inside_its_token() {
+        let v = vars(&[("pr", "346"), ("repo", "o/r")]);
+        assert_eq!(
+            parse_template("goto https://github.com/{{repo}}/pull/{{pr}}", 1000, &v).unwrap(),
+            vec![Step::Goto("https://github.com/o/r/pull/346".into())]
+        );
+    }
+
+    #[test]
+    fn template_value_cannot_add_a_step() {
+        let v = vars(&[("sel", "#a' click '#b")]);
+        assert_eq!(
+            parse_template("click '{{sel}}'", 1000, &v).unwrap(),
+            vec![Step::Click {
+                selector: "#a' click '#b".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn template_list_becomes_one_token_per_value() {
+        let v = vars(&[("files", "a.png"), ("files", "b.png")]);
+        assert_eq!(
+            parse_template("upload '#f' {{files...}}", 1000, &v).unwrap(),
+            vec![Step::Upload {
+                selector: "#f".into(),
+                paths: vec!["a.png".into(), "b.png".into()]
+            }]
+        );
+    }
+
+    #[test]
+    fn template_refuses_what_it_cannot_fill() {
+        let none = Vars::new();
+        let two = vars(&[("f", "a"), ("f", "b")]);
+        assert!(parse_template("goto {{missing}}", 1000, &none)
+            .unwrap_err()
+            .contains("not set"));
+        assert!(parse_template("goto x{{f}}", 1000, &two)
+            .unwrap_err()
+            .contains("2 values"));
+        assert!(parse_template("goto x{{f...}}", 1000, &two)
+            .unwrap_err()
+            .contains("whole token"));
+        assert!(
+            parse_template("goto https://a", 1000, &vars(&[("typo", "1")]))
+                .unwrap_err()
+                .contains("not used")
+        );
+    }
+
+    #[test]
+    fn template_leaves_other_braces_and_js_alone() {
+        let v = vars(&[("n", "3")]);
+        assert_eq!(
+            parse_template("eval '({{a: 1}}, `${x}`, {{n}})'", 1000, &v).unwrap(),
+            vec![Step::Eval {
+                expr: "({{a: 1}}, `${x}`, 3)".into()
+            }]
+        );
+        // A plain script is never filled.
+        assert_eq!(
+            parse_script("eval '{{n}}'", 1000).unwrap(),
+            vec![Step::Eval {
+                expr: "{{n}}".into()
+            }]
+        );
     }
 }

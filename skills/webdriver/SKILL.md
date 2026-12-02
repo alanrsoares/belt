@@ -52,7 +52,7 @@ Actions retry until the element is present and visible, up to `--timeout`. Do no
 - `wait <duration>` — Fixed sleep (`500ms`, `2s`, `1m`).
 - `click <loc>` — Click the element.
 - `hover <loc>` — Real mouse move, so CSS `:hover` applies.
-- `upload <loc> <path>` — Attach a local file without opening the OS picker. The locator may name the file input (hidden is fine), an element that contains one, or its `<label>`. Fires `input` and `change`.
+- `upload <loc> <path>...` — Attach one or more local files without opening the OS picker; several paths go in one change, as a multi-select would. The locator may name the file input (hidden is fine), an element that contains one, or its `<label>`. Fires `input` and `change`.
 - `press <key>` — Key chord: `Enter`, `Escape`, `Meta+O`.
 - `type <loc> <text>` — Append text.
 - `fill <loc> <text>` — Clear, then type.
@@ -88,6 +88,7 @@ Actions retry until the element is present and visible, up to `--timeout`. Do no
 - `--browser-arg <flag>` — Extra browser flag, repeatable. Running as root already adds `--no-sandbox` and `--disable-dev-shm-usage`.
 - `-t, --timeout <duration>` — Default step timeout (default `30s`).
 - `-f, --file <path>` — Read a script file instead of CLI verbs.
+- `--var <name=value>` — Fill a `--file` script used as a template. `{{name}}` takes the value inside any token; a name repeated becomes a list, which a whole token `{{name...}}` spreads one token per value. Filled after tokenizing, so a value cannot add a step. An unset placeholder or an unused `--var` fails the run. `${…}` is left alone for `eval`'s JavaScript.
 - `--repl, -` — Stream commands from stdin, one per line.
 - `--keep-going` — Continue after a failed step.
 - `--end-marker <text>` — In `--repl`, print the text on its own line after each command.
@@ -98,6 +99,18 @@ Actions retry until the element is present and visible, up to `--timeout`. Do no
 - `-V, --version` — Print the version.
 
 ## Recipes
+
+### A script template
+
+```sh
+# attach.wd
+goto https://github.com/{{repo}}/pull/{{pr}}
+upload 'input[type=file]' {{files...}}
+```
+
+```sh
+webdriver --session github -f attach.wd --var repo=o/r --var pr=12 --var files=a.png --var files=b.png
+```
 
 Screenshots and exports:
 
