@@ -5,5 +5,5 @@
   "crates/local-common": "0.4.1",
   "crates/portkill": "0.4.1",
   "crates/pr": "0.1.1",
-  "crates/webdriver": "0.5.0"
+  "crates/webdriver": "0.5.1"
 }

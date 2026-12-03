@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/alanrsoares/belt/compare/webdriver-v0.5.0...webdriver-v0.5.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **webdriver:** prefer a visible locator match ([#28](https://github.com/alanrsoares/belt/issues/28)) ([c408234](https://github.com/alanrsoares/belt/commit/c408234bd7387ec75c35cd500bedf9652f60934e))
+
 ## [0.5.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.4.1...webdriver-v0.5.0) (2026-12-03)
 
 
