@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/belt.svg" alt="belt — Rust developer toolbelt" width="760" />
+</p>
+
 # belt
 
 Fast, single-purpose Rust binaries that automate day-to-day
@@ -70,6 +74,7 @@ belt/
 │   └── <tool>/             # one crate per tool
 ├── skills/                 # agent skills for belt tools
 ├── bench/                  # webdriver benchmark fixtures and runner
+├── assets/                 # README artwork
 └── README.md
 ```
 
