@@ -1,0 +1,3 @@
+#!/bin/sh
+# Enable with `just hooks`. Mirrors the CI lint gate; run `just qa` for tests.
+exec cargo clippy --workspace --all-targets --locked -- -D warnings
