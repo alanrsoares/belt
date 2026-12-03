@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.7.0](https://github.com/alanrsoares/belt/compare/portkill-v0.6.0...portkill-v0.7.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **repo:** belt now dispatches to belt-<tool> binaries instead of bare tool names.
+
+### Features
+
+* **fanout:** CI-parseable report and per-task cost hint ([abc6a94](https://github.com/alanrsoares/belt/commit/abc6a949b9453b7e93f3b7618387e4b8b9090e5a))
+* **repo:** prefix tool binaries with belt- ([#30](https://github.com/alanrsoares/belt/issues/30)) ([e59f8ef](https://github.com/alanrsoares/belt/commit/e59f8effd08308f300c67ec7f908ebca88aa3f0c))
+
+
+### Bug Fixes
+
+* **portkill:** gate lsof query and kill to non-Windows ([4c26435](https://github.com/alanrsoares/belt/commit/4c26435e5e648222db2b4e791047a1de4830bb41))
+* **portkill:** guard pid/port 0 and align table ([4fa377d](https://github.com/alanrsoares/belt/commit/4fa377d02591cda2423fd9f57c7a7d2fa56ee6c8))
+
 ## [0.6.0](https://github.com/alanrsoares/belt/compare/portkill-v0.5.0...portkill-v0.6.0) (2026-12-03)
 
 
