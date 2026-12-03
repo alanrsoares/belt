@@ -18,13 +18,21 @@
 set -eu
 
 REPO="alanrsoares/belt"
-ALL_TOOLS="portkill jwt fanout webdriver belt-pr belt"
+ALL_TOOLS="belt belt-portkill belt-jwt belt-fanout belt-webdriver belt-pr"
 LEGACY_TOOLS="portkill jwt fanout webdriver belt"
 BIN_DIR="${BELT_BIN_DIR:-$HOME/.local/bin}"
 TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+# Accept either the crate name (jwt, pr) or the binary name (belt-jwt, belt-pr).
+normalize_tool() {
+  case "$1" in
+    belt | belt-*) printf '%s' "$1" ;;
+    *) printf 'belt-%s' "$1" ;;
+  esac
+}
 
 # --- tool selection ----------------------------------------------------------
 # Releases are per crate (<crate>-vX.Y.Z) and carry one tool each, so "latest"
@@ -38,20 +46,20 @@ esac
 
 EXPLICIT=0
 if [ "$#" -gt 0 ]; then
-  TOOLS="$*"
+  TOOLS=""
   EXPLICIT=1
-  for tool in $TOOLS; do
+  for raw in "$@"; do
+    tool=$(normalize_tool "$raw")
     case " $ALL_TOOLS " in
-      *" $tool "*) ;;
-      *) fail "unknown tool: $tool (available: $ALL_TOOLS)" ;;
+      *" $tool "*) TOOLS="$TOOLS $tool" ;;
+      *) fail "unknown tool: $raw (available: $ALL_TOOLS)" ;;
     esac
   done
 elif [ "$MODE" = bundle ]; then
   TOOLS="$LEGACY_TOOLS"
 elif [ "$MODE" = tag ]; then
-  # <crate>-vX.Y.Z; the pr crate builds the belt-pr binary.
-  TOOLS="${BELT_VERSION%-v*}"
-  [ "$TOOLS" != pr ] || TOOLS="belt-pr"
+  # <crate>-vX.Y.Z; every tool crate except `belt` builds a `belt-<crate>` binary.
+  TOOLS=$(normalize_tool "${BELT_VERSION%-v*}")
   case " $ALL_TOOLS " in
     *" $TOOLS "*) ;;
     *) fail "BELT_VERSION '$BELT_VERSION' is not a <tool>-vX.Y.Z tag (available: $ALL_TOOLS)" ;;
