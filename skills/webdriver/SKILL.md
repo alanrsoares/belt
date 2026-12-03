@@ -88,7 +88,7 @@ Actions retry until the element is present and visible, up to `--timeout`. Do no
 - `--browser-arg <flag>` — Extra browser flag, repeatable. Running as root already adds `--no-sandbox` and `--disable-dev-shm-usage`.
 - `-t, --timeout <duration>` — Default step timeout (default `30s`).
 - `-f, --file <path>` — Read a script file instead of CLI verbs.
-- `--var <name=value>` — Fill a `--file` script used as a template. `{{name}}` takes the value inside any token; a name repeated becomes a list, which a whole token `{{name...}}` spreads one token per value. Filled after tokenizing, so a value cannot add a step. An unset placeholder or an unused `--var` fails the run. `${…}` is left alone for `eval`'s JavaScript.
+- `--var <name=value>` — Fill a `--file` script used as a template. `{{name}}` takes the value inside any token; a name repeated becomes a list, which a whole token `{{name...}}` spreads one token per value. Filled after tokenizing, and a filled value is always an argument: it cannot start a step or end a list such as `upload`'s paths. An unset placeholder or an unused `--var` fails the run. `${…}`, including `${{a}}`, is left alone for `eval`'s JavaScript. Without `--var`, a script is literal: `{{name}}` stays text.
 - `--repl, -` — Stream commands from stdin, one per line.
 - `--keep-going` — Continue after a failed step.
 - `--end-marker <text>` — In `--repl`, print the text on its own line after each command.

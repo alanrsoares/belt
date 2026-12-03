@@ -190,14 +190,15 @@ fn parse_lines(script: &str, default_timeout_ms: u64, mut fill: Fill) -> Result<
         }
 
         let mut tokens = tokenize_line(trimmed)?;
+        let mut filled = Vec::new();
         if let Some((vars, used)) = fill.as_mut() {
-            tokens = fill_tokens(tokens, vars, used)?;
+            (tokens, filled) = fill_tokens(tokens, vars, used)?;
         }
         if tokens.is_empty() {
             continue;
         }
 
-        let parsed = parse_tokens(&tokens, default_timeout_ms)?;
+        let parsed = parse_marked(&tokens, &filled, default_timeout_ms)?;
         steps.extend(parsed);
     }
 
@@ -222,13 +223,15 @@ fn placeholder_at(s: &str) -> Option<(&str, usize, bool)> {
     (first_ok && rest_ok).then_some((name, close + 4, list))
 }
 
-/// Fill every placeholder in `tokens` from `vars`, recording each name used.
+/// Fill every placeholder in `tokens` from `vars`, recording each name used. Also returns
+/// which tokens a value filled (see `parse_marked`).
 fn fill_tokens(
     tokens: Vec<String>,
     vars: &Vars,
     used: &mut std::collections::BTreeSet<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Vec<bool>), String> {
     let mut out = Vec::with_capacity(tokens.len());
+    let mut marks = Vec::with_capacity(tokens.len());
     for token in tokens {
         let values_of = |name: &str| {
             vars.get(name).ok_or_else(|| {
@@ -237,17 +240,26 @@ fn fill_tokens(
         };
         if let Some((name, len, true)) = placeholder_at(&token) {
             if len == token.len() {
-                out.extend(values_of(name)?.iter().cloned());
+                let values = values_of(name)?;
+                out.extend(values.iter().cloned());
+                marks.extend(values.iter().map(|_| true));
                 used.insert(name.to_string());
                 continue;
             }
         }
         let mut filled = String::with_capacity(token.len());
+        let mut any = false;
         let mut rest = token.as_str();
         while let Some(at) = rest.find("{{") {
             filled.push_str(&rest[..at]);
             rest = &rest[at..];
-            match placeholder_at(rest) {
+            // `${{a}}` is JavaScript: an object inside a template literal.
+            let placeholder = if filled.ends_with('$') {
+                None
+            } else {
+                placeholder_at(rest)
+            };
+            match placeholder {
                 Some((name, _, true)) => {
                     return Err(format!(
                         "'{{{{{name}...}}}}' must be a whole token: it becomes one token per value"
@@ -262,6 +274,7 @@ fn fill_tokens(
                         ));
                     };
                     filled.push_str(value);
+                    any = true;
                     used.insert(name.to_string());
                     rest = &rest[len..];
                 }
@@ -273,8 +286,9 @@ fn fill_tokens(
         }
         filled.push_str(rest);
         out.push(filled);
+        marks.push(any);
     }
-    Ok(out)
+    Ok((out, marks))
 }
 
 /// Split a line into tokens, respecting single and double quotes.
@@ -334,11 +348,30 @@ pub fn tokenize_line(line: &str) -> Result<Vec<String>, String> {
 
 /// Parse a slice of string tokens into DSL steps.
 pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<Step>, String> {
+    parse_marked(tokens, &[], default_timeout_ms)
+}
+
+/// `parse_tokens`, where `filled[i]` marks a token a template value filled. Such a token is
+/// always an argument: it never starts a step or ends an argument list, so a value cannot
+/// add a step.
+fn parse_marked(
+    tokens: &[String],
+    filled: &[bool],
+    default_timeout_ms: u64,
+) -> Result<Vec<Step>, String> {
+    let lit = |i: usize| !filled.get(i).copied().unwrap_or(false);
+    let verb_at = |i: usize| lit(i) && is_verb(&tokens[i]);
+    let url_at = |i: usize| lit(i) && is_url(&tokens[i]);
     let mut steps = Vec::new();
     let mut idx = 0;
 
     while idx < tokens.len() {
         let tok = &tokens[idx];
+        if !lit(idx) {
+            return Err(format!(
+                "a template value cannot start a step ('{tok}'): use it as an argument"
+            ));
+        }
 
         // First positional or bare URL
         if idx == 0 && is_url(tok) {
@@ -435,7 +468,12 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
                     .get(idx)
                     .cloned()
                     .ok_or_else(|| format!("'{tok}' requires <locator> <step>"))?;
-                let mut rest = parse_tokens(&tokens[idx + 1..], default_timeout_ms)?.into_iter();
+                let mut rest = parse_marked(
+                    &tokens[idx + 1..],
+                    filled.get(idx + 1..).unwrap_or(&[]),
+                    default_timeout_ms,
+                )?
+                .into_iter();
                 let then = rest
                     .next()
                     .ok_or_else(|| format!("'{tok}' requires a step after the locator"))?;
@@ -555,7 +593,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
                         && (tokens[idx].ends_with(".png")
                             || tokens[idx].ends_with(".jpg")
                             || tokens[idx].ends_with(".jpeg")
-                            || !is_verb(&tokens[idx]))
+                            || !verb_at(idx))
                     {
                         path = tokens[idx].clone();
                         idx += 1;
@@ -571,10 +609,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
             }
             "pdf" => {
                 idx += 1;
-                let path = if idx < tokens.len()
-                    && !tokens[idx].starts_with('-')
-                    && !is_verb(&tokens[idx])
-                {
+                let path = if idx < tokens.len() && !tokens[idx].starts_with('-') && !verb_at(idx) {
                     let p = tokens[idx].clone();
                     idx += 1;
                     p
@@ -597,7 +632,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
                 let substring = tokens[idx].clone();
                 idx += 1;
                 let mut timeout_ms = default_timeout_ms;
-                if idx < tokens.len() && !is_verb(&tokens[idx]) {
+                if idx < tokens.len() && !verb_at(idx) {
                     if let Ok(d) = parse_duration_ms(&tokens[idx]) {
                         timeout_ms = d;
                         idx += 1;
@@ -611,7 +646,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
             "wait-for-hydration" | "settle" => {
                 idx += 1;
                 let mut quiet_ms = 500;
-                if idx < tokens.len() && !is_verb(&tokens[idx]) {
+                if idx < tokens.len() && !verb_at(idx) {
                     if let Ok(d) = parse_duration_ms(&tokens[idx]) {
                         quiet_ms = d;
                         idx += 1;
@@ -638,10 +673,9 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
                     return Err("'upload' requires <locator> and <path> arguments".to_string());
                 };
                 // Paths run to the next verb or URL, so a CLI line can go on after them.
-                let paths: Vec<String> = tokens[idx + 1..]
-                    .iter()
-                    .take_while(|t| !is_verb(t) && !is_url(t))
-                    .cloned()
+                let paths: Vec<String> = (idx + 1..tokens.len())
+                    .take_while(|&i| !verb_at(i) && !url_at(i))
+                    .map(|i| tokens[i].clone())
                     .collect();
                 if paths.is_empty() {
                     return Err("'upload' requires <locator> and <path> arguments".to_string());
@@ -672,7 +706,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
             }
             "frame" => {
                 idx += 1;
-                let target = if idx < tokens.len() && !is_verb(&tokens[idx]) {
+                let target = if idx < tokens.len() && !verb_at(idx) {
                     let t = tokens[idx].clone();
                     idx += 1;
                     if t == "--top" || t == "top" {
@@ -705,11 +739,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
                     _ => return Err("dialog requires accept or dismiss".into()),
                 };
                 idx += 1;
-                let text = if accept
-                    && idx < tokens.len()
-                    && !is_verb(&tokens[idx])
-                    && !is_url(&tokens[idx])
-                {
+                let text = if accept && idx < tokens.len() && !verb_at(idx) && !url_at(idx) {
                     idx += 1;
                     Some(tokens[idx - 1].clone())
                 } else {
@@ -728,13 +758,12 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
             }
             "text" => {
                 idx += 1;
-                let selector =
-                    if idx < tokens.len() && !is_verb(&tokens[idx]) && !is_url(&tokens[idx]) {
-                        idx += 1;
-                        Some(tokens[idx - 1].clone())
-                    } else {
-                        None
-                    };
+                let selector = if idx < tokens.len() && !verb_at(idx) && !url_at(idx) {
+                    idx += 1;
+                    Some(tokens[idx - 1].clone())
+                } else {
+                    None
+                };
                 steps.push(Step::Text { selector });
             }
             "console" => {
@@ -764,10 +793,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
             }
             "html" => {
                 idx += 1;
-                let path = if idx < tokens.len()
-                    && !tokens[idx].starts_with('-')
-                    && !is_verb(&tokens[idx])
-                {
+                let path = if idx < tokens.len() && !tokens[idx].starts_with('-') && !verb_at(idx) {
                     let p = tokens[idx].clone();
                     idx += 1;
                     Some(p)
@@ -1381,6 +1407,35 @@ mod tests {
     }
 
     #[test]
+    fn template_value_is_always_an_argument() {
+        // A value that names a verb stays a path; it cannot end the list.
+        let v = vars(&[("files", "a.png"), ("files", "click"), ("files", "#x")]);
+        assert_eq!(
+            parse_template("upload '#f' {{files...}} wait 1s", 1000, &v).unwrap(),
+            vec![
+                Step::Upload {
+                    selector: "#f".into(),
+                    paths: vec!["a.png".into(), "click".into(), "#x".into()]
+                },
+                Step::Wait { duration_ms: 1000 }
+            ]
+        );
+        let v = vars(&[("p", "click"), ("q", "#x")]);
+        assert_eq!(
+            parse_template("upload '#f' a.png {{p}} {{q}}", 1000, &v).unwrap()[0],
+            Step::Upload {
+                selector: "#f".into(),
+                paths: vec!["a.png".into(), "click".into(), "#x".into()]
+            }
+        );
+        // A value where a step would start is refused, not run.
+        let v = vars(&[("v", "click")]);
+        assert!(parse_template("{{v}} '#x'", 1000, &v)
+            .unwrap_err()
+            .contains("cannot start a step"));
+    }
+
+    #[test]
     fn template_list_becomes_one_token_per_value() {
         let v = vars(&[("files", "a.png"), ("files", "b.png")]);
         assert_eq!(
@@ -1416,9 +1471,9 @@ mod tests {
     fn template_leaves_other_braces_and_js_alone() {
         let v = vars(&[("n", "3")]);
         assert_eq!(
-            parse_template("eval '({{a: 1}}, `${x}`, {{n}})'", 1000, &v).unwrap(),
+            parse_template("eval '({{a: 1}}, `${x}`, `${{n}}`, {{n}})'", 1000, &v).unwrap(),
             vec![Step::Eval {
-                expr: "({{a: 1}}, `${x}`, 3)".into()
+                expr: "({{a: 1}}, `${x}`, `${{n}}`, 3)".into()
             }]
         );
         // A plain script is never filled.
