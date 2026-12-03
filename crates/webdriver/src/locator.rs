@@ -54,11 +54,17 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
   // `data-wd-overlay` marks the recording cursor and captions, never targets.
   // `a >> b` finds `a`, then `b` among its descendants, so two same-named
   // controls (a toolbar `Delete` and a dialog `Delete`) can be told apart.
-  find(spec) {
+  // `visible` prefers the first visible match: responsive apps often render a
+  // control twice and hide one copy with CSS.
+  find(spec, visible) {
+    const hits = window.__wd.findAll(spec);
+    return (visible && hits.find(window.__wd.visible)) || hits[0] || null;
+  },
+  findAll(spec) {
     return window.__wd.split(spec).reduce(
-      (root, part) => root && window.__wd.findIn(root, part.trim()),
-      document
-    ) || null;
+      (roots, part) => Array.from(new Set(roots.flatMap((r) => window.__wd.findIn(r, part.trim())))),
+      [document]
+    );
   },
   // Splits on ` >> ` outside CSS brackets, parentheses and quotes, so
   // `sel=[aria-label="A >> B"]` stays whole. `text=` and `role=` values are
@@ -97,26 +103,21 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
   },
   findIn(root, spec) {
     const all = () => (root === document ? document.body : root).querySelectorAll('*:not([data-wd-overlay])');
+    const filter = (f) => Array.prototype.filter.call(all(), f);
     if (spec.startsWith('text=')) {
       const want = spec.slice(5).trim().toLowerCase();
-      const hits = Array.prototype.filter.call(
-        all(),
-        (e) => (e.textContent || '').trim().toLowerCase().includes(want)
-      );
+      const hits = filter((e) => (e.textContent || '').trim().toLowerCase().includes(want));
       // Innermost match wins, so a wrapper div never shadows its own button.
-      return hits.filter((e) => !hits.some((o) => o !== e && e.contains(o)))[0] || null;
+      return hits.filter((e) => !hits.some((o) => o !== e && e.contains(o)));
     }
     if (spec.startsWith('role=')) {
       const rest = spec.slice(5);
       const sep = rest.indexOf(':');
       const role = (sep < 0 ? rest : rest.slice(0, sep)).trim();
       const want = sep < 0 ? null : rest.slice(sep + 1).trim().toLowerCase();
-      return Array.prototype.find.call(
-        all(),
-        (e) => window.__wd.role(e) === role && (want === null || window.__wd.name(e).includes(want))
-      ) || null;
+      return filter((e) => window.__wd.role(e) === role && (want === null || window.__wd.name(e).includes(want)));
     }
-    return root.querySelector(spec.startsWith('sel=') ? spec.slice(4) : spec);
+    return Array.from(root.querySelectorAll(spec.startsWith('sel=') ? spec.slice(4) : spec));
   },
   require(spec) {
     const el = window.__wd.find(spec);

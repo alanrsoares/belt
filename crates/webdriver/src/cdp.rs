@@ -1103,7 +1103,7 @@ impl CdpSession {
         let candidate = match spec.strip_prefix("ref=") {
             Some(reference) => self.resolve_reference(reference)?,
             None => self.evaluate_handle(&locator::with_prelude(&format!(
-                "window.__wd.find(\"{}\")",
+                "window.__wd.find(\"{}\", {need_visible})",
                 json::escape_str(spec)
             )))?,
         };

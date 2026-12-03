@@ -39,7 +39,7 @@ Any verb that takes a selector accepts a locator:
 | `ref=e7` | Handle from the last `snapshot` or `find` |
 | `a >> b` | Scope: find `a`, then `b` only inside it, e.g. `role=alertdialog >> role=button:Delete` when two buttons share a name. Chains (`a >> b >> c`); not for `ref=` |
 
-Actions retry until the element is present and visible, up to `--timeout`. Do not add `wait-for` before every `click`. Clicks and typing use real browser input events, so React `onChange` fires.
+Actions retry until the element is present and visible, up to `--timeout`. When several elements match, they use the first visible one, so a hidden duplicate does not block them. Do not add `wait-for` before every `click`. Clicks and typing use real browser input events, so React `onChange` fires.
 
 ## Verbs
 
