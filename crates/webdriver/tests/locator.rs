@@ -59,7 +59,8 @@ fn chaining_scopes_a_locator_to_a_container() {
         .is_err());
 }
 
-const TWIN: &str = "data:text/html,<a href='%23' onclick='document.title=1' style='display:none'>Go</a>\
+const TWIN: &str =
+    "data:text/html,<a href='%23' onclick='document.title=1' style='display:none'>Go</a>\
 <a href='%23' onclick='document.title=2'>Go</a><p hidden>Only</p>";
 
 #[test]
