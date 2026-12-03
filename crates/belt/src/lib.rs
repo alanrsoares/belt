@@ -137,10 +137,9 @@ pub fn find_tool(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)
 }
 
-/// The tool's binary next to this executable, else the bare name for `PATH`.
+/// The tool's binary (`belt-<name>`) next to this executable, else the bare name for `PATH`.
 pub fn resolve_bin(name: &str) -> PathBuf {
-    let bin = if name == "pr" { "belt-pr" } else { name };
-    let file = format!("{bin}{}", std::env::consts::EXE_SUFFIX);
+    let file = format!("belt-{name}{}", std::env::consts::EXE_SUFFIX);
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join(&file)))
@@ -751,5 +750,12 @@ mod tests {
         let body = text.split_once("\n[truncated").unwrap().0;
         assert_eq!(body.len() as u64, OUTPUT_LIMIT);
         assert!(body.bytes().all(|b| b == b'a'));
+    }
+
+    #[test]
+    fn resolve_bin_prefixes_tool_name() {
+        let resolved = resolve_bin("jwt");
+        let expected = format!("belt-jwt{}", std::env::consts::EXE_SUFFIX);
+        assert_eq!(resolved.file_name().unwrap().to_str().unwrap(), expected);
     }
 }
