@@ -69,7 +69,7 @@ fn abort_with(signals: &[&str], tag: &str) {
         dir.join("bin").display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let mut fanout = Command::new(env!("CARGO_BIN_EXE_fanout"))
+    let mut fanout = Command::new(env!("CARGO_BIN_EXE_belt-fanout"))
         .arg("slow")
         .current_dir(&dir)
         .env("PATH", path)

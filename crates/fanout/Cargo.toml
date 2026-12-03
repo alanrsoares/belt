@@ -11,7 +11,7 @@ name = "fanout"
 path = "src/lib.rs"
 
 [[bin]]
-name = "fanout"
+name = "belt-fanout"
 path = "src/main.rs"
 
 [dependencies]
