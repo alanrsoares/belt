@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.4.1...webdriver-v0.5.0) (2026-12-03)
+
+
+### Features
+
+* **webdriver:** narrate recordings, export captions ([#26](https://github.com/alanrsoares/belt/issues/26)) ([5504e78](https://github.com/alanrsoares/belt/commit/5504e7879914fcaebfee7c8ca7b1a8a37b2aa601))
+* **webdriver:** templates and multi-path upload ([#24](https://github.com/alanrsoares/belt/issues/24)) ([c209b90](https://github.com/alanrsoares/belt/commit/c209b90752b8e9df1cff64f7eb789fc9208f76e3))
+
 ## [0.4.1](https://github.com/alanrsoares/belt/compare/webdriver-v0.4.0...webdriver-v0.4.1) (2026-12-01)
 
 ## [0.4.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.3.0...webdriver-v0.4.0) (2026-11-30)
