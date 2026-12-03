@@ -10,14 +10,16 @@
 
 ## Tools
 
-| Tool | Purpose | Examples |
-| :--- | :--- | :--- |
-| [**`belt`**](crates/belt) | Dispatcher for all belt tools + stdio MCP server | `belt jwt <TOKEN>` · `belt mcp` |
-| [**`portkill`**](crates/portkill) | Sub-millisecond port inspector and process killer | `portkill` · `portkill 3000 8080` · `portkill -f node` |
-| [**`jwt`**](crates/jwt) | JWT decoder, claim extractor, and timestamp humanizer | `pbpaste \| jwt` · `jwt -c exp,sub <TOKEN>` |
-| [**`fanout`**](crates/fanout) | Concurrent task & quality-gate runner with DAG, git diff filter, and TUI | `fanout lint typecheck test --bail` · `fanout --since main` |
-| [**`webdriver`**](crates/webdriver) | Browser automation, persistent sessions, screenshots, and `--repl` | `webdriver --session app http://localhost:3000 click 'role=button:Save'` |
-| [**`belt-pr`**](crates/pr) (`belt pr`) | Terminal GitHub PR overview and media uploader | `belt pr` · `belt pr 142 --checks --files` · `belt pr attach demo.png` |
+All tool binaries install as `belt-<tool>` to avoid `PATH` clashes, and `belt <tool>` dispatches to them.
+
+| Tool | Binary | Purpose | Examples |
+| :--- | :--- | :--- | :--- |
+| [**`belt`**](crates/belt) | `belt` | Dispatcher for all belt tools + stdio MCP server | `belt jwt <TOKEN>` · `belt mcp` |
+| [**`portkill`**](crates/portkill) | `belt-portkill` | Sub-millisecond port inspector and process killer | `belt portkill` · `belt portkill 3000 8080` · `belt portkill -f node` |
+| [**`jwt`**](crates/jwt) | `belt-jwt` | JWT decoder, claim extractor, and timestamp humanizer | `pbpaste \| belt jwt` · `belt jwt -c exp,sub <TOKEN>` |
+| [**`fanout`**](crates/fanout) | `belt-fanout` | Concurrent task & quality-gate runner with DAG, git diff filter, and TUI | `belt fanout lint typecheck test --bail` · `belt fanout --since main` |
+| [**`webdriver`**](crates/webdriver) | `belt-webdriver` | Browser automation, persistent sessions, screenshots, and `--repl` | `belt webdriver --session app http://localhost:3000 click 'role=button:Save'` |
+| [**`pr`**](crates/pr) | `belt-pr` | Terminal GitHub PR overview and media uploader | `belt pr` · `belt pr 142 --checks --files` · `belt pr attach demo.png` |
 
 ## Install
 
@@ -29,8 +31,8 @@ Prebuilt binaries ship for macOS (`arm64`/`x64`), Linux (`x64`/`arm64`), and Win
 # install all tools into ~/.local/bin
 curl -fsSL https://raw.githubusercontent.com/alanrsoares/belt/main/install.sh | sh
 
-# or specific tools only
-curl -fsSL https://raw.githubusercontent.com/alanrsoares/belt/main/install.sh | sh -s -- webdriver jwt
+# or specific tools only (accepts crate or belt-* binary names)
+curl -fsSL https://raw.githubusercontent.com/alanrsoares/belt/main/install.sh | sh -s -- belt webdriver jwt
 ```
 
 **Windows (PowerShell)**
@@ -39,8 +41,8 @@ curl -fsSL https://raw.githubusercontent.com/alanrsoares/belt/main/install.sh | 
 # install all tools into ~\.local\bin
 irm https://raw.githubusercontent.com/alanrsoares/belt/main/install.ps1 | iex
 
-# or specific tools only
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/alanrsoares/belt/main/install.ps1))) webdriver jwt
+# or specific tools only (accepts crate or belt-* binary names)
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/alanrsoares/belt/main/install.ps1))) belt webdriver jwt
 ```
 
 Env vars: `BELT_BIN_DIR` (install dir), `BELT_VERSION` (pin tag, e.g. `webdriver-v0.4.0`), `GITHUB_TOKEN` (avoid API rate limits).

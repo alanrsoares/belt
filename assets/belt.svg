@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 280" width="880" height="280" fill="none" role="img" aria-labelledby="belt-title belt-desc">
   <title id="belt-title">belt — Rust developer toolbelt</title>
-  <desc id="belt-desc">Vector illustration of a leather and brushed-steel developer toolbelt with buckle and five holstered tools representing portkill, jwt, fanout, webdriver, and belt-pr.</desc>
+  <desc id="belt-desc">Vector illustration of a leather and brushed-steel developer toolbelt with buckle and five holstered tools representing portkill, jwt, fanout, webdriver, and pr.</desc>
 
   <defs>
     <!-- Leather gradients (warm rust-terracotta saddle leather) -->
@@ -412,10 +412,10 @@
       <text y="3" fill="#E2E8F0">webdriver</text>
     </g>
 
-    <!-- belt-pr -->
+    <!-- pr -->
     <g transform="translate(696, 256)">
-      <rect x="-36" y="-12" width="72" height="22" rx="11" fill="#1E293B" stroke="#475569" stroke-width="1.2" />
-      <text y="3" fill="#E2E8F0">belt-pr</text>
+      <rect x="-24" y="-12" width="48" height="22" rx="11" fill="#1E293B" stroke="#475569" stroke-width="1.2" />
+      <text y="3" fill="#E2E8F0">pr</text>
     </g>
   </g>
 </svg>
