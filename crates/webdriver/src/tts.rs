@@ -106,7 +106,8 @@ impl Tts {
         {
             return Ok(Clip { path, secs });
         }
-        let part = path.with_extension("part.wav");
+        // Per process: two runs making the same clip must not share a part file.
+        let part = path.with_extension(format!("{}.part.wav", std::process::id()));
         let made = match self {
             Tts::Command(argv) => run_command(argv, text, &part),
             Tts::ElevenLabs { url, voice, model } => {
@@ -414,7 +415,7 @@ mod tests {
         assert_eq!(&say[..3], ["say", "-v", "Samantha"]);
         assert!(matches!(
             Tts::parse("yappr:af_sky").unwrap(),
-            Tts::ElevenLabs { url, voice, .. } if voice == "af_sky" && url == YAPPR_URL
+            Tts::ElevenLabs { url, voice, .. } if voice == "af_sky" && url == env_or("YAPPR_URL", YAPPR_URL)
         ));
         assert_eq!(
             Tts::parse("piper --output_file {out}").unwrap(),

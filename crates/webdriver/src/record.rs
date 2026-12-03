@@ -166,13 +166,19 @@ impl Recorder {
         let len = grid_len(&self.stamps, end);
 
         let cues = self.timed_cues(now, len);
+        let vtt = Path::new(&self.out).with_extension("vtt");
         let subtitles = if cues.is_empty() {
             None
         } else {
-            let vtt = Path::new(&self.out).with_extension("vtt");
             fs::write(&vtt, webvtt(&cues))
                 .map_err(|e| format!("failed to write '{}': {e}", vtt.display()))?;
             Some(vtt.display().to_string())
+        };
+        // A caption-free take replaces the old one's subtitles too, once it succeeds.
+        let drop_stale_vtt = || {
+            if subtitles.is_none() {
+                let _ = fs::remove_file(&vtt);
+            }
         };
         let narrated: Vec<(f64, &Path)> = cues
             .iter()
@@ -190,6 +196,7 @@ impl Recorder {
             if !narrated.is_empty() {
                 notes.push("narration not mixed: frames only".to_string());
             }
+            drop_stale_vtt();
             return Ok(frames(notes));
         };
         let gif = ext == "gif";
@@ -254,6 +261,7 @@ impl Recorder {
         match cmd.output() {
             Ok(o) if o.status.success() => {
                 let _ = fs::remove_dir_all(&self.dir);
+                drop_stale_vtt();
                 Ok(Finished {
                     path: self.out,
                     encoded: true,
@@ -270,6 +278,7 @@ impl Recorder {
                 if !narrated.is_empty() {
                     notes.push("narration not mixed: no ffmpeg".to_string());
                 }
+                drop_stale_vtt();
                 Ok(frames(notes))
             }
             Err(e) => Err(format!("failed to run ffmpeg: {e}")),
@@ -510,6 +519,25 @@ mod tests {
             "WEBVTT\n\n00:00:03.000 --> 00:00:04.000\nTwo &amp; &lt;three>\n"
         );
         rec.discard();
+    }
+
+    #[test]
+    fn a_caption_free_take_removes_the_old_subtitles() {
+        // No video extension: frames only, so no ffmpeg is needed.
+        let out = std::env::temp_dir().join(format!("wd-rec-vtt-{}", std::process::id()));
+        let vtt = out.with_extension("vtt");
+        let take = |caption: bool| {
+            let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
+            rec.add(now_secs(), Ok(vec![0xff]));
+            if caption {
+                rec.cue(now_secs(), "hi", None, None);
+            }
+            let done = rec.finish().unwrap();
+            let _ = fs::remove_dir_all(&done.path);
+            done.subtitles
+        };
+        assert!(take(true).is_some() && vtt.exists());
+        assert!(take(false).is_none() && !vtt.exists());
     }
 
     #[test]

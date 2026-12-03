@@ -379,9 +379,10 @@ fn run_step(
             let clip = match &opts.tts {
                 Some(tts) if session.is_recording() && !text.is_empty() => {
                     let from = record::now_secs();
-                    let clip = tts.synth(text)?;
+                    let clip = tts.synth(text);
+                    // Cut even on failure: --keep-going records on.
                     session.cut_recording(from);
-                    Some(clip)
+                    Some(clip?)
                 }
                 _ => None,
             };
