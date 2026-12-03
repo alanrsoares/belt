@@ -58,3 +58,25 @@ fn chaining_scopes_a_locator_to_a_container() {
         .wait_for("role=alertdialog >> role=button:Save", 300)
         .is_err());
 }
+
+const TWIN: &str =
+    "data:text/html,<a href='%23' onclick='document.title=1' style='display:none'>Go</a>\
+<a href='%23' onclick='document.title=2'>Go</a><p hidden>Only</p>";
+
+#[test]
+fn a_hidden_first_match_yields_to_a_visible_one() {
+    if find_browser(None).is_err() {
+        eprintln!("skipped: no Chromium-family browser found");
+        return;
+    }
+    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
+    cdp.navigate(TWIN, 10_000).unwrap();
+
+    cdp.click("role=link:Go", 2_000).unwrap();
+    let title = cdp.evaluate("document.title").unwrap().to_json_string();
+    assert_eq!(title, "\"2\"");
+    assert!(cdp.is_visible("text=Go").unwrap());
+    // Every match hidden: still the visibility error.
+    let err = cdp.wait_for("text=Only", 300).unwrap_err();
+    assert!(err.contains("matched but is not visible"), "{err}");
+}

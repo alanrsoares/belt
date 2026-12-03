@@ -210,8 +210,9 @@ Commits and PR titles are Conventional Commits with a **required scope**:
 `type(scope): subject`, subject in the imperative, lowercase, 50 characters or fewer.
 The scope is a crate (`belt`, `fanout`, `jwt`, `local-common`, `portkill`, `pr`,
 `webdriver`) or an area (`bench`, `ci`, `deps`, `docs`, `install`, `justfile`,
-`release`, `repo`, `skills`). `scripts/lint-commit.sh` holds the rules; `just hooks`
-enables them as a `commit-msg` hook, and CI checks the PR title and every commit.
+`release`, `repo`, `skills`). `scripts/lint-commit.sh` holds the rules, and CI checks
+the PR title and every commit. `just hooks` enables them as a `commit-msg` hook, plus a
+`pre-commit` hook (`cargo fmt --check`) and a `pre-push` hook (`cargo clippy`).
 
 ## Releases
 

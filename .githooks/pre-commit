@@ -1,0 +1,3 @@
+#!/bin/sh
+# Enable with `just hooks`. Mirrors the CI format gate.
+exec cargo fmt --all -- --check

@@ -23,7 +23,7 @@ jobs:
       - run: cargo test --workspace --locked
       - name: Shellcheck scripts
         if: runner.os == 'Linux'
-        run: shellcheck install.sh scripts/*.sh .githooks/commit-msg
+        run: shellcheck install.sh scripts/*.sh .githooks/*
       - name: Parse install.ps1
         if: runner.os == 'Windows'
         shell: pwsh
