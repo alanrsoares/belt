@@ -26,10 +26,12 @@ pub struct CliOptions {
     /// In `--repl`, print this line after each stdin command so a driver can
     /// tell where one command's output ends.
     pub end_marker: Option<String>,
+    /// Speak each caption shown while recording, and mix it into the video.
+    pub tts: Option<crate::tts::Tts>,
 }
 
 pub enum Action {
-    Run(CliOptions),
+    Run(Box<CliOptions>),
     ListSessions,
     ClearSession(String),
     Help,
@@ -58,6 +60,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
     let mut read_stdin = false;
     let mut keep_going = false;
     let mut end_marker = None;
+    let mut tts = None;
 
     let mut step_tokens = Vec::new();
     let mut has_args = false;
@@ -124,6 +127,15 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
                     .map_err(|_| "--end-marker requires a text value".to_string())?;
                 end_marker = Some(marker);
             }
+            "--narrate" => {
+                tts.get_or_insert_with(crate::tts::Tts::default_backend);
+            }
+            "--tts" => {
+                let spec = cursor
+                    .require_value("--tts", inline)
+                    .map_err(|_| "--tts requires a backend (say, espeak, yappr, elevenlabs) or a command with {out}".to_string())?;
+                tts = Some(crate::tts::Tts::parse(&spec)?);
+            }
             "-v" | "--verbose" => {
                 verbose = true;
             }
@@ -187,7 +199,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
         return Ok(Action::Help);
     }
 
-    Ok(Action::Run(CliOptions {
+    Ok(Action::Run(Box::new(CliOptions {
         custom_browser,
         browser_args,
         default_timeout_ms,
@@ -200,7 +212,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
         keep_going,
         stream_stdin: read_stdin,
         end_marker,
-    }))
+        tts,
+    })))
 }
 
 pub fn print_help(out: &mut impl Write, c: &Colour) {
@@ -269,7 +282,8 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} [path]                    Dump current HTML to file or stdout
     {} <path> | stop            Screencast via ffmpeg (.mp4/.mov/.webm/.gif/.mkv), with cursor and paced input
     record speed <x>               Play the video from here at x times real speed (4 = fast, 1 = normal)
-    {} [text] [duration]       Overlay caption, kept until the next one unless timed; bare clears
+    {} [text] [dur|auto]       Overlay caption until the next one or dur; auto waits its reading time; bare clears
+    {} <loc> [duration]      Ring an element (default 1s); a recording waits that long
     {} / {} <loc> <step>       Run the next step only if <loc> is visible now (if) or not (unless)
     {}                          End the run (useful in --repl)
 
@@ -289,6 +303,9 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         --repl, -               Stream commands from stdin, one per line
         --keep-going            Continue after a failed step (default: stop)
         --end-marker TEXT       In --repl, print TEXT on its own line after each command
+        --narrate               Speak captions while recording (say on macOS, else espeak-ng)
+        --tts <backend>         Narrate with say, espeak, yappr or elevenlabs (each takes :voice),
+                                or a command with {{out}} (and {{text}}, else text on stdin)
         --headed                Show browser UI window (disable headless mode)
     -q, --quiet                 Print only steps that carry a payload
     -v, --verbose               Step numbers and timings
@@ -332,6 +349,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         c.yellow("html"),
         c.yellow("record"),
         c.yellow("caption"),
+        c.yellow("highlight"),
         c.yellow("if"),
         c.yellow("unless"),
         c.yellow("close"),

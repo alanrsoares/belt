@@ -103,9 +103,17 @@ pub enum Step {
         then: Box<Step>,
     },
     /// Overlay caption; `duration_ms == 0` keeps it until the next caption.
+    /// `hold` (from `auto`) makes a recording wait `duration_ms` at 1x.
     Caption {
         text: String,
         duration_ms: u64,
+        hold: bool,
+    },
+    /// Ring an element for `duration_ms`; a recording waits that long at 1x.
+    Highlight {
+        selector: String,
+        duration_ms: u64,
+        timeout_ms: u64,
     },
     Close,
 }
@@ -119,6 +127,14 @@ pub enum ConsoleMode {
     Full,
     /// Drop the buffer.
     Clear,
+}
+
+/// How long `highlight` shows its ring when no duration is given.
+const HIGHLIGHT_MS: u64 = 1_000;
+
+/// Time to read `text` aloud-ish: ~200 words a minute, at least 1.5s.
+pub fn reading_ms(text: &str) -> u64 {
+    (text.split_whitespace().count() as u64 * 300).max(1_500)
 }
 
 /// Parse a duration string like "60s", "500ms", "2m", "10".
@@ -517,11 +533,38 @@ fn parse_marked(
                 let text = tokens.get(idx).cloned().unwrap_or_default();
                 idx += 1;
                 let mut duration_ms = 0;
+                let mut hold = false;
+                if tokens.get(idx).is_some_and(|t| t == "auto") {
+                    duration_ms = reading_ms(&text);
+                    hold = true;
+                    idx += 1;
+                } else if let Some(d) = tokens.get(idx).and_then(|t| parse_duration_ms(t).ok()) {
+                    duration_ms = d;
+                    idx += 1;
+                }
+                steps.push(Step::Caption {
+                    text,
+                    duration_ms,
+                    hold,
+                });
+            }
+            "highlight" => {
+                idx += 1;
+                let selector = tokens
+                    .get(idx)
+                    .cloned()
+                    .ok_or_else(|| "'highlight' requires a locator argument".to_string())?;
+                idx += 1;
+                let mut duration_ms = HIGHLIGHT_MS;
                 if let Some(d) = tokens.get(idx).and_then(|t| parse_duration_ms(t).ok()) {
                     duration_ms = d;
                     idx += 1;
                 }
-                steps.push(Step::Caption { text, duration_ms });
+                steps.push(Step::Highlight {
+                    selector,
+                    duration_ms,
+                    timeout_ms: default_timeout_ms,
+                });
             }
             "click" => {
                 idx += 1;
@@ -858,6 +901,7 @@ fn is_verb(s: &str) -> bool {
             | "record"
             | "stop"
             | "caption"
+            | "highlight"
             | "if"
             | "unless"
             | "close"
@@ -1291,11 +1335,13 @@ mod tests {
                 },
                 Step::Caption {
                     text: "Sign in".into(),
-                    duration_ms: 2000
+                    duration_ms: 2000,
+                    hold: false
                 },
                 Step::Caption {
                     text: "hi".into(),
-                    duration_ms: 0
+                    duration_ms: 0,
+                    hold: false
                 },
                 Step::Record { path: None },
             ]
@@ -1320,16 +1366,56 @@ mod tests {
             parse_script("caption close", 1000).unwrap(),
             vec![Step::Caption {
                 text: "close".into(),
-                duration_ms: 0
+                duration_ms: 0,
+                hold: false
             }]
         );
         assert_eq!(
             parse_script("caption", 1000).unwrap(),
             vec![Step::Caption {
                 text: String::new(),
-                duration_ms: 0
+                duration_ms: 0,
+                hold: false
             }]
         );
+    }
+
+    #[test]
+    fn caption_auto_holds_for_reading_time() {
+        assert_eq!(
+            parse_script("caption \"Open the settings panel now\" auto", 1000).unwrap(),
+            vec![Step::Caption {
+                text: "Open the settings panel now".into(),
+                duration_ms: 1_500,
+                hold: true
+            }]
+        );
+        assert_eq!(reading_ms(&"word ".repeat(10)), 3_000);
+        // `auto` as the first argument is the text.
+        assert!(matches!(
+            &parse_script("caption auto", 1000).unwrap()[0],
+            Step::Caption { text, hold: false, .. } if text == "auto"
+        ));
+    }
+
+    #[test]
+    fn highlight_takes_an_optional_duration() {
+        assert_eq!(
+            parse_script("highlight role=button:Save 2s\nhighlight #x", 1000).unwrap(),
+            vec![
+                Step::Highlight {
+                    selector: "role=button:Save".into(),
+                    duration_ms: 2_000,
+                    timeout_ms: 1000
+                },
+                Step::Highlight {
+                    selector: "#x".into(),
+                    duration_ms: HIGHLIGHT_MS,
+                    timeout_ms: 1000
+                },
+            ]
+        );
+        assert!(parse_script("highlight", 1000).is_err());
     }
 
     #[test]
