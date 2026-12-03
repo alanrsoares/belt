@@ -10,7 +10,7 @@ publish.workspace = true
 # `kill`, both present on macOS and Linux.
 
 [[bin]]
-name = "portkill"
+name = "belt-portkill"
 path = "src/main.rs"
 
 [dependencies]
