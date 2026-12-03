@@ -1,9 +1,9 @@
 {
   "crates/belt": "0.5.0",
-  "crates/fanout": "0.5.0",
-  "crates/jwt": "0.4.0",
+  "crates/fanout": "0.6.0",
+  "crates/jwt": "0.5.0",
   "crates/local-common": "0.4.1",
-  "crates/portkill": "0.5.0",
+  "crates/portkill": "0.6.0",
   "crates/pr": "0.1.1",
-  "crates/webdriver": "0.6.0"
+  "crates/webdriver": "0.7.0"
 }
