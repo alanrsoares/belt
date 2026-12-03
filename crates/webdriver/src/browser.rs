@@ -11,8 +11,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// How long a launch may take to print its DevTools endpoint. A cold first
+/// start on a CI runner has gone past 15s.
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct BrowserInstance {
     child: Child,
@@ -102,13 +107,16 @@ impl BrowserInstance {
                 .take()
                 .ok_or("failed to capture browser stderr")?;
             let (tx, rx) = mpsc::channel::<Result<String, String>>();
+            // Shared, so a timeout can still say what the browser printed.
+            let tail = Arc::new(Mutex::new(Vec::<String>::new()));
+            let reader_tail = Arc::clone(&tail);
 
             // Read stderr in background to capture DevTools listening port,
             // then keep draining so the stderr pipe stays open for the child's lifetime.
             thread::spawn(move || {
                 let reader = BufReader::new(stderr);
                 let mut lines = reader.lines();
-                let mut tail: Vec<String> = Vec::new();
+                let tail = reader_tail;
                 let mut found = false;
 
                 for line in lines.by_ref().map_while(Result::ok) {
@@ -118,6 +126,7 @@ impl BrowserInstance {
                         found = true;
                         break;
                     }
+                    let mut tail = tail.lock().unwrap_or_else(|e| e.into_inner());
                     if tail.len() >= 10 {
                         tail.remove(0);
                     }
@@ -127,6 +136,7 @@ impl BrowserInstance {
                 if found {
                     for _ in lines.map_while(Result::ok) {}
                 } else {
+                    let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
                     let detail = if tail.is_empty() {
                         "browser exited before DevTools endpoint was ready".to_string()
                     } else {
@@ -139,9 +149,17 @@ impl BrowserInstance {
                 }
             });
 
-            let ws_endpoint = rx
-                .recv_timeout(Duration::from_secs(15))
-                .map_err(|_| "timed out waiting for browser DevTools endpoint".to_string())??;
+            let ws_endpoint = rx.recv_timeout(LAUNCH_TIMEOUT).map_err(|_| {
+                let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
+                let mut msg = format!(
+                    "timed out after {}s waiting for browser DevTools endpoint",
+                    LAUNCH_TIMEOUT.as_secs()
+                );
+                if !tail.is_empty() {
+                    msg.push_str(&format!(": {}", tail.join(" | ")));
+                }
+                msg
+            })??;
 
             // Format is e.g. "127.0.0.1:54321/devtools/browser/uuid"
             let parts: Vec<&str> = ws_endpoint.splitn(2, '/').collect();
