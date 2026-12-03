@@ -6,13 +6,26 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Output frame rate. It matches the image demuxer's 1/25 timebase, so the
 /// grid-aligned durations below survive ffmpeg without rounding drift.
 const FPS: f64 = 25.0;
+/// GIF frame rate: half the video rate keeps the file small.
+const GIF_FPS: f64 = 12.0;
+
+/// A caption shown during the recording, in real (wall-clock) seconds. Times
+/// map to the video clock only in `finish`, once every speed change is known.
+struct Cue {
+    start: f64,
+    /// When a timed caption hides itself; `None` runs to the next cue.
+    end: Option<f64>,
+    text: String,
+    /// Narration for this caption, mixed in at its start.
+    audio: Option<PathBuf>,
+}
 
 pub struct Recorder {
     out: String,
@@ -22,6 +35,7 @@ pub struct Recorder {
     /// `(real, video, speed)`: from real time `real` on, the video's clock
     /// runs at `speed`. All kept, since a frame can arrive after a later change.
     segments: Vec<(f64, f64, f64)>,
+    cues: Vec<Cue>,
     /// First frame that could not be stored; `finish` reports it.
     error: Option<String>,
 }
@@ -31,6 +45,10 @@ pub struct Recorder {
 pub struct Finished {
     pub path: String,
     pub encoded: bool,
+    /// The captions as WebVTT, when any caption showed.
+    pub subtitles: Option<String>,
+    /// Something the output lacks, e.g. narration a GIF cannot carry.
+    pub notes: Vec<String>,
 }
 
 impl Recorder {
@@ -45,6 +63,7 @@ impl Recorder {
             dir,
             stamps: Vec::new(),
             segments: vec![(0.0, 0.0, 1.0)],
+            cues: Vec::new(),
             error: None,
         })
     }
@@ -63,6 +82,37 @@ impl Recorder {
 
     pub fn set_speed_now(&mut self, factor: f64) {
         self.set_speed(now_secs(), factor);
+    }
+
+    /// The speed the video plays at from now on.
+    pub fn speed(&self) -> f64 {
+        self.segments.last().map_or(1.0, |s| s.2)
+    }
+
+    /// Leave real time `from`..now out of the video, e.g. a speech synthesis
+    /// that froze the page: the clock stops, then runs on at the old speed.
+    pub fn cut(&mut self, from: f64, to: f64) {
+        let speed = self.speed();
+        self.set_speed(from, f64::INFINITY);
+        self.set_speed(to, speed);
+    }
+
+    /// Show `text` from real time `at` (empty: clear), until `until` or the
+    /// next cue. The cue still showing ends here.
+    pub fn cue(&mut self, at: f64, text: &str, until: Option<f64>, audio: Option<PathBuf>) {
+        if let Some(last) = self.cues.last_mut() {
+            if last.end.is_none_or(|e| e > at) {
+                last.end = Some(at);
+            }
+        }
+        if !text.is_empty() {
+            self.cues.push(Cue {
+                start: at,
+                end: until,
+                text: text.to_string(),
+                audio,
+            });
+        }
     }
 
     /// Store a frame. A failure is kept for `finish` rather than returned,
@@ -85,6 +135,18 @@ impl Recorder {
         let _ = fs::remove_dir_all(&self.dir);
     }
 
+    /// Cues as `(start, end)` seconds into the video, clamped to `len`.
+    /// A cue that shows for no video time (cut, or past the end) is dropped.
+    fn timed_cues(&self, end_real: f64, len: f64) -> Vec<(f64, f64, &Cue)> {
+        let t0 = self.stamps.first().copied().unwrap_or(0.0);
+        let video = |t: f64| (self.at(t) - t0).clamp(0.0, len);
+        self.cues
+            .iter()
+            .map(|c| (video(c.start), video(c.end.unwrap_or(end_real)), c))
+            .filter(|(s, e, _)| e > s)
+            .collect()
+    }
+
     pub fn finish(self) -> Result<Finished, String> {
         if let Some(e) = self.error {
             return Err(format!(
@@ -97,17 +159,47 @@ impl Recorder {
             return Err("recording captured no frames".to_string());
         }
         let list = self.dir.join("frames.ffconcat");
-        let end = self.at(now_secs());
+        let now = now_secs();
+        let end = self.at(now);
         fs::write(&list, concat_list(&self.stamps, end))
             .map_err(|e| format!("failed to write '{}': {e}", list.display()))?;
+        let len = grid_len(&self.stamps, end);
 
-        let frames = Finished {
+        let cues = self.timed_cues(now, len);
+        let vtt = Path::new(&self.out).with_extension("vtt");
+        let subtitles = if cues.is_empty() {
+            None
+        } else {
+            fs::write(&vtt, webvtt(&cues))
+                .map_err(|e| format!("failed to write '{}': {e}", vtt.display()))?;
+            Some(vtt.display().to_string())
+        };
+        // A caption-free take replaces the old one's subtitles too, once it succeeds.
+        let drop_stale_vtt = || {
+            if subtitles.is_none() {
+                let _ = fs::remove_file(&vtt);
+            }
+        };
+        let narrated: Vec<(f64, &Path)> = cues
+            .iter()
+            .filter_map(|(s, _, c)| Some((*s, c.audio.as_deref()?)))
+            .collect();
+
+        let mut notes = Vec::new();
+        let frames = |notes: Vec<String>| Finished {
             path: self.dir.display().to_string(),
             encoded: false,
+            subtitles: subtitles.clone(),
+            notes,
         };
         let Some(ext) = video_ext(&self.out) else {
-            return Ok(frames);
+            if !narrated.is_empty() {
+                notes.push("narration not mixed: frames only".to_string());
+            }
+            drop_stale_vtt();
+            return Ok(frames(notes));
         };
+        let gif = ext == "gif";
 
         let mut cmd = Command::new("ffmpeg");
         cmd.args([
@@ -120,31 +212,61 @@ impl Recorder {
             "0",
             "-i",
         ])
-        .arg(&list)
-        // ffmpeg gives the final list entry the previous entry's duration, so
-        // trim to the true length. The fps filter makes CFR on any ffmpeg version.
-        .args(["-t", &format!("{:.2}", grid_len(&self.stamps, end))]);
-        if matches!(ext, "mp4" | "mov") {
-            // x264 needs even dimensions; yuv420p keeps the file playable everywhere.
-            cmd.args([
-                "-vf",
-                &format!("fps={FPS},pad=ceil(iw/2)*2:ceil(ih/2)*2"),
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-            ]);
-        } else {
-            cmd.args(["-vf", &format!("fps={FPS}")]);
+        .arg(&list);
+        let mut graph = video_filter(ext);
+        let mut inputs = 1;
+        let mut maps = vec!["[v]".to_string()];
+        if gif {
+            if !narrated.is_empty() {
+                notes.push("a GIF has no sound: narration dropped".to_string());
+            }
+        } else if !narrated.is_empty() {
+            let mut mix = String::new();
+            for (i, (at, wav)) in narrated.iter().enumerate() {
+                cmd.arg("-i").arg(wav);
+                let ms = (at * 1000.0).round() as u64;
+                graph.push_str(&format!(";[{inputs}:a]adelay={ms}:all=1[a{i}]"));
+                mix.push_str(&format!("[a{i}]"));
+                inputs += 1;
+            }
+            graph.push_str(&format!(
+                ";{mix}amix=inputs={}:normalize=0[aud]",
+                narrated.len()
+            ));
+            maps.push("[aud]".to_string());
         }
-        cmd.arg(&self.out);
+        // Soft subtitles and chapters, for containers that carry them.
+        if let (Some(vtt), false) = (&subtitles, gif) {
+            cmd.arg("-i").arg(vtt);
+            maps.push(format!("{inputs}:s"));
+            inputs += 1;
+        }
+        let chapters = matches!(ext, "mp4" | "mov" | "mkv") && !cues.is_empty();
+        if chapters {
+            let meta = self.dir.join("chapters.ffmeta");
+            fs::write(&meta, ffmetadata(&cues, len))
+                .map_err(|e| format!("failed to write '{}': {e}", meta.display()))?;
+            cmd.args(["-f", "ffmetadata", "-i"]).arg(&meta);
+            cmd.args(["-map_chapters", &inputs.to_string()]);
+        }
+        cmd.args(["-filter_complex", &graph]);
+        for m in &maps {
+            cmd.args(["-map", m]);
+        }
+        cmd.args(codecs(ext));
+        // ffmpeg gives the final list entry the previous entry's duration, so
+        // trim to the true length; this also stops a long last narration.
+        cmd.args(["-t", &format!("{len:.2}")]).arg(&self.out);
 
         match cmd.output() {
             Ok(o) if o.status.success() => {
                 let _ = fs::remove_dir_all(&self.dir);
+                drop_stale_vtt();
                 Ok(Finished {
                     path: self.out,
                     encoded: true,
+                    subtitles,
+                    notes,
                 })
             }
             Ok(o) => Err(format!(
@@ -152,10 +274,95 @@ impl Recorder {
                 self.dir.display(),
                 String::from_utf8_lossy(&o.stderr).trim()
             )),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(frames),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                if !narrated.is_empty() {
+                    notes.push("narration not mixed: no ffmpeg".to_string());
+                }
+                drop_stale_vtt();
+                Ok(frames(notes))
+            }
             Err(e) => Err(format!("failed to run ffmpeg: {e}")),
         }
     }
+}
+
+/// The video chain, ending in `[v]`. The fps filter makes CFR on any ffmpeg.
+fn video_filter(ext: &str) -> String {
+    match ext {
+        // A palette made from this video, not ffmpeg's generic 256 colours.
+        "gif" => format!("[0:v]fps={GIF_FPS},split[g0][g1];[g0]palettegen[p];[g1][p]paletteuse[v]"),
+        // x264 (mp4, mov, and mkv's default) needs even dimensions.
+        _ => format!("[0:v]fps={FPS},pad=ceil(iw/2)*2:ceil(ih/2)*2[v]"),
+    }
+}
+
+/// Codecs per container; yuv420p keeps an mp4 playable everywhere.
+fn codecs(ext: &str) -> &'static [&'static str] {
+    match ext {
+        "mp4" | "mov" => &[
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "mov_text",
+        ],
+        "webm" => &["-c:a", "libopus", "-c:s", "webvtt"],
+        "mkv" => &["-c:a", "aac", "-c:s", "srt"],
+        _ => &[],
+    }
+}
+
+fn webvtt(cues: &[(f64, f64, &Cue)]) -> String {
+    let mut s = String::from("WEBVTT\n");
+    for (start, end, c) in cues {
+        // A blank line ends a cue and `-->` starts one; `&` and `<` are markup.
+        let text = c
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace("-->", "→");
+        s.push_str(&format!(
+            "\n{} --> {}\n{text}\n",
+            vtt_time(*start),
+            vtt_time(*end)
+        ));
+    }
+    s
+}
+
+fn vtt_time(t: f64) -> String {
+    let ms = (t * 1000.0).round() as u64;
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        ms / 3_600_000,
+        ms / 60_000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
+}
+
+/// One chapter per caption, each running to the next one (or the end).
+fn ffmetadata(cues: &[(f64, f64, &Cue)], len: f64) -> String {
+    let mut s = String::from(";FFMETADATA1\n");
+    for (i, (start, _, c)) in cues.iter().enumerate() {
+        let end = cues.get(i + 1).map_or(len, |n| n.0);
+        let title: String = c
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .flat_map(|ch| {
+                let esc = matches!(ch, '=' | ';' | '#' | '\\').then_some('\\');
+                esc.into_iter().chain([ch])
+            })
+            .collect();
+        s.push_str(&format!(
+            "\n[CHAPTER]\nTIMEBASE=1/1000\nSTART={}\nEND={}\ntitle={title}\n",
+            (start * 1000.0).round() as u64,
+            (end * 1000.0).round() as u64
+        ));
+    }
+    s
 }
 
 fn frame_name(i: usize) -> String {
@@ -167,7 +374,7 @@ fn video_ext(path: &str) -> Option<&str> {
     matches!(ext, "mp4" | "mov" | "webm" | "gif" | "mkv").then_some(ext)
 }
 
-fn now_secs() -> f64 {
+pub fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -279,6 +486,90 @@ mod tests {
         rec.add(13.0, Ok(vec![0xff]));
         assert_eq!(rec.stamps, vec![10.0, 11.0, 14.0]);
         rec.discard();
+    }
+
+    #[test]
+    fn cues_map_to_the_video_clock_and_end_at_the_next() {
+        let out = std::env::temp_dir().join(format!("wd-rec-cue-{}.mp4", std::process::id()));
+        let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
+        rec.add(10.0, Ok(vec![0xff]));
+        rec.cue(11.0, "One", None, None);
+        rec.set_speed(12.0, 4.0);
+        rec.cue(16.0, "Two & <three>", Some(30.0), None);
+        rec.cue(20.0, "", None, None); // clears "Two" early
+        rec.cue(21.0, "gone", None, None);
+        rec.cut(21.0, 25.0);
+        let cues = rec.timed_cues(29.0, 4.75);
+        let spans: Vec<_> = cues
+            .iter()
+            .map(|(s, e, c)| (*s, *e, c.text.as_str()))
+            .collect();
+        // 12..16 real at 4x is 1s of video; 21..25 is cut, so "gone" runs
+        // 25..29 real at 4x: 1s.
+        assert_eq!(
+            spans,
+            vec![
+                (1.0, 3.0, "One"),
+                (3.0, 4.0, "Two & <three>"),
+                (4.25, 4.75, "gone")
+            ]
+        );
+        assert_eq!(
+            webvtt(&cues[1..2]),
+            "WEBVTT\n\n00:00:03.000 --> 00:00:04.000\nTwo &amp; &lt;three>\n"
+        );
+        rec.discard();
+    }
+
+    #[test]
+    fn a_caption_free_take_removes_the_old_subtitles() {
+        // No video extension: frames only, so no ffmpeg is needed.
+        let out = std::env::temp_dir().join(format!("wd-rec-vtt-{}", std::process::id()));
+        let vtt = out.with_extension("vtt");
+        let take = |caption: bool| {
+            let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
+            rec.add(now_secs(), Ok(vec![0xff]));
+            if caption {
+                rec.cue(now_secs(), "hi", None, None);
+            }
+            let done = rec.finish().unwrap();
+            let _ = fs::remove_dir_all(&done.path);
+            done.subtitles
+        };
+        assert!(take(true).is_some() && vtt.exists());
+        assert!(take(false).is_none() && !vtt.exists());
+    }
+
+    #[test]
+    fn cut_freezes_the_video_clock() {
+        let out = std::env::temp_dir().join(format!("wd-rec-cut-{}.mp4", std::process::id()));
+        let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
+        rec.set_speed(1.0, 2.0);
+        rec.cut(5.0, 9.0);
+        assert_eq!(rec.at(7.0), 3.0);
+        assert_eq!(rec.at(11.0), 4.0);
+        assert_eq!(rec.speed(), 2.0);
+        rec.discard();
+    }
+
+    #[test]
+    fn chapters_run_to_the_next_cue_and_escape_markup() {
+        let c = |t: &str| Cue {
+            start: 0.0,
+            end: None,
+            text: t.into(),
+            audio: None,
+        };
+        let (a, b) = (c("a=b;#"), c("next"));
+        let meta = ffmetadata(&[(0.0, 1.0, &a), (2.5, 3.0, &b)], 4.0);
+        assert!(
+            meta.contains("START=0\nEND=2500\ntitle=a\\=b\\;\\#\n"),
+            "{meta}"
+        );
+        assert!(
+            meta.contains("START=2500\nEND=4000\ntitle=next\n"),
+            "{meta}"
+        );
     }
 
     #[test]

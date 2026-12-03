@@ -8,6 +8,7 @@ pub mod dsl;
 pub mod json;
 pub mod locator;
 pub mod record;
+pub mod tts;
 
 use browser::BrowserInstance;
 use cdp::{CdpSession, ConsoleEntry};
@@ -28,6 +29,9 @@ const NEAR_BLANK_PNG_BYTES: usize = 5_000;
 const SNAPSHOT_NODE_LIMIT: usize = 200;
 /// Most matches `find` prints.
 const FIND_LIMIT: usize = 20;
+
+/// Silence after a narrated caption before the next step.
+const NARRATION_TAIL_MS: u64 = 250;
 
 /// Longest console line kept in `--errors` mode.
 const CONSOLE_LINE_LIMIT: usize = 200;
@@ -121,6 +125,12 @@ impl Outcome {
 pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
     let c = colour();
     let overall_start = Instant::now();
+
+    if let Some(tts) = &opts.tts {
+        let mut texts = Vec::new();
+        caption_texts(&opts.steps, &mut texts);
+        tts.warm(&texts)?;
+    }
 
     let target_dir = if let Some(ref dir) = opts.user_data_dir {
         Some(dir.clone())
@@ -359,8 +369,42 @@ fn run_step(
             let state = if *visible { "not visible" } else { "visible" };
             Outcome::with(format!("skipped: '{selector}' is {state}"))
         }
-        Step::Caption { text, duration_ms } => {
-            session.caption(text, *duration_ms)?;
+        Step::Caption {
+            text,
+            duration_ms,
+            hold,
+        } => {
+            // Narrate only what a recording keeps. A clip made here (not
+            // warmed up front, e.g. in --repl) is cut out of the video.
+            let clip = match &opts.tts {
+                Some(tts) if session.is_recording() && !text.is_empty() => {
+                    let from = record::now_secs();
+                    let clip = tts.synth(text);
+                    // Cut even on failure: --keep-going records on.
+                    session.cut_recording(from);
+                    Some(clip?)
+                }
+                _ => None,
+            };
+            let spoken = clip
+                .as_ref()
+                .map_or(0, |c| (c.secs * 1000.0) as u64 + NARRATION_TAIL_MS);
+            let shown = if *duration_ms > 0 {
+                (*duration_ms).max(spoken)
+            } else {
+                0
+            };
+            session.caption(text, shown, clip.map(|c| c.path))?;
+            session.hold(if *hold { shown.max(spoken) } else { spoken })?;
+            Outcome::ok()
+        }
+        Step::Highlight {
+            selector,
+            duration_ms,
+            timeout_ms,
+        } => {
+            session.highlight(selector, *duration_ms, *timeout_ms)?;
+            session.hold(*duration_ms)?;
             Outcome::ok()
         }
         Step::Reload { timeout_ms } => Outcome::with(session.reload(*timeout_ms)?),
@@ -542,6 +586,17 @@ fn run_step(
     Ok(Flow::Continue)
 }
 
+/// Every caption text, including one behind `if`/`unless`.
+fn caption_texts(steps: &[Step], texts: &mut Vec<String>) {
+    for step in steps {
+        match step {
+            Step::Caption { text, .. } => texts.push(text.clone()),
+            Step::If { then, .. } => caption_texts(std::slice::from_ref(then), texts),
+            _ => {}
+        }
+    }
+}
+
 fn verb_of(step: &Step) -> &'static str {
     match step {
         Step::Goto(_) => "goto",
@@ -554,6 +609,7 @@ fn verb_of(step: &Step) -> &'static str {
         Step::If { visible: true, .. } => "if",
         Step::If { .. } => "unless",
         Step::Caption { .. } => "caption",
+        Step::Highlight { .. } => "highlight",
         Step::Reload { .. } => "reload",
         Step::Click { .. } => "click",
         Step::Hover { .. } => "hover",
@@ -607,13 +663,24 @@ fn redirect_note(asked: &str, landed: &str) -> Option<String> {
 }
 
 fn recording_outcome(done: record::Finished, c: &Colour) -> Outcome {
-    if done.encoded {
-        Outcome::with(linked(c, &done.path))
+    let mut detail = if done.encoded {
+        linked(c, &done.path)
     } else {
-        Outcome::warn(format!(
+        format!(
             "frames + frames.ffconcat in {} (no ffmpeg, or not a .mp4/.mov/.webm/.gif/.mkv path)",
             linked(c, &done.path)
-        ))
+        )
+    };
+    if let Some(vtt) = &done.subtitles {
+        detail.push_str(&format!(" + captions {}", linked(c, vtt)));
+    }
+    for note in &done.notes {
+        detail.push_str(&format!("; {note}"));
+    }
+    if done.encoded && done.notes.is_empty() {
+        Outcome::with(detail)
+    } else {
+        Outcome::warn(detail)
     }
 }
 
@@ -852,6 +919,7 @@ mod tests {
             keep_going: true,
             stream_stdin: false,
             end_marker: None,
+            tts: None,
         };
 
         let mut step_num = 0;

@@ -3,10 +3,11 @@
 use crate::base64;
 use crate::json::{self, JsonValue};
 use crate::locator;
-use crate::record::{Finished, Recorder};
+use crate::record::{now_secs, Finished, Recorder};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub struct WebSocketClient {
@@ -462,8 +463,16 @@ impl CdpSession {
         if self.is_recording() {
             return Err("already recording; run 'record stop' first".to_string());
         }
+        let mut recorder = Recorder::start(path)?;
+        // A caption already up belongs in the subtitles from the first frame.
+        if let Some((text, until)) = &self.caption {
+            let now = now_secs();
+            let left =
+                until.map(|t| now + t.saturating_duration_since(Instant::now()).as_secs_f64());
+            recorder.cue(now, text, left, None);
+        }
         self.recording = Some(Recording {
-            recorder: Recorder::start(path)?,
+            recorder,
             cursor_script: String::new(),
         });
         let started = (|| -> Result<(), String> {
@@ -497,6 +506,28 @@ impl CdpSession {
             }
         }
         started
+    }
+
+    /// Wait `ms` while recording, with the video at 1x so the viewer gets
+    /// the full time; then the earlier speed again. Without a recording, no-op.
+    pub fn hold(&mut self, ms: u64) -> Result<(), String> {
+        let Some(r) = self.recording.as_mut() else {
+            return Ok(());
+        };
+        let speed = r.recorder.speed();
+        r.recorder.set_speed_now(1.0);
+        let waited = self.idle(ms);
+        if let Some(r) = self.recording.as_mut() {
+            r.recorder.set_speed_now(speed);
+        }
+        waited
+    }
+
+    /// Leave real time since `from` out of the video (see `Recorder::cut`).
+    pub fn cut_recording(&mut self, from: f64) {
+        if let Some(r) = self.recording.as_mut() {
+            r.recorder.cut(from, now_secs());
+        }
     }
 
     pub fn set_record_speed(&mut self, factor: f64) -> Result<(), String> {
@@ -564,11 +595,46 @@ impl CdpSession {
 
     /// Show `text` as a bottom-centre caption; `ms == 0` keeps it up until
     /// the next caption. It lives in the page, so the screencast captures it.
-    pub fn caption(&mut self, text: &str, ms: u64) -> Result<(), String> {
+    /// While recording it is also a subtitle cue, with `audio` as narration.
+    pub fn caption(&mut self, text: &str, ms: u64, audio: Option<PathBuf>) -> Result<(), String> {
         self.caption = (!text.is_empty()).then(|| {
             let until = (ms > 0).then(|| Instant::now() + Duration::from_millis(ms));
             (text.to_string(), until)
         });
+        if let Some(r) = self.recording.as_mut() {
+            let now = now_secs();
+            let until = (ms > 0).then(|| now + ms as f64 / 1000.0);
+            r.recorder.cue(now, text, until, audio);
+        }
+        self.show_caption(text, ms)
+    }
+
+    /// Ring the element `spec` names for `ms`, drawn in the top frame.
+    pub fn highlight(&mut self, spec: &str, ms: u64, timeout_ms: u64) -> Result<(), String> {
+        let object_id = self.resolve(spec, timeout_ms)?;
+        let quad = self.quad_of(&object_id);
+        self.release(&object_id);
+        let q = quad?;
+        let (xs, ys) = ([q[0], q[2], q[4], q[6]], [q[1], q[3], q[5], q[7]]);
+        let min = |v: [f64; 4]| v.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = |v: [f64; 4]| v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let (x, y) = (min(xs), min(ys));
+        let (w, h) = (max(xs) - x, max(ys) - y);
+        self.evaluate_top(&format!(
+            r#"(() => {{
+  const r = document.createElement('div');
+  r.dataset.wdOverlay = '';
+  r.setAttribute('aria-hidden', 'true');
+  r.style.cssText = 'position:fixed;left:{x}px;top:{y}px;width:{w}px;height:{h}px;margin:-6px;padding:3px;border:3px solid #ffb400;border-radius:8px;box-shadow:0 0 0 4px rgba(255,180,0,.3);pointer-events:none;z-index:2147483646';
+  (document.body || document.documentElement).appendChild(r);
+  setTimeout(() => r.remove(), {ms});
+}})()"#
+        ))?;
+        Ok(())
+    }
+
+    /// Draw the caption overlay; `caption` keeps the state behind it.
+    fn show_caption(&mut self, text: &str, ms: u64) -> Result<(), String> {
         let text = JsonValue::String(text.to_string()).to_json_string();
         self.evaluate_top(&format!(
             r#"(() => {{
@@ -606,7 +672,7 @@ impl CdpSession {
             match until.map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64) {
                 // Expired: a 0 would mean "keep until replaced".
                 Some(0) => self.caption = None,
-                left => self.caption(&text, left.unwrap_or(0))?,
+                left => self.show_caption(&text, left.unwrap_or(0))?,
             }
         }
         if let (true, Some((x, y))) = (self.is_recording(), self.mouse) {
@@ -1103,6 +1169,16 @@ impl CdpSession {
     /// somewhere else entirely. `DOM.getContentQuads` reports in the space the
     /// input events actually use.
     fn centre_of(&mut self, object_id: &str) -> Result<(f64, f64), String> {
+        let q = self.quad_of(object_id)?;
+        Ok((
+            (q[0] + q[2] + q[4] + q[6]) / 4.0,
+            (q[1] + q[3] + q[5] + q[7]) / 4.0,
+        ))
+    }
+
+    /// Scroll into view and return the element's first content quad, as four
+    /// `x, y` corners in main-frame coordinates (see `centre_of`).
+    fn quad_of(&mut self, object_id: &str) -> Result<[f64; 8], String> {
         self.call_on(
             object_id,
             r#"function() { this.scrollIntoView({ block: "center", inline: "center" }); }"#,
@@ -1122,12 +1198,7 @@ impl CdpSession {
             .and_then(|q| q.as_array())
             .filter(|points| points.len() >= 8)
             .ok_or_else(|| "element has no layout box to click".to_string())?;
-
-        let coordinate = |i: usize| quad[i].as_f64().unwrap_or(0.0);
-        let x = (coordinate(0) + coordinate(2) + coordinate(4) + coordinate(6)) / 4.0;
-        let y = (coordinate(1) + coordinate(3) + coordinate(5) + coordinate(7)) / 4.0;
-
-        Ok((x, y))
+        Ok(std::array::from_fn(|i| quad[i].as_f64().unwrap_or(0.0)))
     }
 
     /// Move to the element and click it. The glide and press beat can take

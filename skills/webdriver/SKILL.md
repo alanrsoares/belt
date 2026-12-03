@@ -71,11 +71,12 @@ Actions retry until the element is present and visible, up to `--timeout`. Do no
 - `screenshot [path] [--full-page] [--selector <loc>]` — Capture a PNG.
 - `pdf [path]` — Print the page to PDF.
 - `html [path]` — Dump the current HTML to a file or stdout.
-- `record <path>|stop` — Screencast to a video (`.mp4`, `.mov`, `.webm`, `.gif`, `.mkv`) through `ffmpeg`. Without `ffmpeg`, it keeps JPEG frames and a `frames.ffconcat` list in `<path>.frames/`. While it records, a cursor shows, mouse moves glide, and typing goes one character at a time. A script that ends while it records stops the recording. A bare `stop` does the same, including in `--repl`.
+- `record <path>|stop` — Screencast to a video (`.mp4`, `.mov`, `.webm`, `.gif`, `.mkv`) through `ffmpeg`. Without `ffmpeg`, it keeps JPEG frames and a `frames.ffconcat` list in `<path>.frames/`. While it records, a cursor shows, mouse moves glide, and typing goes one character at a time. A script that ends while it records stops the recording. A bare `stop` does the same, including in `--repl`. Each caption also goes to `<path>.vtt`. An `.mp4`, `.mov` or `.mkv` gets the captions as a subtitle track and as chapters. A `.webm` gets the subtitle track only. A `.gif` gets a palette made from the video, at 12 fps.
 - `record speed <x>` — From here on, the video plays at `x` times real speed (`4` for a slow wait, `1` to go back). Captions and waits keep real time in the browser; only the video is shorter.
 - `if <loc> <step>` — Run the step only if the element is visible now. It checks once and does not wait. A skipped step prints `ok skipped: …`. Quote a locator that has spaces.
 - `unless <loc> <step>` — Run the step only if the element is not visible now: `unless "role=button:Import…" click role=button:Review` opens a folded panel and leaves an open one alone.
-- `caption [text] [duration]` — Show a caption over the page (for `record`). It stays until the next caption, or for `duration`. `caption` with no text clears it. The next argument is always the text, so `caption close` shows "close". `goto` and `reload` show it again; a navigation from a click does not.
+- `caption [text] [duration|auto]` — Show a caption over the page (for `record`). It stays until the next caption, or for `duration`. `auto` shows it for its reading time (about 200 words a minute, at least 1.5s), and a recording waits that long at 1x, so you need no `wait` after it. `caption` with no text clears it. The next argument is always the text, so `caption close` shows "close". `goto` and `reload` show it again; a navigation from a click does not. A timed caption keeps real time, so after `record speed 4` it shows for a quarter as long in the video; use `auto` to keep it at 1x.
+- `highlight <loc> [duration]` — Draw a ring around the element for `duration` (default `1s`). A recording waits that long at 1x, so the viewer sees the target before the next step.
 - `close` — End the run (useful in `--repl`).
 
 ## Options
@@ -92,11 +93,37 @@ Actions retry until the element is present and visible, up to `--timeout`. Do no
 - `--repl, -` — Stream commands from stdin, one per line.
 - `--keep-going` — Continue after a failed step.
 - `--end-marker <text>` — In `--repl`, print the text on its own line after each command.
+- `--narrate` — Speak each caption shown while recording, and mix the speech into the video. Uses `say` on macOS, `espeak-ng` elsewhere. See [Narration](#narration).
+- `--tts <backend>` — Narrate with `say`, `espeak`, `yappr` or `elevenlabs`. Each takes `:voice` (`say:Samantha`, `yappr:af_sky`, `elevenlabs:<voice_id>`). Any other value is a command with `{out}` for the WAV file to write, and `{text}` for the text (without `{text}`, the text goes to stdin). It runs without a shell.
 - `--headed` — Show the browser window.
 - `-q, --quiet` — Print only steps that carry a payload.
 - `-v, --verbose` — Step numbers and timings.
 - `-h, --help` — Print help.
 - `-V, --version` — Print the version.
+
+## Narration
+
+With `--narrate` or `--tts`, a caption shown while recording is spoken. The step waits until the speech ends (plus 0.25s), with the video at 1x, so the voice and the captions always match. A timed or `auto` caption stays up at least as long as its speech.
+
+- All the speech is made before the browser starts, so a broken backend fails early. Clips are cached in `~/.local/share/belt/webdriver/tts/`, by backend and text, so a re-run speaks only the captions that changed. A caption made later (for example in `--repl`) is cut out of the video while its speech is made.
+- `yappr` is `elevenlabs` aimed at yappr's headless server (`$YAPPR_URL`, default `http://localhost:8000`), with Kokoro's `af_aoede` voice unless you give one (`yappr:af_sky`). Start it with `bun run serve` in yappr.
+- `elevenlabs` calls `POST $ELEVENLABS_URL/v1/text-to-speech/<voice_id>?output_format=pcm_24000` (default URL `https://api.elevenlabs.io`), with `$ELEVENLABS_API_KEY` as `xi-api-key` when it is set, and `$ELEVENLABS_MODEL` (default `eleven_multilingual_v2`). Any server with the same API works. `curl` sends the request, and the key goes to it on stdin, not in its arguments.
+- A `.gif` has no sound: the narration is dropped, with a `warn`.
+
+```sh
+# demo.wd
+record demo.mp4
+goto https://example.com
+caption "This is the example domain." auto
+highlight "text=More information"
+click "text=More information"
+caption "And this is where the link goes."
+stop
+```
+
+```sh
+webdriver --tts elevenlabs -f demo.wd   # demo.mp4 + demo.vtt
+```
 
 ## Recipes
 
