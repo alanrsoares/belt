@@ -1347,13 +1347,23 @@ impl CdpSession {
         result
     }
 
-    /// Attach a local file to the file input `spec` names: the input itself,
-    /// one inside it, or its label's control. Fires `input` and `change`.
-    pub fn upload(&mut self, spec: &str, path: &str, timeout_ms: u64) -> Result<String, String> {
-        let file = std::fs::canonicalize(path)
-            .map_err(|e| format!("cannot read upload file '{path}': {e}"))?;
-        if !file.is_file() {
-            return Err(format!("upload path '{path}' is not a file"));
+    /// Attach local files to the file input `spec` names: the input itself,
+    /// one inside it, or its label's control. Several paths go in one change, as
+    /// a multi-select in the OS picker would. Fires `input` and `change` once.
+    pub fn upload(
+        &mut self,
+        spec: &str,
+        paths: &[String],
+        timeout_ms: u64,
+    ) -> Result<String, String> {
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
+            let file = std::fs::canonicalize(path)
+                .map_err(|e| format!("cannot read upload file '{path}': {e}"))?;
+            if !file.is_file() {
+                return Err(format!("upload path '{path}' is not a file"));
+            }
+            files.push(file.display().to_string());
         }
         let found = self.resolve_with(spec, timeout_ms, false)?;
         let input = self.call_on_handle(
@@ -1371,12 +1381,12 @@ impl CdpSession {
         let mut params = HashMap::new();
         params.insert(
             "files".to_string(),
-            JsonValue::Array(vec![JsonValue::String(file.display().to_string())]),
+            JsonValue::Array(files.iter().cloned().map(JsonValue::String).collect()),
         );
         params.insert("objectId".to_string(), JsonValue::String(input.clone()));
         let result = self.call("DOM.setFileInputFiles", JsonValue::Object(params));
         self.release(&input);
-        result.map(|_| file.display().to_string())
+        result.map(|_| files.join(" "))
     }
 
     /// Set a form field's value using real editing input.

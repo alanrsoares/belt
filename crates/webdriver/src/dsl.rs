@@ -60,9 +60,10 @@ pub enum Step {
     Hover {
         selector: String,
     },
+    /// One or more files set on one file input in a single change.
     Upload {
         selector: String,
-        path: String,
+        paths: Vec<String>,
     },
     Url,
     Title,
@@ -150,8 +151,36 @@ pub fn parse_duration_ms(s: &str) -> Result<u64, String> {
     }
 }
 
+/// Values for a script template's placeholders, from `--var name=value`. A name given more than
+/// once holds a list.
+pub type Vars = std::collections::BTreeMap<String, Vec<String>>;
+
 /// Parse a multi-line script string into DSL steps.
 pub fn parse_script(script: &str, default_timeout_ms: u64) -> Result<Vec<Step>, String> {
+    parse_lines(script, default_timeout_ms, None)
+}
+
+/// Parse a script template: `{{name}}` takes the one value of `name` inside any token, and a
+/// whole token `{{name...}}` becomes one token per value. Placeholders are filled after each line
+/// is split into tokens, so a value with spaces or quotes stays in its token and cannot add a
+/// step. A placeholder with no value, or a value nothing uses, is an error, never a blank.
+/// Braces, not `${name}`: an `eval`'s JavaScript template literals use `${…}` themselves.
+pub fn parse_template(
+    script: &str,
+    default_timeout_ms: u64,
+    vars: &Vars,
+) -> Result<Vec<Step>, String> {
+    let mut used = std::collections::BTreeSet::new();
+    let steps = parse_lines(script, default_timeout_ms, Some((vars, &mut used)))?;
+    if let Some(unused) = vars.keys().find(|name| !used.contains(name.as_str())) {
+        return Err(format!("--var '{unused}' is not used by the script"));
+    }
+    Ok(steps)
+}
+
+type Fill<'a, 'b> = Option<(&'a Vars, &'b mut std::collections::BTreeSet<String>)>;
+
+fn parse_lines(script: &str, default_timeout_ms: u64, mut fill: Fill) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
 
     for line in script.lines() {
@@ -160,16 +189,106 @@ pub fn parse_script(script: &str, default_timeout_ms: u64) -> Result<Vec<Step>, 
             continue;
         }
 
-        let tokens = tokenize_line(trimmed)?;
+        let mut tokens = tokenize_line(trimmed)?;
+        let mut filled = Vec::new();
+        if let Some((vars, used)) = fill.as_mut() {
+            (tokens, filled) = fill_tokens(tokens, vars, used)?;
+        }
         if tokens.is_empty() {
             continue;
         }
 
-        let parsed = parse_tokens(&tokens, default_timeout_ms)?;
+        let parsed = parse_marked(&tokens, &filled, default_timeout_ms)?;
         steps.extend(parsed);
     }
 
     Ok(steps)
+}
+
+/// The name in `{{name}}` or `{{name...}}` at the start of `s`, with the placeholder's length and
+/// whether it is a list. Anything else (`{{a: 1}}`, `{{}}`) is not a placeholder: it stays as text.
+fn placeholder_at(s: &str) -> Option<(&str, usize, bool)> {
+    let inner = s.strip_prefix("{{")?;
+    let close = inner.find("}}")?;
+    let body = &inner[..close];
+    let (name, list) = match body.strip_suffix("...") {
+        Some(name) => (name, true),
+        None => (body, false),
+    };
+    let mut chars = name.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    (first_ok && rest_ok).then_some((name, close + 4, list))
+}
+
+/// Fill every placeholder in `tokens` from `vars`, recording each name used. Also returns
+/// which tokens a value filled (see `parse_marked`).
+fn fill_tokens(
+    tokens: Vec<String>,
+    vars: &Vars,
+    used: &mut std::collections::BTreeSet<String>,
+) -> Result<(Vec<String>, Vec<bool>), String> {
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut marks = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let values_of = |name: &str| {
+            vars.get(name).ok_or_else(|| {
+                format!("template variable '{name}' is not set (pass --var {name}=...)")
+            })
+        };
+        if let Some((name, len, true)) = placeholder_at(&token) {
+            if len == token.len() {
+                let values = values_of(name)?;
+                out.extend(values.iter().cloned());
+                marks.extend(values.iter().map(|_| true));
+                used.insert(name.to_string());
+                continue;
+            }
+        }
+        let mut filled = String::with_capacity(token.len());
+        let mut any = false;
+        let mut rest = token.as_str();
+        while let Some(at) = rest.find("{{") {
+            filled.push_str(&rest[..at]);
+            rest = &rest[at..];
+            // `${{a}}` is JavaScript: an object inside a template literal.
+            let placeholder = if filled.ends_with('$') {
+                None
+            } else {
+                placeholder_at(rest)
+            };
+            match placeholder {
+                Some((name, _, true)) => {
+                    return Err(format!(
+                        "'{{{{{name}...}}}}' must be a whole token: it becomes one token per value"
+                    ));
+                }
+                Some((name, len, false)) => {
+                    let values = values_of(name)?;
+                    let [value] = values.as_slice() else {
+                        return Err(format!(
+                            "template variable '{name}' has {} values: use {{{{{name}...}}}} as a whole token",
+                            values.len()
+                        ));
+                    };
+                    filled.push_str(value);
+                    any = true;
+                    used.insert(name.to_string());
+                    rest = &rest[len..];
+                }
+                None => {
+                    filled.push_str("{{");
+                    rest = &rest[2..];
+                }
+            }
+        }
+        filled.push_str(rest);
+        out.push(filled);
+        marks.push(any);
+    }
+    Ok((out, marks))
 }
 
 /// Split a line into tokens, respecting single and double quotes.
@@ -229,11 +348,30 @@ pub fn tokenize_line(line: &str) -> Result<Vec<String>, String> {
 
 /// Parse a slice of string tokens into DSL steps.
 pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<Step>, String> {
+    parse_marked(tokens, &[], default_timeout_ms)
+}
+
+/// `parse_tokens`, where `filled[i]` marks a token a template value filled. Such a token is
+/// always an argument: it never starts a step or ends an argument list, so a value cannot
+/// add a step.
+fn parse_marked(
+    tokens: &[String],
+    filled: &[bool],
+    default_timeout_ms: u64,
+) -> Result<Vec<Step>, String> {
+    let lit = |i: usize| !filled.get(i).copied().unwrap_or(false);
+    let verb_at = |i: usize| lit(i) && is_verb(&tokens[i]);
+    let url_at = |i: usize| lit(i) && is_url(&tokens[i]);
     let mut steps = Vec::new();
     let mut idx = 0;
 
     while idx < tokens.len() {
         let tok = &tokens[idx];
+        if !lit(idx) {
+            return Err(format!(
+                "a template value cannot start a step ('{tok}'): use it as an argument"
+            ));
+        }
 
         // First positional or bare URL
         if idx == 0 && is_url(tok) {
@@ -330,7 +468,12 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
                     .get(idx)
                     .cloned()
                     .ok_or_else(|| format!("'{tok}' requires <locator> <step>"))?;
-                let mut rest = parse_tokens(&tokens[idx + 1..], default_timeout_ms)?.into_iter();
+                let mut rest = parse_marked(
+                    &tokens[idx + 1..],
+                    filled.get(idx + 1..).unwrap_or(&[]),
+                    default_timeout_ms,
+                )?
+                .into_iter();
                 let then = rest
                     .next()
                     .ok_or_else(|| format!("'{tok}' requires a step after the locator"))?;
@@ -450,7 +593,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
                         && (tokens[idx].ends_with(".png")
                             || tokens[idx].ends_with(".jpg")
                             || tokens[idx].ends_with(".jpeg")
-                            || !is_verb(&tokens[idx]))
+                            || !verb_at(idx))
                     {
                         path = tokens[idx].clone();
                         idx += 1;
@@ -466,10 +609,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
             }
             "pdf" => {
                 idx += 1;
-                let path = if idx < tokens.len()
-                    && !tokens[idx].starts_with('-')
-                    && !is_verb(&tokens[idx])
-                {
+                let path = if idx < tokens.len() && !tokens[idx].starts_with('-') && !verb_at(idx) {
                     let p = tokens[idx].clone();
                     idx += 1;
                     p
@@ -492,7 +632,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
                 let substring = tokens[idx].clone();
                 idx += 1;
                 let mut timeout_ms = default_timeout_ms;
-                if idx < tokens.len() && !is_verb(&tokens[idx]) {
+                if idx < tokens.len() && !verb_at(idx) {
                     if let Ok(d) = parse_duration_ms(&tokens[idx]) {
                         timeout_ms = d;
                         idx += 1;
@@ -506,7 +646,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
             "wait-for-hydration" | "settle" => {
                 idx += 1;
                 let mut quiet_ms = 500;
-                if idx < tokens.len() && !is_verb(&tokens[idx]) {
+                if idx < tokens.len() && !verb_at(idx) {
                     if let Ok(d) = parse_duration_ms(&tokens[idx]) {
                         quiet_ms = d;
                         idx += 1;
@@ -529,14 +669,22 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
             }
             "upload" => {
                 idx += 1;
-                let (Some(selector), Some(path)) = (tokens.get(idx), tokens.get(idx + 1)) else {
+                let Some(selector) = tokens.get(idx) else {
                     return Err("'upload' requires <locator> and <path> arguments".to_string());
                 };
+                // Paths run to the next verb or URL, so a CLI line can go on after them.
+                let paths: Vec<String> = (idx + 1..tokens.len())
+                    .take_while(|&i| !verb_at(i) && !url_at(i))
+                    .map(|i| tokens[i].clone())
+                    .collect();
+                if paths.is_empty() {
+                    return Err("'upload' requires <locator> and <path> arguments".to_string());
+                }
+                idx += 1 + paths.len();
                 steps.push(Step::Upload {
                     selector: selector.clone(),
-                    path: path.clone(),
+                    paths,
                 });
-                idx += 2;
             }
             "hover" => {
                 idx += 1;
@@ -558,7 +706,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
             }
             "frame" => {
                 idx += 1;
-                let target = if idx < tokens.len() && !is_verb(&tokens[idx]) {
+                let target = if idx < tokens.len() && !verb_at(idx) {
                     let t = tokens[idx].clone();
                     idx += 1;
                     if t == "--top" || t == "top" {
@@ -591,11 +739,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
                     _ => return Err("dialog requires accept or dismiss".into()),
                 };
                 idx += 1;
-                let text = if accept
-                    && idx < tokens.len()
-                    && !is_verb(&tokens[idx])
-                    && !is_url(&tokens[idx])
-                {
+                let text = if accept && idx < tokens.len() && !verb_at(idx) && !url_at(idx) {
                     idx += 1;
                     Some(tokens[idx - 1].clone())
                 } else {
@@ -614,13 +758,12 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
             }
             "text" => {
                 idx += 1;
-                let selector =
-                    if idx < tokens.len() && !is_verb(&tokens[idx]) && !is_url(&tokens[idx]) {
-                        idx += 1;
-                        Some(tokens[idx - 1].clone())
-                    } else {
-                        None
-                    };
+                let selector = if idx < tokens.len() && !verb_at(idx) && !url_at(idx) {
+                    idx += 1;
+                    Some(tokens[idx - 1].clone())
+                } else {
+                    None
+                };
                 steps.push(Step::Text { selector });
             }
             "console" => {
@@ -650,10 +793,7 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
             }
             "html" => {
                 idx += 1;
-                let path = if idx < tokens.len()
-                    && !tokens[idx].starts_with('-')
-                    && !is_verb(&tokens[idx])
-                {
+                let path = if idx < tokens.len() && !tokens[idx].starts_with('-') && !verb_at(idx) {
                     let p = tokens[idx].clone();
                     idx += 1;
                     Some(p)
@@ -1171,7 +1311,7 @@ mod tests {
             parse_script("upload \"#file\" ./a.docx", 1000).unwrap(),
             vec![Step::Upload {
                 selector: "#file".into(),
-                path: "./a.docx".into()
+                paths: vec!["./a.docx".into()]
             }]
         );
         assert!(parse_script("upload #file", 1000).is_err());
@@ -1220,5 +1360,128 @@ mod tests {
             Step::TypeEnv { clear: false, .. }
         ));
         assert!(parse_script("fill-env '#pw'", 1000).is_err());
+    }
+
+    fn vars(pairs: &[(&str, &str)]) -> Vars {
+        let mut v = Vars::new();
+        for (k, val) in pairs {
+            v.entry((*k).to_string())
+                .or_default()
+                .push((*val).to_string());
+        }
+        v
+    }
+
+    #[test]
+    fn upload_takes_paths_up_to_the_next_verb() {
+        assert_eq!(
+            parse_script("upload '#f' a.png 'b c.png' wait 1s", 1000).unwrap(),
+            vec![
+                Step::Upload {
+                    selector: "#f".into(),
+                    paths: vec!["a.png".into(), "b c.png".into()]
+                },
+                Step::Wait { duration_ms: 1000 }
+            ]
+        );
+    }
+
+    #[test]
+    fn template_fills_a_value_inside_its_token() {
+        let v = vars(&[("pr", "346"), ("repo", "o/r")]);
+        assert_eq!(
+            parse_template("goto https://github.com/{{repo}}/pull/{{pr}}", 1000, &v).unwrap(),
+            vec![Step::Goto("https://github.com/o/r/pull/346".into())]
+        );
+    }
+
+    #[test]
+    fn template_value_cannot_add_a_step() {
+        let v = vars(&[("sel", "#a' click '#b")]);
+        assert_eq!(
+            parse_template("click '{{sel}}'", 1000, &v).unwrap(),
+            vec![Step::Click {
+                selector: "#a' click '#b".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn template_value_is_always_an_argument() {
+        // A value that names a verb stays a path; it cannot end the list.
+        let v = vars(&[("files", "a.png"), ("files", "click"), ("files", "#x")]);
+        assert_eq!(
+            parse_template("upload '#f' {{files...}} wait 1s", 1000, &v).unwrap(),
+            vec![
+                Step::Upload {
+                    selector: "#f".into(),
+                    paths: vec!["a.png".into(), "click".into(), "#x".into()]
+                },
+                Step::Wait { duration_ms: 1000 }
+            ]
+        );
+        let v = vars(&[("p", "click"), ("q", "#x")]);
+        assert_eq!(
+            parse_template("upload '#f' a.png {{p}} {{q}}", 1000, &v).unwrap()[0],
+            Step::Upload {
+                selector: "#f".into(),
+                paths: vec!["a.png".into(), "click".into(), "#x".into()]
+            }
+        );
+        // A value where a step would start is refused, not run.
+        let v = vars(&[("v", "click")]);
+        assert!(parse_template("{{v}} '#x'", 1000, &v)
+            .unwrap_err()
+            .contains("cannot start a step"));
+    }
+
+    #[test]
+    fn template_list_becomes_one_token_per_value() {
+        let v = vars(&[("files", "a.png"), ("files", "b.png")]);
+        assert_eq!(
+            parse_template("upload '#f' {{files...}}", 1000, &v).unwrap(),
+            vec![Step::Upload {
+                selector: "#f".into(),
+                paths: vec!["a.png".into(), "b.png".into()]
+            }]
+        );
+    }
+
+    #[test]
+    fn template_refuses_what_it_cannot_fill() {
+        let none = Vars::new();
+        let two = vars(&[("f", "a"), ("f", "b")]);
+        assert!(parse_template("goto {{missing}}", 1000, &none)
+            .unwrap_err()
+            .contains("not set"));
+        assert!(parse_template("goto x{{f}}", 1000, &two)
+            .unwrap_err()
+            .contains("2 values"));
+        assert!(parse_template("goto x{{f...}}", 1000, &two)
+            .unwrap_err()
+            .contains("whole token"));
+        assert!(
+            parse_template("goto https://a", 1000, &vars(&[("typo", "1")]))
+                .unwrap_err()
+                .contains("not used")
+        );
+    }
+
+    #[test]
+    fn template_leaves_other_braces_and_js_alone() {
+        let v = vars(&[("n", "3")]);
+        assert_eq!(
+            parse_template("eval '({{a: 1}}, `${x}`, `${{n}}`, {{n}})'", 1000, &v).unwrap(),
+            vec![Step::Eval {
+                expr: "({{a: 1}}, `${x}`, `${{n}}`, 3)".into()
+            }]
+        );
+        // A plain script is never filled.
+        assert_eq!(
+            parse_script("eval '{{n}}'", 1000).unwrap(),
+            vec![Step::Eval {
+                expr: "{{n}}".into()
+            }]
+        );
     }
 }

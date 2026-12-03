@@ -368,8 +368,8 @@ fn run_step(
             session.click(selector, opts.default_timeout_ms)?;
             Outcome::ok()
         }
-        Step::Upload { selector, path } => {
-            Outcome::with(session.upload(selector, path, opts.default_timeout_ms)?)
+        Step::Upload { selector, paths } => {
+            Outcome::with(session.upload(selector, paths, opts.default_timeout_ms)?)
         }
         Step::Hover { selector } => {
             session.hover(selector, opts.default_timeout_ms)?;

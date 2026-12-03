@@ -54,6 +54,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
     let mut session_name = None;
     let mut user_data_dir = None;
     let mut script_file = None;
+    let mut vars = dsl::Vars::new();
     let mut read_stdin = false;
     let mut keep_going = false;
     let mut end_marker = None;
@@ -132,6 +133,17 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
                     .map_err(|_| "--file requires a path".to_string())?;
                 script_file = Some(path);
             }
+            "--var" => {
+                let pair = cursor
+                    .require_value("--var", inline)
+                    .map_err(|_| "--var requires name=value".to_string())?;
+                let (name, value) = pair
+                    .split_once('=')
+                    .ok_or_else(|| format!("--var '{pair}' is not name=value"))?;
+                vars.entry(name.to_string())
+                    .or_default()
+                    .push(value.to_string());
+            }
             "-" | "--repl" | "--stdin" => {
                 read_stdin = true;
             }
@@ -147,12 +159,22 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
         return Ok(Action::Help);
     }
 
+    if !vars.is_empty() && script_file.is_none() {
+        return Err("--var fills a script template: pass it with --file".to_string());
+    }
+
     let mut steps = Vec::new();
 
     if let Some(file_path) = script_file {
         let content = fs::read_to_string(&file_path)
             .map_err(|e| format!("failed to read script file '{file_path}': {e}"))?;
-        let parsed = dsl::parse_script(&content, default_timeout_ms)?;
+        // Without --var a script is literal, as before templates: `{{x}}` stays text.
+        let parsed = if vars.is_empty() {
+            dsl::parse_script(&content, default_timeout_ms)
+        } else {
+            dsl::parse_template(&content, default_timeout_ms, &vars)
+        }
+        .map_err(|e| format!("{file_path}: {e}"))?;
         steps.extend(parsed);
     }
 
@@ -228,7 +250,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} <duration>                Fixed sleep (e.g. 500ms, 2s, 1m)
     {} <locator>                Click element
     {} <locator>                Real mouse move, so CSS :hover applies
-    {} <loc> <path>            Attach a local file to a file input (hidden is fine)
+    {} <loc> <path>...         Set local files on a file input (hidden is fine)
     {} <key>                    Key chord, e.g. Enter, Escape, Meta+O
     {} <loc> <text>              Append text (fires React onChange)
     {} <loc> <text>              Clear then type
@@ -262,6 +284,8 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
                                 --disable-dev-shm-usage, for CI containers
     -t, --timeout <duration>    Default step timeout (default: 30s)
     -f, --file <path>           Read a script file instead of CLI verbs
+        --var <name=value>      Fill {{{{name}}}} in the --file script; repeat a name for a list,
+                                which a whole token {{{{name...}}}} spreads one token per value
         --repl, -               Stream commands from stdin, one per line
         --keep-going            Continue after a failed step (default: stop)
         --end-marker TEXT       In --repl, print TEXT on its own line after each command
@@ -348,6 +372,25 @@ mod tests {
             }
             _ => panic!("expected Run action"),
         }
+    }
+
+    #[test]
+    fn file_without_vars_is_literal() {
+        let path = std::env::temp_dir().join(format!("wd-literal-{}.wd", std::process::id()));
+        fs::write(&path, "fill '#e' '{{name}}'").unwrap();
+        let args = vec!["-f".to_string(), path.display().to_string()];
+        let Ok(Action::Run(opts)) = parse_args(&args) else {
+            panic!("expected Run action")
+        };
+        assert_eq!(
+            opts.steps,
+            vec![Step::Type {
+                selector: "#e".into(),
+                text: "{{name}}".into(),
+                clear: true
+            }]
+        );
+        let _ = fs::remove_file(path);
     }
 
     #[test]
