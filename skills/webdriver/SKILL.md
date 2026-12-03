@@ -7,14 +7,16 @@ description: "Zero-dependency browser automation CLI for viewport/full-page/elem
 
 Headless Chromium/Chrome/Brave automation over the Chrome DevTools Protocol. One binary, no dependencies.
 
-Install: `curl -fsSL https://raw.githubusercontent.com/alanrsoares/belt/main/install.sh | sh -s -- webdriver`
+Install: `curl -fsSL https://raw.githubusercontent.com/alanrsoares/belt/main/install.sh | sh -s -- belt webdriver`
+
+Binary installs as `belt-webdriver` (invoked via `belt webdriver` or directly as `belt-webdriver`).
 
 ## Usage
 
 ```bash
-webdriver [OPTIONS] <URL> [VERBS...]      # one run, verbs execute in order
-webdriver [OPTIONS] -f script.wd          # verbs from a file, one per line
-webdriver [OPTIONS] --repl                # one command per stdin line, browser stays open
+belt webdriver [OPTIONS] <URL> [VERBS...]      # one run, verbs execute in order
+belt webdriver [OPTIONS] -f script.wd          # verbs from a file, one per line
+belt webdriver [OPTIONS] --repl                # one command per stdin line, browser stays open
 ```
 
 Script files and `--repl` input skip blank lines and lines that start with `#` or `//`. Quote arguments with spaces: `fill "#q" "two words"`.
@@ -122,7 +124,7 @@ stop
 ```
 
 ```sh
-webdriver --tts elevenlabs -f demo.wd   # demo.mp4 + demo.vtt
+belt webdriver --tts elevenlabs -f demo.wd   # demo.mp4 + demo.vtt
 ```
 
 ## Recipes
@@ -136,45 +138,45 @@ upload 'input[type=file]' {{files...}}
 ```
 
 ```sh
-webdriver --session github -f attach.wd --var repo=o/r --var pr=12 --var files=a.png --var files=b.png
+belt webdriver --session github -f attach.wd --var repo=o/r --var pr=12 --var files=a.png --var files=b.png
 ```
 
 Screenshots and exports:
 
 ```bash
-webdriver https://example.com screenshot out.png
-webdriver https://example.com viewport 1440 900 screenshot out.png --full-page
-webdriver https://example.com screenshot card.png --selector "role=article:Pricing"
-webdriver https://example.com pdf doc.pdf
+belt webdriver https://example.com screenshot out.png
+belt webdriver https://example.com viewport 1440 900 screenshot out.png --full-page
+belt webdriver https://example.com screenshot card.png --selector "role=article:Pricing"
+belt webdriver https://example.com pdf doc.pdf
 ```
 
 Inspect a page without a screenshot. `snapshot` and `text` are cheaper than `html`:
 
 ```bash
-webdriver http://localhost:3000 wait-for-hydration snapshot
-webdriver http://localhost:3000 find Save click ref=e7 console --errors
+belt webdriver http://localhost:3000 wait-for-hydration snapshot
+belt webdriver http://localhost:3000 find Save click ref=e7 console --errors
 ```
 
 Multi-hop login with a persistent session:
 
 ```bash
 # Hop 1: log in and store the session
-webdriver --session app http://localhost:3000/login \
+belt webdriver --session app http://localhost:3000/login \
   fill "#email" "admin@example.com" \
   fill "#password" "secret123" \
   click "role=button:Sign in" \
   wait-for-url /dashboard
 
 # Hop 2: open a protected route with the stored session
-webdriver --session app http://localhost:3000/admin/settings screenshot settings.png
+belt webdriver --session app http://localhost:3000/admin/settings screenshot settings.png
 
-webdriver --clear-session app
+belt webdriver --clear-session app
 ```
 
 Interactive drive. The browser launches once, and each stdin line runs when it arrives:
 
 ```bash
-webdriver --repl --end-marker '---' <<'SCRIPT'
+belt webdriver --repl --end-marker '---' <<'SCRIPT'
 goto http://localhost:3000
 wait-for-hydration
 snapshot

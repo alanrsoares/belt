@@ -22,11 +22,17 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $Repo = "alanrsoares/belt"
-$AllTools = @("portkill", "jwt", "fanout", "webdriver", "belt-pr", "belt")
+$AllTools = @("belt", "belt-portkill", "belt-jwt", "belt-fanout", "belt-webdriver", "belt-pr")
 $LegacyTools = @("portkill", "jwt", "fanout", "webdriver", "belt")
 $DefaultBinDir = Join-Path $HOME ".local\bin"
 $BinDir = if ($env:BELT_BIN_DIR) { $env:BELT_BIN_DIR } else { $DefaultBinDir }
 $Token = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { "" }
+
+# Accept either the crate name (jwt, pr) or the binary name (belt-jwt, belt-pr).
+function Normalize-Tool($Name) {
+    if ($Name -eq 'belt' -or $Name.StartsWith('belt-')) { return $Name }
+    return "belt-$Name"
+}
 
 # Releases are per crate (<crate>-vX.Y.Z) and carry one tool each, so "latest"
 # means the newest release of every tool. v0.1.0-v0.3.0 predate that and ship
@@ -37,19 +43,20 @@ $Mode = if (-not $env:BELT_VERSION) { 'latest' }
 
 $Explicit = $Tools.Count -gt 0
 if ($Explicit) {
-    foreach ($tool in $Tools) {
+    $SelectedTools = @()
+    foreach ($raw in $Tools) {
+        $tool = Normalize-Tool $raw
         if ($AllTools -notcontains $tool) {
-            Write-Error "unknown tool: $tool (available: $($AllTools -join ' '))"
+            Write-Error "unknown tool: $raw (available: $($AllTools -join ' '))"
             exit 1
         }
+        $SelectedTools += $tool
     }
-    $SelectedTools = $Tools
 } elseif ($Mode -eq 'bundle') {
     $SelectedTools = $LegacyTools
 } elseif ($Mode -eq 'tag') {
-    # <crate>-vX.Y.Z; the pr crate builds the belt-pr binary.
-    $Crate = $env:BELT_VERSION -replace '-v[0-9][^-]*$', ''
-    if ($Crate -eq 'pr') { $Crate = 'belt-pr' }
+    # <crate>-vX.Y.Z; every tool crate except `belt` builds a `belt-<crate>` binary.
+    $Crate = Normalize-Tool ($env:BELT_VERSION -replace '-v[0-9][^-]*$', '')
     if ($AllTools -notcontains $Crate) {
         Write-Error "BELT_VERSION '$($env:BELT_VERSION)' is not a <tool>-vX.Y.Z tag (available: $($AllTools -join ' '))"
         exit 1

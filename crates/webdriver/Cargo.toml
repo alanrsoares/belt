@@ -13,7 +13,7 @@ name = "webdriver"
 path = "src/lib.rs"
 
 [[bin]]
-name = "webdriver"
+name = "belt-webdriver"
 path = "src/main.rs"
 
 [dependencies]

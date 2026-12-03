@@ -57,9 +57,11 @@ install tool:
     #!/usr/bin/env sh
     set -eu
     pkg={{tool}}
-    [ "$pkg" = belt-pr ] && pkg=pr
-    bin="$pkg"
-    [ "$bin" = pr ] && bin=belt-pr
+    case "$pkg" in
+        belt) bin=belt ;;
+        belt-*) bin="$pkg"; pkg="${pkg#belt-}" ;;
+        *) bin="belt-$pkg" ;;
+    esac
     cargo build --release -p "$pkg"
     mkdir -p "{{bin_dir}}"
     install -m 755 "${CARGO_TARGET_DIR:-target}/release/$bin" "{{bin_dir}}/$bin"
@@ -72,7 +74,7 @@ install-all:
     set -eu
     cargo build --release --workspace
     mkdir -p "{{bin_dir}}"
-    for bin in portkill jwt fanout webdriver belt-pr belt; do
+    for bin in belt belt-portkill belt-jwt belt-fanout belt-webdriver belt-pr; do
         install -m 755 "${CARGO_TARGET_DIR:-target}/release/$bin" "{{bin_dir}}/$bin"
         printf '✓ %s/%s\n' "{{bin_dir}}" "$bin"
         just _shadowed "$bin"

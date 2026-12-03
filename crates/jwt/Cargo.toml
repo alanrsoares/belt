@@ -9,7 +9,7 @@ publish.workspace = true
 # Fast, zero-dependency JWT decoder and claim inspector.
 
 [[bin]]
-name = "jwt"
+name = "belt-jwt"
 path = "src/main.rs"
 
 [dependencies]
