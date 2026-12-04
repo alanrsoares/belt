@@ -25,7 +25,17 @@ All tool binaries install as `belt-<tool>` to avoid `PATH` clashes, and `belt <t
 
 Prebuilt binaries ship for macOS (`arm64`/`x64`), Linux (`x64`/`arm64`), and Windows (`x64`). Each tool is released independently (`webdriver-v0.4.0`).
 
-**macOS & Linux**
+**Homebrew (macOS & Linux)**
+
+```sh
+# install belt + all tools
+brew install alanrsoares/tap/belt
+
+# or a single tool
+brew install alanrsoares/tap/belt-jwt
+```
+
+**macOS & Linux (shell installer)**
 
 ```sh
 # install all tools into ~/.local/bin
@@ -110,7 +120,7 @@ belt/
 
 - **Standards**: Rust 2021, `unsafe_code = "forbid"`, `clippy::all = warn`, zero external dependencies (std only), `Cargo.lock` committed.
 - **Paths**: `~/.config/belt/<tool>/` for config, `~/.local/share/belt/<tool>/` for data.
-- **Adding a tool**: create `crates/<tool>` (inheriting workspace fields + `[lints] workspace = true` and `local-common`), then register it in root `Cargo.toml`, `crates/belt/src/lib.rs` (`TOOLS`), `Justfile`, `install.{sh,ps1}`, `release-please-config.json`, and `.release-please-manifest.json`.
+- **Adding a tool**: create `crates/<tool>` (inheriting workspace fields + `[lints] workspace = true` and `local-common`), then register it in root `Cargo.toml`, `crates/belt/src/lib.rs` (`TOOLS`), `Justfile`, `install.{sh,ps1}`, `scripts/render-formula.sh`, `release-please-config.json`, and `.release-please-manifest.json`.
 - **Checks**: `cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`.
 - **Commits**: Conventional Commits with required scope (`type(scope): subject`, imperative, lowercase, ≤50 chars). Valid scopes: crate names or `bench`, `ci`, `deps`, `docs`, `install`, `justfile`, `release`, `repo`, `skills`. Enable local hooks with `just hooks`.
 - **Releases**: Automated per-crate via [release-please](https://github.com/googleapis/release-please) and `release.yml` (set `RELEASE_PLEASE_TOKEN` PAT to trigger CI on release PRs).
