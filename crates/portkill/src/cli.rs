@@ -37,15 +37,17 @@ impl Default for Parsed {
     }
 }
 
-pub const VERSION: &str = concat!("portkill ", env!("CARGO_PKG_VERSION"));
+pub const VERSION: &str = concat!("belt-portkill ", env!("CARGO_PKG_VERSION"));
 
-pub const HELP: &str = r#"portkill [PORTS...] [OPTIONS] — inspect and kill processes on listening ports.
+pub const HELP: &str = r#"belt-portkill [PORTS...] [OPTIONS] — inspect and kill processes on listening ports.
+
+Also available via `belt portkill`.
 
 USAGE
-    portkill                    # list all active listening ports
-    portkill 3000 8080          # kill processes listening on ports 3000 and 8080
-    portkill -f node            # kill processes by command name
-    portkill -l [PORTS...]      # list ports (filtered if ports specified)
+    belt-portkill                # list all active listening ports
+    belt-portkill 3000 8080      # kill processes listening on ports 3000 and 8080
+    belt-portkill -f node        # kill processes by command name
+    belt-portkill -l [PORTS...]  # list ports (filtered if ports specified)
 
 OPTIONS
     -k, --kill           explicitly kill matched processes
