@@ -9,6 +9,7 @@ use local_common::suggest;
 use crate::cli::Options;
 use crate::config;
 use crate::dag::{PipelineRule, TurboPipeline};
+use crate::filter;
 use crate::json;
 use crate::scm;
 
@@ -375,6 +376,34 @@ fn package_script(
         .to_string()
 }
 
+/// Package scope from `--since` and `--filter`; both narrow, so together they
+/// intersect. `None` means unscoped (every package).
+pub fn select_packages(
+    opts: &Options,
+    pkgs: &[WorkspacePkg],
+    root_dir: &Path,
+) -> Result<Option<HashSet<String>>, String> {
+    let since = match &opts.since {
+        Some(since_ref) => {
+            let changed = scm::find_changed_files(root_dir, since_ref)?;
+            Some(
+                scm::resolve_affected_packages(pkgs, &changed, root_dir, true)
+                    .into_iter()
+                    .collect::<HashSet<String>>(),
+            )
+        }
+        None => None,
+    };
+    let filtered = match &opts.filter {
+        Some(f) => Some(filter::select(f, pkgs, root_dir)?),
+        None => None,
+    };
+    Ok(match (since, filtered) {
+        (Some(a), Some(b)) => Some(a.intersection(&b).cloned().collect()),
+        (a, b) => a.or(b),
+    })
+}
+
 /// Derive task list from options, workspace structure, and Git affected scope.
 pub fn build_tasks(
     opts: &Options,
@@ -400,14 +429,7 @@ pub fn build_tasks(
 
     let pkgs = discover_workspace_packages(root_dir)?;
 
-    // Resolve affected packages if --since is given
-    let affected_names: Option<HashSet<String>> = if let Some(ref since_ref) = opts.since {
-        let changed_files = scm::find_changed_files(root_dir, since_ref)?;
-        let affected = scm::resolve_affected_packages(&pkgs, &changed_files, root_dir, true);
-        Some(affected.into_iter().collect())
-    } else {
-        None
-    };
+    let selected = select_packages(opts, &pkgs, root_dir)?;
 
     let config = config::read(root_dir)?;
 
@@ -454,18 +476,11 @@ pub fn build_tasks(
                 continue;
             }
 
-            // Filter by glob pattern
-            if let Some(ref filter_pat) = opts.filter {
-                if !glob_match(filter_pat, &pkg.name) {
-                    continue;
-                }
-            }
-
-            // Filter by Git affected set
-            if let Some(ref affected_set) = affected_names {
-                if !affected_set.contains(&pkg.name) {
-                    continue;
-                }
+            if selected
+                .as_ref()
+                .is_some_and(|set| !set.contains(&pkg.name))
+            {
+                continue;
             }
 
             let task_name = format!("{}:{}", pkg.name, script_for_pkgs);

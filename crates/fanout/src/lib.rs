@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod config;
 pub mod dag;
+pub mod filter;
 pub mod json;
 pub mod report;
 pub mod runner;
@@ -11,6 +12,9 @@ pub mod ui;
 pub mod workspace;
 
 use std::env;
+use std::path::Path;
+
+use local_common::json::escape_str;
 
 use cli::Action;
 
@@ -34,6 +38,17 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> i32 {
             println!("belt-fanout {}", cli::VERSION);
             0
         }
+        Action::Affected => match env::current_dir()
+            .map_err(|e| format!("failed to get current working directory: {e}"))
+            .and_then(|cwd| workspace::find_workspace_root(&cwd))
+            .and_then(|root| print_affected(&opts, &root))
+        {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("fanout: {e}");
+                1
+            }
+        },
         Action::Run => {
             let cwd = match env::current_dir() {
                 Ok(c) => c,
@@ -79,4 +94,38 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> i32 {
             runner::execute_tasks(tasks, pkgs, pipeline, opts)
         }
     }
+}
+
+/// `affected`: the selected workspace packages, as `name<TAB>dir` lines or a
+/// JSON array of `{name, dir}` (dirs relative to the workspace root).
+fn print_affected(opts: &cli::Options, root_dir: &Path) -> Result<(), String> {
+    let pkgs = workspace::discover_workspace_packages(root_dir)?;
+    let selected = workspace::select_packages(opts, &pkgs, root_dir)?;
+    let rows: Vec<(&str, String)> = pkgs
+        .iter()
+        .filter(|p| selected.as_ref().is_none_or(|set| set.contains(&p.name)))
+        .map(|p| {
+            let dir = p.dir.strip_prefix(root_dir).unwrap_or(&p.dir);
+            (p.name.as_str(), dir.to_string_lossy().into_owned())
+        })
+        .collect();
+
+    if opts.json {
+        let items: Vec<String> = rows
+            .iter()
+            .map(|(name, dir)| {
+                format!(
+                    "{{\"name\":\"{}\",\"dir\":\"{}\"}}",
+                    escape_str(name),
+                    escape_str(dir)
+                )
+            })
+            .collect();
+        println!("[{}]", items.join(","));
+    } else {
+        for (name, dir) in rows {
+            println!("{name}\t{dir}");
+        }
+    }
+    Ok(())
 }
