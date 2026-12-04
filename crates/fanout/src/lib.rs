@@ -31,7 +31,7 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> i32 {
             0
         }
         Action::Version => {
-            println!("fanout {}", cli::VERSION);
+            println!("belt-fanout {}", cli::VERSION);
             0
         }
         Action::Run => {

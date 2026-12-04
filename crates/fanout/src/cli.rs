@@ -4,10 +4,12 @@ use std::thread;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub const HELP: &str = r#"fanout — concurrent quality gate & task matrix runner (inspired by Turborepo)
+pub const HELP: &str = r#"belt-fanout — concurrent quality gate & task matrix runner (inspired by Turborepo)
+
+Also available via `belt fanout`.
 
 USAGE:
-    fanout [TARGETS...] [FLAGS] [OPTIONS] [-- <ARGS>...]
+    belt-fanout [TARGETS...] [FLAGS] [OPTIONS] [-- <ARGS>...]
 
 TARGETS:
     check              Run workspace quality gates (default)

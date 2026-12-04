@@ -844,7 +844,9 @@ mod tests {
         let mut out = Vec::new();
         let code = run(&["--version".to_string()], &mut out).unwrap();
         assert_eq!(code, 0);
-        assert!(String::from_utf8(out).unwrap().starts_with("webdriver "));
+        assert!(String::from_utf8(out)
+            .unwrap()
+            .starts_with("belt-webdriver "));
 
         let mut help_out = Vec::new();
         let code = run(&["--help".to_string()], &mut help_out).unwrap();

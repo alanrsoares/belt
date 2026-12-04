@@ -222,10 +222,10 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         "{} — fast, zero-dependency browser automation & persistent session CLI
 
 {}
-    webdriver [OPTIONS] <URL> [VERBS...]
-    webdriver --session <NAME> <URL> [VERBS...]
-    webdriver [OPTIONS] -f script.wd
-    webdriver [OPTIONS] --repl        # one command per stdin line, browser stays open
+    belt webdriver [OPTIONS] <URL> [VERBS...]
+    belt webdriver --session <NAME> <URL> [VERBS...]
+    belt webdriver [OPTIONS] -f script.wd
+    belt webdriver [OPTIONS] --repl        # one command per stdin line, browser stays open
 
 {}
     One line per step: 'ok', 'ok <payload>', 'warn <detail>' or 'err <message>'.
@@ -233,14 +233,14 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
 
 {}
     # Hop 1: Authenticate and store cookies/localStorage in 'my-app' session profile
-    webdriver --session my-app http://localhost:3000/login fill '#user' 'admin' fill '#pass' 'sec' click '#submit' wait-for '.dashboard'
+    belt webdriver --session my-app http://localhost:3000/login fill '#user' 'admin' fill '#pass' 'sec' click '#submit' wait-for '.dashboard'
 
     # Hop 2: Subsequent request reuses authenticated session profile seamlessly
-    webdriver --session my-app http://localhost:3000/admin/settings screenshot settings.png
+    belt webdriver --session my-app http://localhost:3000/admin/settings screenshot settings.png
 
     # Manage saved sessions
-    webdriver --list-sessions
-    webdriver --clear-session my-app
+    belt webdriver --list-sessions
+    belt webdriver --clear-session my-app
 
 {} (anywhere a selector is accepted):
     {}Some label          Innermost element containing the text
@@ -311,7 +311,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     -v, --verbose               Step numbers and timings
     -h, --help                  Print help and exit
     -V, --version               Print version and exit",
-        c.cyan("webdriver"),
+        c.cyan("belt-webdriver"),
         c.bold("USAGE:"),
         c.bold("OUTPUT:"),
         c.bold("PERSISTENT AUTH & SESSIONS:"),
@@ -358,7 +358,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
 }
 
 pub fn print_version(out: &mut impl Write) {
-    let _ = writeln!(out, "webdriver {}", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(out, "belt-webdriver {}", env!("CARGO_PKG_VERSION"));
 }
 
 #[cfg(test)]

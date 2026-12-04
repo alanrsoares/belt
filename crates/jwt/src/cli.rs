@@ -39,16 +39,18 @@ impl Default for Parsed {
     }
 }
 
-pub const VERSION: &str = concat!("jwt ", env!("CARGO_PKG_VERSION"));
+pub const VERSION: &str = concat!("belt-jwt ", env!("CARGO_PKG_VERSION"));
 
-pub const HELP: &str = r#"jwt [TOKEN] [OPTIONS] — inspect and decode JSON Web Tokens.
+pub const HELP: &str = r#"belt-jwt [TOKEN] [OPTIONS] — inspect and decode JSON Web Tokens.
+
+Also available via `belt jwt`.
 
 USAGE
-    jwt eyJhbGci...               # decode and display token info
-    pbpaste | jwt                 # read from clipboard via stdin (macOS)
-    xclip -o -sel clip | jwt      # ...or wl-paste | jwt (Linux)
-    jwt -p <TOKEN>                # output payload JSON only
-    jwt -c exp,sub,roles <TOKEN>  # extract specific claim values
+    belt-jwt eyJhbGci...               # decode and display token info
+    pbpaste | belt-jwt                 # read from clipboard via stdin (macOS)
+    xclip -o -sel clip | belt-jwt      # ...or wl-paste | belt-jwt (Linux)
+    belt-jwt -p <TOKEN>                # output payload JSON only
+    belt-jwt -c exp,sub,roles <TOKEN>  # extract specific claim values
 
 OPTIONS
     -p, --payload         print payload JSON only
