@@ -18,6 +18,7 @@ TARGETS:
     <script>...        Run one or more scripts across workspace (e.g. lint typecheck test)
     affected           Print the selected packages (name<TAB>dir) and exit;
                        needs --since or --filter. Shadows a script named `affected`.
+                       JavaScript workspaces only.
 
 FLAGS:
     --bail             Abort remaining tasks on first failure

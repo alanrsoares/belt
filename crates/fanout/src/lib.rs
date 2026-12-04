@@ -99,6 +99,12 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> i32 {
 /// `affected`: the selected workspace packages, as `name<TAB>dir` lines or a
 /// JSON array of `{name, dir}` (dirs relative to the workspace root).
 fn print_affected(opts: &cli::Options, root_dir: &Path) -> Result<(), String> {
+    if workspace::is_pure_cargo(root_dir) {
+        return Err(
+            "`affected` is not supported for pure Cargo workspaces; it lists JavaScript workspace packages"
+                .to_string(),
+        );
+    }
     let pkgs = workspace::discover_workspace_packages(root_dir)?;
     let selected = workspace::select_packages(opts, &pkgs, root_dir)?;
     let rows: Vec<(&str, String)> = pkgs
