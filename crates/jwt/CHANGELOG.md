@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/alanrsoares/belt/compare/jwt-v0.5.0...jwt-v0.5.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **repo:** use belt- names in tool help and version ([#34](https://github.com/alanrsoares/belt/issues/34)) ([eead2f6](https://github.com/alanrsoares/belt/commit/eead2f6fae0a7407191e83be2b980d2718d86336))
+
 ## [0.5.0](https://github.com/alanrsoares/belt/compare/jwt-v0.4.0...jwt-v0.5.0) (2026-12-03)
 
 
