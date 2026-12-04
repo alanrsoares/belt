@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.0](https://github.com/alanrsoares/belt/compare/fanout-v0.6.0...fanout-v0.7.0) (2026-12-04)
+
+
+### Features
+
+* **fanout:** add affected query and filter grammar ([#36](https://github.com/alanrsoares/belt/issues/36)) ([7230b68](https://github.com/alanrsoares/belt/commit/7230b68a55f26afe30c7f1e8c29589d8b0da3c30))
+
+
+### Bug Fixes
+
+* **repo:** use belt- names in tool help and version ([#34](https://github.com/alanrsoares/belt/issues/34)) ([eead2f6](https://github.com/alanrsoares/belt/commit/eead2f6fae0a7407191e83be2b980d2718d86336))
+
 ## [0.6.0](https://github.com/alanrsoares/belt/compare/fanout-v0.5.0...fanout-v0.6.0) (2026-12-03)
 
 
