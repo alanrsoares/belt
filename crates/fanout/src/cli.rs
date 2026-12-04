@@ -10,11 +10,15 @@ Also available via `belt fanout`.
 
 USAGE:
     belt-fanout [TARGETS...] [FLAGS] [OPTIONS] [-- <ARGS>...]
+    belt-fanout affected (--since <ref> | --filter <filter>) [--json]
 
 TARGETS:
     check              Run workspace quality gates (default)
     check:full         Run the full workspace quality gate set
     <script>...        Run one or more scripts across workspace (e.g. lint typecheck test)
+    affected           Print the selected packages (name<TAB>dir) and exit;
+                       needs --since or --filter. Shadows a script named `affected`.
+                       JavaScript workspaces only.
 
 FLAGS:
     --bail             Abort remaining tasks on first failure
@@ -23,14 +27,20 @@ FLAGS:
     --dry-run, --list  Print the resolved task list and exit without running it
     --topological      Enforce topological package dependency order (^build)
                        (alias: --deps)
+    --json             With `affected`: print a JSON array of {name, dir}
     --color            Force ANSI color output
     --no-color         Disable ANSI color output
     -h, --help         Print this help message
     -V, --version      Print version information
 
 OPTIONS:
-    -s, --since <ref>  Run tasks only for packages changed since <ref> (e.g. main, HEAD~1)
-    --filter <pattern> Scope execution to packages matching glob or Turborepo filter ([ref], ...pkg)
+    -s, --since <ref>  Run tasks only for packages changed since <ref> (e.g. main, HEAD~1),
+                       plus their dependents (same as --filter '...[<ref>]')
+    --filter <filter>  Scope to packages matching a Turborepo-style filter:
+                         name | glob   packages whose name matches (`*` wildcards)
+                         [ref]         packages with files changed since <ref>
+                         ...X          X plus its dependents
+                         X...          X plus its dependencies
     --timeout <ms>     Timeout per task in milliseconds (default: 900000 = 15m)
     --tail <n>         Lines of output to retain on failure (default: 40, 0 = unlimited)
     -j, --jobs <n>     Concurrency ceiling (default: hardware threads, min 2)
@@ -42,13 +52,15 @@ pub enum Action {
     Help,
     Version,
     Run,
+    /// Print the selected package set instead of running tasks.
+    Affected,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     pub action: Action,
     pub targets: Vec<String>,
-    pub filter: Option<String>,
+    pub filter: Option<Filter>,
     pub since: Option<String>,
     pub topological: bool,
     pub passthrough_args: Vec<String>,
@@ -56,6 +68,7 @@ pub struct Options {
     pub timeout_ms: u64,
     pub compact: bool,
     pub dry_run: bool,
+    pub json: bool,
     pub tail_lines: usize,
     pub jobs: usize,
     pub color: bool,
@@ -80,6 +93,7 @@ impl Default for Options {
             timeout_ms: 15 * 60 * 1000,
             compact: false,
             dry_run: false,
+            json: false,
             tail_lines: 40,
             jobs: default_jobs,
             color: false,
@@ -90,6 +104,8 @@ impl Default for Options {
 
 use local_common::{split_flag, suggest, ArgCursor};
 
+use crate::filter::{self, Filter};
+
 /// Every long flag `parse` accepts, for "did you mean" hints.
 const LONG_FLAGS: &[&str] = &[
     "--help",
@@ -98,6 +114,7 @@ const LONG_FLAGS: &[&str] = &[
     "--compact",
     "--dry-run",
     "--list",
+    "--json",
     "--topological",
     "--deps",
     "--color",
@@ -135,6 +152,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             "--bail" => opts.bail = true,
             "--compact" => opts.compact = true,
             "--dry-run" | "--list" => opts.dry_run = true,
+            "--json" => opts.json = true,
             "--topological" | "--deps" => opts.topological = true,
             "--color" => opts.color = true,
             "--no-color" => opts.no_color = true,
@@ -144,7 +162,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             }
             "--filter" => {
                 let val = cursor.require_value("--filter", inline)?;
-                apply_filter_option(&val, &mut opts);
+                opts.filter = Some(filter::parse(&val)?);
             }
             "--timeout" => {
                 let val = cursor.require_value("--timeout", inline)?;
@@ -187,17 +205,14 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
         }
     }
 
-    Ok(opts)
-}
-
-fn apply_filter_option(filter_val: &str, opts: &mut Options) {
-    let trimmed = filter_val.trim();
-    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        // Turborepo style git ref filter: --filter=[main]
-        opts.since = Some(inner.to_string());
-    } else {
-        opts.filter = Some(trimmed.to_string());
+    if opts.targets == ["affected"] {
+        if opts.since.is_none() && opts.filter.is_none() {
+            return Err("`affected` needs --since <ref> or --filter <filter>".to_string());
+        }
+        opts.action = Action::Affected;
     }
+
+    Ok(opts)
 }
 
 #[cfg(test)]
@@ -245,7 +260,7 @@ mod tests {
         assert!(opts.topological);
         assert_eq!(opts.tail_lines, 100);
         assert_eq!(opts.jobs, 8);
-        assert_eq!(opts.filter.as_deref(), Some("@acme/*"));
+        assert_eq!(opts.filter, Some(filter::parse("@acme/*").unwrap()));
         assert_eq!(opts.since.as_deref(), Some("main"));
         assert_eq!(opts.timeout_ms, 60_000);
         assert_eq!(opts.passthrough_args, vec!["--coverage", "-u"]);
@@ -268,9 +283,29 @@ mod tests {
 
     #[test]
     fn parses_turborepo_git_filter() {
-        let args = vec!["--filter=[HEAD~1]".into()];
-        let opts = parse(args).unwrap();
-        assert_eq!(opts.since.as_deref(), Some("HEAD~1"));
+        let opts = parse(vec!["--filter=...[HEAD~1]".into()]).unwrap();
+        let f = opts.filter.unwrap();
+        assert_eq!(f.selector, filter::Selector::Changed("HEAD~1".into()));
+        assert!(f.dependents);
+        assert!(opts.since.is_none());
+    }
+
+    #[test]
+    fn affected_requires_a_scope() {
+        let err = parse(vec!["affected".into()]).unwrap_err();
+        assert!(err.contains("needs --since"));
+        let opts = parse(vec![
+            "affected".into(),
+            "-s".into(),
+            "main".into(),
+            "--json".into(),
+        ])
+        .unwrap();
+        assert_eq!(opts.action, Action::Affected);
+        assert!(opts.json);
+        // `affected` alongside other targets stays a script name.
+        let opts = parse(vec!["affected".into(), "lint".into()]).unwrap();
+        assert_eq!(opts.action, Action::Run);
     }
 
     #[test]
@@ -283,7 +318,7 @@ mod tests {
             "--timeout=30000".into(),
         ];
         let opts = parse(args).unwrap();
-        assert_eq!(opts.filter.as_deref(), Some("*ui*"));
+        assert_eq!(opts.filter, Some(filter::parse("*ui*").unwrap()));
         assert_eq!(opts.since.as_deref(), Some("origin/main"));
         assert_eq!(opts.jobs, 4);
         assert_eq!(opts.tail_lines, 20);
