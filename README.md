@@ -28,7 +28,8 @@ Prebuilt binaries ship for macOS (`arm64`/`x64`), Linux (`x64`/`arm64`), and Win
 **Homebrew (macOS & Linux)**
 
 ```sh
-# install belt + all tools
+# trust the tap (required on Homebrew 7+) and install belt + all tools
+brew trust alanrsoares/tap
 brew install alanrsoares/tap/belt
 
 # or a single tool
