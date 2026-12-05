@@ -1048,12 +1048,13 @@ fn coord(s: &str) -> Option<f64> {
     n.is_finite().then_some(n)
 }
 
-/// A locator, or two numbers. A verb or a flag is not a target.
+/// A locator, or two numbers. A flag is not a target. A word that is also a
+/// verb (`dialog`, `text`) is still a locator.
 fn take_point(tokens: &[String], idx: &mut usize, verb: &str) -> Result<Point, String> {
     let Some(tok) = tokens.get(*idx) else {
         return Err(format!("'{verb}' requires a locator or <x> <y>"));
     };
-    if tok.starts_with("--") || is_verb(tok) {
+    if tok.starts_with("--") {
         return Err(format!("'{verb}' requires a locator or <x> <y>"));
     }
     if let (Some(x), Some(y)) = (coord(tok), tokens.get(*idx + 1).and_then(|t| coord(t))) {
@@ -1970,6 +1971,36 @@ mod tests {
         )
         .is_err());
         assert!(parse_tokens(&["mouse-up".into(), "now".into()], 1).is_err());
+        assert!(parse_tokens(&["mouse-down".into(), "--steps".into()], 1).is_err());
+    }
+
+    #[test]
+    fn gesture_targets_accept_a_locator_that_is_also_a_verb() {
+        let steps = parse_tokens(
+            &[
+                "mouse-down".into(),
+                "dialog".into(),
+                "drag".into(),
+                "#source".into(),
+                "text".into(),
+            ],
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                Step::MouseDown {
+                    at: Point::Locator("dialog".into())
+                },
+                Step::Drag {
+                    from: Point::Locator("#source".into()),
+                    to: Point::Locator("text".into()),
+                    steps: 1,
+                    over_ms: 0,
+                },
+            ]
+        );
     }
 
     #[test]

@@ -396,6 +396,14 @@ const STOP_SETTLE_MS: u64 = 100;
 /// Screencast JPEG quality (0-100).
 const JPEG_QUALITY: f64 = 85.0;
 
+/// Milliseconds to wait before sample `i` (1-based) so the waits sum to
+/// `over_ms`. A duration shorter than `steps` still spends those milliseconds
+/// on the earlier samples. Zero does not wait.
+fn sample_wait(over_ms: u64, steps: u32, i: u32) -> u64 {
+    let n = u64::from(steps.max(1));
+    over_ms / n + u64::from(u64::from(i) <= over_ms % n)
+}
+
 /// A pointer target: an element's centre, or viewport coordinates.
 #[derive(Clone, Copy)]
 pub enum PointerAt<'a> {
@@ -1945,9 +1953,9 @@ impl CdpSession {
     }
 
     /// Move to `x`, `y`. `steps` samples along the path, including the end
-    /// (at least 1). `over_ms` is how long the move takes. While the button
-    /// is down, each sample keeps it down, and those samples are not further
-    /// subdivided by a recording glide.
+    /// (at least 1). `over_ms` is how long the move takes. Samples go out
+    /// directly, so a recording glide is not added on top. While the button
+    /// is down, each sample keeps it down.
     pub fn mouse_move(&mut self, x: f64, y: f64, steps: u32, over_ms: u64) -> Result<(), String> {
         let steps = if self.mouse.is_none() {
             1
@@ -1955,22 +1963,19 @@ impl CdpSession {
             steps.max(1)
         };
         let (x0, y0) = self.mouse.unwrap_or((x, y));
-        let gap = over_ms / u64::from(steps);
         for i in 1..=steps {
-            if gap > 0 {
-                self.idle(gap)?;
+            let wait = sample_wait(over_ms, steps, i);
+            if wait > 0 {
+                self.idle(wait)?;
             }
             let t = f64::from(i) / f64::from(steps);
             let (px, py) = (x0 + (x - x0) * t, y0 + (y - y0) * t);
             if self.pressed {
                 self.dispatch_mouse_at("mouseMoved", px, py, 0.0, Some(1.0))?;
-                self.mouse = Some((px, py));
-            } else if steps == 1 {
-                self.mouse_event("mouseMoved", px, py, 0.0)?;
             } else {
                 self.dispatch_mouse("mouseMoved", px, py, 0.0)?;
-                self.mouse = Some((px, py));
             }
+            self.mouse = Some((px, py));
         }
         Ok(())
     }
@@ -2468,6 +2473,24 @@ fn truncate_middle(s: &str, limit: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::sample_wait;
+
+    #[test]
+    fn sample_waits_sum_to_the_requested_duration() {
+        let sum = |over, steps| {
+            (1..=steps)
+                .map(|i| sample_wait(over, steps, i))
+                .sum::<u64>()
+        };
+        assert_eq!(sum(300, 500), 300);
+        assert_eq!(sum(0, 500), 0);
+        assert_eq!(sum(100, 3), 100);
+        assert_eq!(sum(10, 1), 10);
+        assert_eq!(sample_wait(300, 500, 1), 1);
+        assert_eq!(sample_wait(300, 500, 300), 1);
+        assert_eq!(sample_wait(300, 500, 301), 0);
+    }
+
     #[test]
     fn ax_reading_order_is_preorder_and_survives_bad_links() {
         let raw = r#"[
