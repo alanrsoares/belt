@@ -60,6 +60,26 @@ pub enum Step {
     Hover {
         selector: String,
     },
+    /// Left button down. A locator is the element's centre.
+    MouseDown {
+        at: Point,
+    },
+    /// Move to viewport coordinates. `steps` includes the destination.
+    MouseMove {
+        x: f64,
+        y: f64,
+        steps: u32,
+        over_ms: u64,
+    },
+    /// Release the left button at the last position.
+    MouseUp,
+    /// Press, move, release.
+    Drag {
+        from: Point,
+        to: Point,
+        steps: u32,
+        over_ms: u64,
+    },
     /// One or more files set on one file input in a single change.
     Upload {
         selector: String,
@@ -116,6 +136,13 @@ pub enum Step {
         timeout_ms: u64,
     },
     Close,
+}
+
+/// Where a pointer verb aims: an element's centre, or viewport coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Point {
+    Locator(String),
+    At { x: f64, y: f64 },
 }
 
 /// What `console` should print.
@@ -738,6 +765,38 @@ fn parse_marked(
                 idx += 1;
                 steps.push(Step::Hover { selector });
             }
+            "mouse-down" => {
+                idx += 1;
+                let at = take_point(tokens, &mut idx, "mouse-down")?;
+                steps.push(Step::MouseDown { at });
+            }
+            "mouse-move" => {
+                idx += 1;
+                let (x, y) = take_xy(tokens, &mut idx, "mouse-move")?;
+                let (n, over_ms) = take_gesture(tokens, &mut idx)?;
+                steps.push(Step::MouseMove {
+                    x,
+                    y,
+                    steps: n,
+                    over_ms,
+                });
+            }
+            "mouse-up" => {
+                idx += 1;
+                steps.push(Step::MouseUp);
+            }
+            "drag" => {
+                idx += 1;
+                let from = take_point(tokens, &mut idx, "drag")?;
+                let to = take_point(tokens, &mut idx, "drag")?;
+                let (n, over_ms) = take_gesture(tokens, &mut idx)?;
+                steps.push(Step::Drag {
+                    from,
+                    to,
+                    steps: n,
+                    over_ms,
+                });
+            }
             "snapshot" => {
                 idx += 1;
                 let mut all = false;
@@ -858,6 +917,69 @@ fn parse_marked(
     Ok(steps)
 }
 
+fn coord(s: &str) -> Option<f64> {
+    let n = s.parse::<f64>().ok()?;
+    n.is_finite().then_some(n)
+}
+
+/// A locator, or two numbers. A verb or a flag is not a target.
+fn take_point(tokens: &[String], idx: &mut usize, verb: &str) -> Result<Point, String> {
+    let Some(tok) = tokens.get(*idx) else {
+        return Err(format!("'{verb}' requires a locator or <x> <y>"));
+    };
+    if tok.starts_with("--") || is_verb(tok) {
+        return Err(format!("'{verb}' requires a locator or <x> <y>"));
+    }
+    if let (Some(x), Some(y)) = (coord(tok), tokens.get(*idx + 1).and_then(|t| coord(t))) {
+        *idx += 2;
+        return Ok(Point::At { x, y });
+    }
+    *idx += 1;
+    Ok(Point::Locator(tok.clone()))
+}
+
+fn take_xy(tokens: &[String], idx: &mut usize, verb: &str) -> Result<(f64, f64), String> {
+    match (
+        tokens.get(*idx).and_then(|t| coord(t)),
+        tokens.get(*idx + 1).and_then(|t| coord(t)),
+    ) {
+        (Some(x), Some(y)) => {
+            *idx += 2;
+            Ok((x, y))
+        }
+        _ => Err(format!("'{verb}' requires <x> <y>")),
+    }
+}
+
+/// `--steps` (default 1) and `--over` (default 0, no pause).
+fn take_gesture(tokens: &[String], idx: &mut usize) -> Result<(u32, u64), String> {
+    let mut steps = 1u32;
+    let mut over_ms = 0u64;
+    while tokens.get(*idx).is_some_and(|t| t.starts_with("--")) {
+        let flag = tokens[*idx].as_str();
+        *idx += 1;
+        match flag {
+            "--steps" => {
+                steps = tokens
+                    .get(*idx)
+                    .and_then(|t| t.parse::<u32>().ok())
+                    .filter(|n| *n >= 1)
+                    .ok_or_else(|| "'--steps' requires a number above 0".to_string())?;
+                *idx += 1;
+            }
+            "--over" => {
+                let raw = tokens
+                    .get(*idx)
+                    .ok_or_else(|| "'--over' requires a duration (e.g. 300ms)".to_string())?;
+                over_ms = parse_duration_ms(raw)?;
+                *idx += 1;
+            }
+            other => return Err(format!("unknown flag '{other}'")),
+        }
+    }
+    Ok((steps, over_ms))
+}
+
 fn is_url(s: &str) -> bool {
     s.starts_with("http://")
         || s.starts_with("https://")
@@ -888,6 +1010,10 @@ fn is_verb(s: &str) -> bool {
             | "settle"
             | "press"
             | "hover"
+            | "mouse-down"
+            | "mouse-move"
+            | "mouse-up"
+            | "drag"
             | "upload"
             | "url"
             | "title"
@@ -1551,6 +1677,93 @@ mod tests {
                 .unwrap_err()
                 .contains("not used")
         );
+    }
+
+    #[test]
+    fn gesture_verbs_parse_points_and_timing() {
+        let steps = parse_tokens(
+            &[
+                "mouse-down".into(),
+                "#box".into(),
+                "mouse-move".into(),
+                "12".into(),
+                "34.5".into(),
+                "--steps".into(),
+                "5".into(),
+                "--over".into(),
+                "300ms".into(),
+                "mouse-up".into(),
+                "drag".into(),
+                "10".into(),
+                "-20".into(),
+                "role=slider:Volume".into(),
+                "--over".into(),
+                "1s".into(),
+                "--steps".into(),
+                "8".into(),
+                "click".into(),
+                "#ok".into(),
+            ],
+            30_000,
+        )
+        .unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                Step::MouseDown {
+                    at: Point::Locator("#box".into())
+                },
+                Step::MouseMove {
+                    x: 12.0,
+                    y: 34.5,
+                    steps: 5,
+                    over_ms: 300
+                },
+                Step::MouseUp,
+                Step::Drag {
+                    from: Point::At { x: 10.0, y: -20.0 },
+                    to: Point::Locator("role=slider:Volume".into()),
+                    steps: 8,
+                    over_ms: 1_000
+                },
+                Step::Click {
+                    selector: "#ok".into()
+                },
+            ]
+        );
+        assert_eq!(
+            parse_tokens(&["drag".into(), "#a".into(), "#b".into()], 1).unwrap(),
+            vec![Step::Drag {
+                from: Point::Locator("#a".into()),
+                to: Point::Locator("#b".into()),
+                steps: 1,
+                over_ms: 0
+            }]
+        );
+    }
+
+    #[test]
+    fn gesture_verbs_reject_a_missing_target_or_bad_flag() {
+        assert!(parse_tokens(&["mouse-down".into()], 1).is_err());
+        assert!(parse_tokens(&["mouse-move".into(), "10".into()], 1).is_err());
+        assert!(parse_tokens(
+            &[
+                "mouse-move".into(),
+                "1".into(),
+                "2".into(),
+                "--steps".into(),
+                "0".into()
+            ],
+            1
+        )
+        .is_err());
+        assert!(parse_tokens(&["drag".into(), "#a".into()], 1).is_err());
+        assert!(parse_tokens(
+            &["drag".into(), "#a".into(), "#b".into(), "--nope".into()],
+            1
+        )
+        .is_err());
+        assert!(parse_tokens(&["mouse-up".into(), "now".into()], 1).is_err());
     }
 
     #[test]

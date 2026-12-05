@@ -263,6 +263,10 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} <duration>                Fixed sleep (e.g. 500ms, 2s, 1m)
     {} <locator>                Click element
     {} <locator>                Real mouse move, so CSS :hover applies
+    {} <locator|x y>         Hold the left button. A locator uses the element centre
+    {} <x> <y> [--steps N] [--over 300ms]  Move; each step is a pointermove. Stays held if down
+    {}                       Release the left button at the last position
+    {} <from> <to> [--steps N] [--over 300ms]  Press, move, release. Each end is a locator or x y
     {} <loc> <path>...         Set local files on a file input (hidden is fine)
     {} <key>                    Key chord, e.g. Enter, Escape, Meta+O
     {} <loc> <text>              Append text (fires React onChange)
@@ -330,6 +334,10 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         c.yellow("wait"),
         c.yellow("click"),
         c.yellow("hover"),
+        c.yellow("mouse-down"),
+        c.yellow("mouse-move"),
+        c.yellow("mouse-up"),
+        c.yellow("drag"),
         c.yellow("upload"),
         c.yellow("press"),
         c.yellow("type"),
