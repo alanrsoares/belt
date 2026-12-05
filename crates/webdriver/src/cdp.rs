@@ -313,6 +313,8 @@ pub struct CdpSession {
     recording: Option<Recording>,
     /// Last mouse position, so a recorded move can glide from it.
     mouse: Option<(f64, f64)>,
+    /// Left button is held (`mouse_down` until `mouse_up`).
+    pressed: bool,
     /// Current caption and when it expires (`None`: until replaced), so it
     /// can be shown again after a navigation wipes the page.
     caption: Option<(String, Option<Instant>)>,
@@ -352,6 +354,13 @@ const STOP_SETTLE_MS: u64 = 100;
 /// Screencast JPEG quality (0-100).
 const JPEG_QUALITY: f64 = 85.0;
 
+/// A pointer target: an element's centre, or viewport coordinates.
+#[derive(Clone, Copy)]
+pub enum PointerAt<'a> {
+    Locator(&'a str),
+    Xy(f64, f64),
+}
+
 /// An active `record`: frames on disk plus the injected cursor script's id.
 struct Recording {
     recorder: Recorder,
@@ -376,6 +385,7 @@ impl CdpSession {
             dialog_text: None,
             recording: None,
             mouse: None,
+            pressed: false,
             caption: None,
         }
     }
@@ -1213,7 +1223,9 @@ impl CdpSession {
             (x, y)
         };
         self.mouse_event("mousePressed", x, y, 1.0)?;
-        self.mouse_event("mouseReleased", x, y, 1.0)
+        self.mouse_event("mouseReleased", x, y, 1.0)?;
+        self.pressed = false;
+        Ok(())
     }
 
     /// While recording, moves glide from the last position, so a viewer can
@@ -1234,11 +1246,31 @@ impl CdpSession {
     }
 
     fn dispatch_mouse(&mut self, kind: &str, x: f64, y: f64, clicks: f64) -> Result<(), String> {
+        self.dispatch_mouse_at(kind, x, y, clicks, None)
+    }
+
+    /// `buttons` set means the left button: the bitmask is the buttons still
+    /// down after the event (1 while held, 0 on release). `None` keeps the
+    /// click/hover path, which only names a button when `clicks` is set.
+    fn dispatch_mouse_at(
+        &mut self,
+        kind: &str,
+        x: f64,
+        y: f64,
+        clicks: f64,
+        buttons: Option<f64>,
+    ) -> Result<(), String> {
         let mut params = HashMap::new();
         params.insert("type".to_string(), JsonValue::String(kind.to_string()));
         params.insert("x".to_string(), JsonValue::Number(x));
         params.insert("y".to_string(), JsonValue::Number(y));
-        if clicks > 0.0 {
+        if let Some(buttons) = buttons {
+            params.insert("button".to_string(), JsonValue::String("left".to_string()));
+            params.insert("buttons".to_string(), JsonValue::Number(buttons));
+            if clicks > 0.0 {
+                params.insert("clickCount".to_string(), JsonValue::Number(clicks));
+            }
+        } else if clicks > 0.0 {
             params.insert("button".to_string(), JsonValue::String("left".to_string()));
             params.insert("clickCount".to_string(), JsonValue::Number(clicks));
             params.insert("buttons".to_string(), JsonValue::Number(1.0));
@@ -1416,6 +1448,122 @@ impl CdpSession {
         })();
         self.release(&object_id);
         result
+    }
+
+    /// Press the left button and hold it. A locator is the element's centre.
+    pub fn mouse_down(&mut self, at: PointerAt<'_>, timeout_ms: u64) -> Result<(), String> {
+        if self.pressed {
+            return Err("mouse is already down; mouse-up before pressing again".to_string());
+        }
+        let (object_id, x, y) = match at {
+            PointerAt::Xy(x, y) => (None, x, y),
+            PointerAt::Locator(spec) => {
+                let id = self.resolve(spec, timeout_ms)?;
+                match self.centre_of(&id) {
+                    Ok((x, y)) => (Some(id), x, y),
+                    Err(e) => {
+                        self.release(&id);
+                        return Err(e);
+                    }
+                }
+            }
+        };
+        let result = self.press_at(object_id.as_deref(), x, y);
+        if let Some(id) = object_id {
+            self.release(&id);
+        }
+        result
+    }
+
+    fn press_at(&mut self, object_id: Option<&str>, x: f64, y: f64) -> Result<(), String> {
+        self.mouse_event("mouseMoved", x, y, 0.0)?;
+        let (x, y) = if self.is_recording() {
+            self.idle(PRESS_BEAT_MS)?;
+            match object_id {
+                Some(id) => self.centre_of(id)?,
+                None => (x, y),
+            }
+        } else {
+            (x, y)
+        };
+        self.dispatch_mouse_at("mousePressed", x, y, 1.0, Some(1.0))?;
+        self.mouse = Some((x, y));
+        self.pressed = true;
+        Ok(())
+    }
+
+    /// Move to `x`, `y`. `steps` samples along the path, including the end
+    /// (at least 1). `over_ms` is how long the move takes. While the button
+    /// is down, each sample keeps it down, and those samples are not further
+    /// subdivided by a recording glide.
+    pub fn mouse_move(&mut self, x: f64, y: f64, steps: u32, over_ms: u64) -> Result<(), String> {
+        let steps = if self.mouse.is_none() {
+            1
+        } else {
+            steps.max(1)
+        };
+        let (x0, y0) = self.mouse.unwrap_or((x, y));
+        let gap = over_ms / u64::from(steps);
+        for i in 1..=steps {
+            if gap > 0 {
+                self.idle(gap)?;
+            }
+            let t = f64::from(i) / f64::from(steps);
+            let (px, py) = (x0 + (x - x0) * t, y0 + (y - y0) * t);
+            if self.pressed {
+                self.dispatch_mouse_at("mouseMoved", px, py, 0.0, Some(1.0))?;
+                self.mouse = Some((px, py));
+            } else if steps == 1 {
+                self.mouse_event("mouseMoved", px, py, 0.0)?;
+            } else {
+                self.dispatch_mouse("mouseMoved", px, py, 0.0)?;
+                self.mouse = Some((px, py));
+            }
+        }
+        Ok(())
+    }
+
+    /// Release the left button at the last position.
+    pub fn mouse_up(&mut self) -> Result<(), String> {
+        if !self.pressed {
+            return Err("mouse is not down".to_string());
+        }
+        let (x, y) = self
+            .mouse
+            .ok_or_else(|| "mouse has no position".to_string())?;
+        self.dispatch_mouse_at("mouseReleased", x, y, 1.0, Some(0.0))?;
+        self.pressed = false;
+        Ok(())
+    }
+
+    /// Press at `from`, move to `to`, release. A failed move still releases.
+    pub fn drag(
+        &mut self,
+        from: PointerAt<'_>,
+        to: PointerAt<'_>,
+        steps: u32,
+        over_ms: u64,
+        timeout_ms: u64,
+    ) -> Result<(), String> {
+        self.mouse_down(from, timeout_ms)?;
+        let moved = self
+            .point_of(to, timeout_ms)
+            .and_then(|(x, y)| self.mouse_move(x, y, steps, over_ms));
+        let released = self.mouse_up();
+        moved?;
+        released
+    }
+
+    fn point_of(&mut self, at: PointerAt<'_>, timeout_ms: u64) -> Result<(f64, f64), String> {
+        match at {
+            PointerAt::Xy(x, y) => Ok((x, y)),
+            PointerAt::Locator(spec) => {
+                let id = self.resolve(spec, timeout_ms)?;
+                let point = self.centre_of(&id);
+                self.release(&id);
+                point
+            }
+        }
     }
 
     /// Attach local files to the file input `spec` names: the input itself,

@@ -54,6 +54,10 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 - `wait <duration>` — Fixed sleep (`500ms`, `2s`, `1m`).
 - `click <loc>` — Click the element.
 - `hover <loc>` — Real mouse move, so CSS `:hover` applies.
+- `mouse-down <locator|x y>` — Hold the left button with a trusted event, so `setPointerCapture` and `:active` work. A locator is the element's centre; two numbers are a point. Release with `mouse-up`.
+- `mouse-move <x> <y> [--steps N] [--over 300ms]` — Move there. `--steps` (default 1) is how many `pointermove`s to send along the path, including the end. `--over` is how long the move takes. While the button is down, each move keeps it down.
+- `mouse-up` — Release the left button at the last position. An error if it is not down.
+- `drag <from> <to> [--steps N] [--over 300ms]` — `mouse-down`, `mouse-move`, `mouse-up`. `from` and `to` are each a locator or `x y`. A failed move still releases.
 - `upload <loc> <path>...` — Attach one or more local files without opening the OS picker; several paths go in one change, as a multi-select would. The locator may name the file input (hidden is fine), an element that contains one, or its `<label>`. Fires `input` and `change`.
 - `press <key>` — Key chord: `Enter`, `Escape`, `Meta+O`.
 - `type <loc> <text>` — Append text.

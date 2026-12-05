@@ -13,7 +13,7 @@ pub mod tts;
 use browser::BrowserInstance;
 use cdp::{CdpSession, ConsoleEntry};
 use cli::{Action, CliOptions};
-use dsl::{ConsoleMode, Step};
+use dsl::{ConsoleMode, Point, Step};
 use local_common::format_size;
 use local_common::term::{color_enabled_for, file_uri, format_duration, Colour};
 use std::fs;
@@ -419,6 +419,38 @@ fn run_step(
             session.hover(selector, opts.default_timeout_ms)?;
             Outcome::ok()
         }
+        Step::MouseDown { at } => {
+            session.mouse_down(pointer(at), opts.default_timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::MouseMove {
+            x,
+            y,
+            steps,
+            over_ms,
+        } => {
+            session.mouse_move(*x, *y, *steps, *over_ms)?;
+            Outcome::ok()
+        }
+        Step::MouseUp => {
+            session.mouse_up()?;
+            Outcome::ok()
+        }
+        Step::Drag {
+            from,
+            to,
+            steps,
+            over_ms,
+        } => {
+            session.drag(
+                pointer(from),
+                pointer(to),
+                *steps,
+                *over_ms,
+                opts.default_timeout_ms,
+            )?;
+            Outcome::ok()
+        }
         Step::Press { chord } => {
             session.press(chord)?;
             Outcome::ok()
@@ -597,6 +629,13 @@ fn caption_texts(steps: &[Step], texts: &mut Vec<String>) {
     }
 }
 
+fn pointer(at: &Point) -> cdp::PointerAt<'_> {
+    match at {
+        Point::Locator(spec) => cdp::PointerAt::Locator(spec),
+        Point::At { x, y } => cdp::PointerAt::Xy(*x, *y),
+    }
+}
+
 fn verb_of(step: &Step) -> &'static str {
     match step {
         Step::Goto(_) => "goto",
@@ -613,6 +652,10 @@ fn verb_of(step: &Step) -> &'static str {
         Step::Reload { .. } => "reload",
         Step::Click { .. } => "click",
         Step::Hover { .. } => "hover",
+        Step::MouseDown { .. } => "mouse-down",
+        Step::MouseMove { .. } => "mouse-move",
+        Step::MouseUp => "mouse-up",
+        Step::Drag { .. } => "drag",
         Step::Upload { .. } => "upload",
         Step::Press { .. } => "press",
         Step::Type { clear: true, .. } => "fill",
