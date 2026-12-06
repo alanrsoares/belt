@@ -601,6 +601,16 @@ impl CdpSession {
         waited
     }
 
+    /// Cut once the overlay just set has reached the screencast. The evaluate
+    /// returns before the compositor paints, so cutting at once lets one frame
+    /// of the bare new page through.
+    fn cut_after_paint(&mut self, from: f64) -> Result<(), String> {
+        let _ = self.evaluate_top(TWO_FRAMES_JS);
+        self.idle(STOP_SETTLE_MS)?;
+        self.cut_recording(from);
+        Ok(())
+    }
+
     /// Leave real time since `from` out of the video (see `Recorder::cut`).
     pub fn cut_recording(&mut self, from: f64) {
         if let Some(r) = self.recording.as_mut() {
@@ -880,7 +890,7 @@ impl CdpSession {
                     return Err(e);
                 }
                 self.cover(1.0, None)?;
-                self.cut_recording(from);
+                self.cut_after_paint(from)?;
                 self.black_in(if opening { over } else { over / 2 })
             }
             Entrance::Dissolve => {
@@ -888,7 +898,7 @@ impl CdpSession {
                 let from = now_secs();
                 nav(self)?;
                 self.show_still(&png)?;
-                self.cut_recording(from);
+                self.cut_after_paint(from)?;
                 self.fade_still(over)
             }
             Entrance::Wipe => {
@@ -897,7 +907,7 @@ impl CdpSession {
                 let from = now_secs();
                 nav(self)?;
                 self.show_still(&png)?;
-                self.cut_recording(from);
+                self.cut_after_paint(from)?;
                 self.wipe_still(edge, over)
             }
             Entrance::Slide => {
@@ -906,7 +916,7 @@ impl CdpSession {
                 let from = now_secs();
                 nav(self)?;
                 self.show_still(&png)?;
-                self.cut_recording(from);
+                self.cut_after_paint(from)?;
                 self.slide_still(edge, over)
             }
             Entrance::Card => {
@@ -917,7 +927,7 @@ impl CdpSession {
                     return Err(e);
                 }
                 self.cover(1.0, Some(&scene.title))?;
-                self.cut_recording(from);
+                self.cut_after_paint(from)?;
                 self.hold_card(&scene.title, over)?;
                 self.black_in(if over == 0 { 0 } else { over.min(400) })
             }
