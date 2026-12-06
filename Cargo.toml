@@ -38,7 +38,6 @@ edition = "2021"
 authors = ["Alan R. Soares"]
 license = "MIT"
 publish = false
-repository = "https://github.com/alanrsoares/belt"
 
 # Dependencies shared across tools. A crate opts in with:
 #   [dependencies]
