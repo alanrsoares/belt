@@ -1,10 +1,12 @@
 //! Zero-dependency Chrome DevTools Protocol (CDP) WebSocket client.
 
-use crate::base64;
 use crate::dsl::{reading_ms, Edge, Entrance};
-use crate::json::{self, JsonValue};
 use crate::locator;
 use crate::record::{now_secs, Finished, Recorder};
+use local_common::{
+    base64,
+    json::{self, JsonValue},
+};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;

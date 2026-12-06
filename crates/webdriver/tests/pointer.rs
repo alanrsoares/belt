@@ -1,9 +1,9 @@
 //! Trusted press, move and release against a real headless browser.
 //! Skips when none is installed.
 
+use local_common::json::JsonValue;
 use webdriver::browser::{find_browser, BrowserInstance};
 use webdriver::cdp::PointerAt;
-use webdriver::json::JsonValue;
 
 const PAGE: &str = "data:text/html,\
 <style>div{position:absolute;left:10px;top:10px;width:80px;height:80px;background:red;touch-action:none}</style>\

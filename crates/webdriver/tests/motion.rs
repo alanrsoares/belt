@@ -1,9 +1,9 @@
 //! Scroll, zoom and a scene entrance against a real headless browser.
 //! Skips when none is installed.
 
+use local_common::json::JsonValue;
 use webdriver::browser::{find_browser, BrowserInstance};
 use webdriver::dsl::{Edge, Entrance};
-use webdriver::json::JsonValue;
 
 const PAGE: &str = "data:text/html,\
 <title>A</title>\

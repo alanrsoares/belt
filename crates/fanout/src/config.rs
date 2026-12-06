@@ -32,7 +32,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use crate::json;
+use local_common::json;
 
 pub const CONFIG_FILE: &str = "fanout.json";
 

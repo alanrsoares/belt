@@ -2,10 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use local_common::Colour;
-
-use crate::base64url;
-use crate::json;
+use local_common::{base64, json, Colour};
 
 /// A parsed JSON Web Token.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,9 +31,9 @@ impl JwtToken {
             ));
         }
 
-        let header_json = base64url::decode_to_string(parts[0])
+        let header_json = base64::decode_to_string(parts[0])
             .map_err(|e| format!("failed to decode header: {e}"))?;
-        let payload_json = base64url::decode_to_string(parts[1])
+        let payload_json = base64::decode_to_string(parts[1])
             .map_err(|e| format!("failed to decode payload: {e}"))?;
 
         Ok(Self {
@@ -263,8 +260,8 @@ mod tests {
 
     #[test]
     fn expiration_status_handles_nbf_only_and_exp_priority() {
-        let header = base64url::encode(br#"{"alg":"HS256"}"#);
-        let nbf_only_payload = base64url::encode(br#"{"sub":"alan","nbf":2000}"#);
+        let header = base64::encode(br#"{"alg":"HS256"}"#);
+        let nbf_only_payload = base64::encode(br#"{"sub":"alan","nbf":2000}"#);
         let token_nbf = JwtToken::parse(&format!("{header}.{nbf_only_payload}.sig")).unwrap();
 
         assert_eq!(
@@ -277,7 +274,7 @@ mod tests {
         assert_eq!(token_nbf.expiration_status(2500), None);
 
         // When both exp and nbf exist and token is already expired, exp check takes precedence
-        let both_payload = base64url::encode(br#"{"exp":1000,"nbf":2000}"#);
+        let both_payload = base64::encode(br#"{"exp":1000,"nbf":2000}"#);
         let token_both = JwtToken::parse(&format!("{header}.{both_payload}.sig")).unwrap();
         assert_eq!(
             token_both.expiration_status(1500),
