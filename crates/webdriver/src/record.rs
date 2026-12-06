@@ -30,15 +30,27 @@ struct Cue {
 pub struct Recorder {
     out: String,
     dir: PathBuf,
-    /// Frame times on the video's clock, which `speed` runs faster or slower.
+    /// Real time of each stored frame. Mapped through the clock in `finish`,
+    /// so a cut that lands after the frame arrived still drops it.
     stamps: Vec<f64>,
     /// `(real, video, speed)`: from real time `real` on, the video's clock
     /// runs at `speed`. All kept, since a frame can arrive after a later change.
     segments: Vec<(f64, f64, f64)>,
     cues: Vec<Cue>,
+    /// Scene titles, in real time. When any exist they are the chapters,
+    /// and captions stay subtitles only.
+    chapters: Vec<(f64, String)>,
+    /// libx264 CRF for an mp4 or mov. `None` uses [`DEFAULT_CRF`].
+    crf: Option<u8>,
+    /// Real time a `record drop` opened. The next record step closes it.
+    drop_from: Option<f64>,
     /// First frame that could not be stored; `finish` reports it.
     error: Option<String>,
 }
+
+/// Screen-recording default: a step sharper than ffmpeg's crf 23, so held
+/// UI type survives the first encode.
+const DEFAULT_CRF: u8 = 18;
 
 /// How a recording ended: the file or frames directory, and whether it fell
 /// short of a video (no ffmpeg, or an extension ffmpeg was not asked to make).
@@ -64,8 +76,30 @@ impl Recorder {
             stamps: Vec::new(),
             segments: vec![(0.0, 0.0, 1.0)],
             cues: Vec::new(),
+            chapters: Vec::new(),
+            crf: None,
+            drop_from: None,
             error: None,
         })
+    }
+
+    /// Ask for this libx264 CRF on an mp4 or mov. Other containers ignore it
+    /// until `finish`, which rejects an explicit value they cannot apply.
+    pub fn set_crf(&mut self, crf: u8) {
+        self.crf = Some(crf);
+    }
+
+    /// Omit real time from `at` until [`Self::end_drop`].
+    pub fn begin_drop(&mut self, at: f64) {
+        self.end_drop(at);
+        self.drop_from = Some(at);
+    }
+
+    /// Close an open drop, leaving `from`..`at` out of the video.
+    pub fn end_drop(&mut self, at: f64) {
+        if let Some(from) = self.drop_from.take() {
+            self.cut(from, at);
+        }
     }
 
     /// Real time `t` on the video's clock.
@@ -97,6 +131,15 @@ impl Recorder {
         self.set_speed(to, speed);
     }
 
+    /// A scene title. Once any scene is marked, chapters come from these
+    /// instead of from captions.
+    pub fn chapter(&mut self, at: f64, title: &str) {
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !title.is_empty() {
+            self.chapters.push((at, title));
+        }
+    }
+
     /// Show `text` from real time `at` (empty: clear), until `until` or the
     /// next cue. The cue still showing ends here.
     pub fn cue(&mut self, at: f64, text: &str, until: Option<f64>, audio: Option<PathBuf>) {
@@ -123,11 +166,38 @@ impl Recorder {
             fs::write(&path, jpeg).map_err(|e| format!("failed to write '{}': {e}", path.display()))
         });
         match stored {
-            Ok(()) => self.stamps.push(self.at(timestamp)),
+            Ok(()) => self.stamps.push(timestamp),
             Err(e) => {
                 self.error.get_or_insert(e);
             }
         }
+    }
+
+    /// A frame whose real time sits inside a cut. The resumed segment starts
+    /// at the cut's end, so a frame there is kept.
+    fn inside_cut(&self, t: f64) -> bool {
+        let idx = self.segments.iter().rposition(|s| s.0 <= t).unwrap_or(0);
+        self.segments[idx].2.is_infinite()
+    }
+
+    /// Kept frames as `(file index, video time)`. A frame captured inside a
+    /// cut is left out, so the picture from that span never plays.
+    fn kept_frames(&self) -> Vec<(usize, f64)> {
+        self.stamps
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !self.inside_cut(**t))
+            .map(|(i, t)| (i, self.at(*t)))
+            .collect()
+    }
+
+    /// Video time of the first kept frame. Cue and chapter times are relative to it.
+    fn origin(&self) -> f64 {
+        self.stamps
+            .iter()
+            .find(|t| !self.inside_cut(**t))
+            .map(|t| self.at(*t))
+            .unwrap_or(0.0)
     }
 
     /// Drop a recording that never started.
@@ -138,7 +208,7 @@ impl Recorder {
     /// Cues as `(start, end)` seconds into the video, clamped to `len`.
     /// A cue that shows for no video time (cut, or past the end) is dropped.
     fn timed_cues(&self, end_real: f64, len: f64) -> Vec<(f64, f64, &Cue)> {
-        let t0 = self.stamps.first().copied().unwrap_or(0.0);
+        let t0 = self.origin();
         let video = |t: f64| (self.at(t) - t0).clamp(0.0, len);
         self.cues
             .iter()
@@ -160,10 +230,16 @@ impl Recorder {
         }
         let list = self.dir.join("frames.ffconcat");
         let now = now_secs();
+        let frames = self.kept_frames();
+        if frames.is_empty() {
+            let _ = fs::remove_dir_all(&self.dir);
+            return Err("recording captured no frames".to_string());
+        }
+        let times: Vec<f64> = frames.iter().map(|(_, t)| *t).collect();
         let end = self.at(now);
-        fs::write(&list, concat_list(&self.stamps, end))
+        fs::write(&list, concat_list(&frames, end))
             .map_err(|e| format!("failed to write '{}': {e}", list.display()))?;
-        let len = grid_len(&self.stamps, end);
+        let len = grid_len(&times, end);
 
         let cues = self.timed_cues(now, len);
         let vtt = Path::new(&self.out).with_extension("vtt");
@@ -241,10 +317,22 @@ impl Recorder {
             maps.push(format!("{inputs}:s"));
             inputs += 1;
         }
-        let chapters = matches!(ext, "mp4" | "mov" | "mkv") && !cues.is_empty();
+        let t0 = self.origin();
+        let video = |t: f64| (self.at(t) - t0).clamp(0.0, len);
+        let scene_chapters: Vec<(f64, String)> = self
+            .chapters
+            .iter()
+            .map(|(t, title)| (video(*t), title.clone()))
+            .collect();
+        let marks: Vec<(f64, String)> = if scene_chapters.is_empty() {
+            cues.iter().map(|(s, _, c)| (*s, c.text.clone())).collect()
+        } else {
+            scene_chapters
+        };
+        let chapters = matches!(ext, "mp4" | "mov" | "mkv") && !marks.is_empty();
         if chapters {
             let meta = self.dir.join("chapters.ffmeta");
-            fs::write(&meta, ffmetadata(&cues, len))
+            fs::write(&meta, ffmetadata(&marks, len))
                 .map_err(|e| format!("failed to write '{}': {e}", meta.display()))?;
             cmd.args(["-f", "ffmetadata", "-i"]).arg(&meta);
             cmd.args(["-map_chapters", &inputs.to_string()]);
@@ -253,7 +341,10 @@ impl Recorder {
         for m in &maps {
             cmd.args(["-map", m]);
         }
-        cmd.args(codecs(ext));
+        if self.crf.is_some() && !matches!(ext, "mp4" | "mov") {
+            return Err("crf applies to an mp4 or mov recording".to_string());
+        }
+        cmd.args(codecs(ext, self.crf));
         // ffmpeg gives the final list entry the previous entry's duration, so
         // trim to the true length; this also stops a long last narration.
         cmd.args(["-t", &format!("{len:.2}")]).arg(&self.out);
@@ -296,15 +387,31 @@ fn video_filter(ext: &str) -> String {
     }
 }
 
-/// Codecs per container; yuv420p keeps an mp4 playable everywhere.
-fn codecs(ext: &str) -> &'static [&'static str] {
+/// Codecs per container. An mp4 or mov is libx264 at `crf` (default
+/// [`DEFAULT_CRF`]) on this first encode. yuv420p keeps it playable everywhere.
+fn codecs(ext: &str, crf: Option<u8>) -> Vec<String> {
     match ext {
-        "mp4" | "mov" => &[
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "mov_text",
+        "mp4" | "mov" => vec![
+            "-c:v".into(),
+            "libx264".into(),
+            "-crf".into(),
+            crf.unwrap_or(DEFAULT_CRF).to_string(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-c:s".into(),
+            "mov_text".into(),
         ],
-        "webm" => &["-c:a", "libopus", "-c:s", "webvtt"],
-        "mkv" => &["-c:a", "aac", "-c:s", "srt"],
-        _ => &[],
+        "webm" => ["-c:a", "libopus", "-c:s", "webvtt"]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        "mkv" => ["-c:a", "aac", "-c:s", "srt"]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -340,13 +447,12 @@ fn vtt_time(t: f64) -> String {
     )
 }
 
-/// One chapter per caption, each running to the next one (or the end).
-fn ffmetadata(cues: &[(f64, f64, &Cue)], len: f64) -> String {
+/// One chapter per mark, each running to the next one (or the end).
+fn ffmetadata(marks: &[(f64, String)], len: f64) -> String {
     let mut s = String::from(";FFMETADATA1\n");
-    for (i, (start, _, c)) in cues.iter().enumerate() {
-        let end = cues.get(i + 1).map_or(len, |n| n.0);
-        let title: String = c
-            .text
+    for (i, (start, text)) in marks.iter().enumerate() {
+        let end = marks.get(i + 1).map_or(len, |n| n.0);
+        let title: String = text
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
@@ -397,24 +503,25 @@ fn grid_len(stamps: &[f64], end: f64) -> f64 {
 /// Each frame shows until the next one, the last until `end`. Times snap to
 /// the FPS grid from absolute time (no drift), and a frame that owns no tick
 /// is dropped. The trailing repeat makes ffmpeg show the last frame at all.
-fn concat_list(stamps: &[f64], end: f64) -> String {
-    let tick = ticker(stamps, end);
+fn concat_list(frames: &[(usize, f64)], end: f64) -> String {
+    let stamps: Vec<f64> = frames.iter().map(|(_, t)| *t).collect();
+    let tick = ticker(&stamps, end);
     let mut s = String::from("ffconcat version 1.0\n");
     let mut last = None;
-    for (i, t) in stamps.iter().enumerate() {
-        let next = stamps.get(i + 1).copied().unwrap_or(end);
+    for (n, (file, t)) in frames.iter().enumerate() {
+        let next = frames.get(n + 1).map(|(_, t)| *t).unwrap_or(end);
         let mut ticks = tick(next) - tick(*t);
-        if i + 1 == stamps.len() {
+        if n + 1 == frames.len() {
             // No later frame replaces the last one, so it always gets a tick.
             ticks = ticks.max(1);
         }
         if ticks > 0 {
             s.push_str(&format!(
                 "file '{}'\nduration {:.2}\n",
-                frame_name(i),
+                frame_name(*file),
                 ticks as f64 / FPS
             ));
-            last = Some(i);
+            last = Some(*file);
         }
     }
     if let Some(i) = last {
@@ -426,6 +533,14 @@ fn concat_list(stamps: &[f64], end: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn indexed(stamps: &[f64]) -> Vec<(usize, f64)> {
+        stamps.iter().copied().enumerate().collect()
+    }
+
+    fn video(rec: &Recorder) -> Vec<f64> {
+        rec.kept_frames().into_iter().map(|(_, t)| t).collect()
+    }
 
     #[test]
     fn finish_reports_a_frame_that_failed_to_store() {
@@ -442,7 +557,7 @@ mod tests {
     #[test]
     fn concat_list_times_each_frame_until_the_next() {
         // 10.0 and 10.01 share tick 0; the later frame wins. Sum = end - start.
-        let list = concat_list(&[10.0, 10.01, 10.5, 12.0], 13.25);
+        let list = concat_list(&indexed(&[10.0, 10.01, 10.5, 12.0]), 13.25);
         assert_eq!(
             list,
             "ffconcat version 1.0\n\
@@ -455,7 +570,7 @@ mod tests {
 
     #[test]
     fn last_frame_survives_a_stop_right_after_it() {
-        let list = concat_list(&[10.0, 11.0], 11.01);
+        let list = concat_list(&indexed(&[10.0, 11.0]), 11.01);
         assert!(list.ends_with("file '000001.jpg'\nduration 0.04\nfile '000001.jpg'\n"));
         assert_eq!(grid_len(&[10.0, 11.0], 11.01), 1.04);
     }
@@ -470,7 +585,7 @@ mod tests {
         rec.add(12.0, Ok(vec![0xff]));
         rec.add(16.0, Ok(vec![0xff]));
         // 2s at 1x, then 8s at 4x: the video is 4s, not 10s.
-        assert_eq!(rec.stamps, vec![10.0, 11.0, 12.0, 13.0]);
+        assert_eq!(video(&rec), vec![10.0, 11.0, 12.0, 13.0]);
         assert_eq!(rec.at(20.0), 14.0);
         rec.discard();
     }
@@ -484,7 +599,7 @@ mod tests {
         // Captured at 11.0 (1x), delivered after the change to 0.5x.
         rec.add(11.0, Ok(vec![0xff]));
         rec.add(13.0, Ok(vec![0xff]));
-        assert_eq!(rec.stamps, vec![10.0, 11.0, 14.0]);
+        assert_eq!(video(&rec), vec![10.0, 11.0, 14.0]);
         rec.discard();
     }
 
@@ -541,6 +656,66 @@ mod tests {
     }
 
     #[test]
+    fn mp4_defaults_to_crf_18_and_honours_an_explicit_value() {
+        let has =
+            |args: &[String], value: &str| args.windows(2).any(|w| w[0] == "-crf" && w[1] == value);
+        assert!(has(&codecs("mp4", None), "18"));
+        assert!(has(&codecs("mov", Some(16)), "16"));
+        assert!(!codecs("webm", None).iter().any(|a| a == "-crf"));
+    }
+
+    #[test]
+    fn a_drop_omits_its_span_and_a_caption_inside_it() {
+        let out = std::env::temp_dir().join(format!("wd-rec-drop-{}", std::process::id()));
+        let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
+        rec.add(0.0, Ok(vec![1]));
+        rec.begin_drop(5.0);
+        rec.add(6.0, Ok(vec![2]));
+        rec.add(7.0, Ok(vec![3]));
+        rec.cue(6.0, "hidden", Some(7.0), None);
+        rec.end_drop(8.0);
+        rec.add(9.0, Ok(vec![4]));
+        rec.cue(8.0, "kept", None, None);
+        assert_eq!(rec.at(6.0), rec.at(5.0));
+        assert_eq!(rec.at(9.0), rec.at(8.0) + 1.0);
+        let texts: Vec<_> = rec
+            .timed_cues(10.0, rec.at(10.0))
+            .iter()
+            .map(|(_, _, c)| c.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["kept"]);
+        let frames = rec.kept_frames();
+        assert_eq!(
+            frames.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            vec![0, 3]
+        );
+        let list = concat_list(&frames, rec.at(10.0));
+        assert!(list.contains("000000.jpg"), "{list}");
+        assert!(!list.contains("000001.jpg"), "{list}");
+        assert!(!list.contains("000002.jpg"), "{list}");
+        assert!(list.contains("000003.jpg"), "{list}");
+        rec.discard();
+    }
+
+    #[test]
+    fn a_cut_remaps_frames_that_arrived_during_it() {
+        let out = std::env::temp_dir().join(format!("wd-rec-cut-frames-{}", std::process::id()));
+        let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
+        rec.add(0.5, Ok(vec![0]));
+        rec.add(1.0, Ok(vec![1]));
+        rec.add(2.0, Ok(vec![2]));
+        rec.add(3.0, Ok(vec![3]));
+        rec.cut(1.0, 4.0);
+        rec.add(4.1, Ok(vec![4]));
+        let video = video(&rec);
+        assert!(video.windows(2).all(|w| w[1] >= w[0]), "{video:?}");
+        assert_eq!(video.len(), 2, "{video:?}");
+        assert_eq!(video[0], 0.5);
+        assert!((video[1] - 1.1).abs() < 1e-9, "{video:?}");
+        rec.discard();
+    }
+
+    #[test]
     fn cut_freezes_the_video_clock() {
         let out = std::env::temp_dir().join(format!("wd-rec-cut-{}.mp4", std::process::id()));
         let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
@@ -554,14 +729,7 @@ mod tests {
 
     #[test]
     fn chapters_run_to_the_next_cue_and_escape_markup() {
-        let c = |t: &str| Cue {
-            start: 0.0,
-            end: None,
-            text: t.into(),
-            audio: None,
-        };
-        let (a, b) = (c("a=b;#"), c("next"));
-        let meta = ffmetadata(&[(0.0, 1.0, &a), (2.5, 3.0, &b)], 4.0);
+        let meta = ffmetadata(&[(0.0, "a=b;#".into()), (2.5, "next".into())], 4.0);
         assert!(
             meta.contains("START=0\nEND=2500\ntitle=a\\=b\\;\\#\n"),
             "{meta}"

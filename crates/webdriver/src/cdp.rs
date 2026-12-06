@@ -1,6 +1,7 @@
 //! Zero-dependency Chrome DevTools Protocol (CDP) WebSocket client.
 
 use crate::base64;
+use crate::dsl::{reading_ms, Edge, Entrance};
 use crate::json::{self, JsonValue};
 use crate::locator;
 use crate::record::{now_secs, Finished, Recorder};
@@ -8,6 +9,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub struct WebSocketClient {
@@ -313,22 +315,66 @@ pub struct CdpSession {
     recording: Option<Recording>,
     /// Last mouse position, so a recorded move can glide from it.
     mouse: Option<(f64, f64)>,
-    /// Current caption and when it expires (`None`: until replaced), so it
-    /// can be shown again after a navigation wipes the page.
-    caption: Option<(String, Option<Instant>)>,
+    /// Left button is held (`mouse_down` until `mouse_up`).
+    pressed: bool,
+    /// Current caption, so a navigation can show it again.
+    caption: Option<ShownCaption>,
+    /// Chrome GPU-process lines captured after launch. `console` reads them.
+    gpu_notes: Arc<Mutex<Vec<String>>>,
+    /// Page scale. `1` means `body` has no camera transform.
+    camera: f64,
+    /// A scene entrance waiting for the next `goto` or `reload`.
+    scene: Option<ArmedScene>,
+    /// Scenes already played. The first one fades up from black.
+    scenes_shown: u32,
+}
+
+/// An armed `scene` verb.
+struct ArmedScene {
+    title: String,
+    entrance: Entrance,
+    edge: Edge,
+    over_ms: u64,
 }
 
 /// Fake pointer for recordings: headless Chrome draws none. It follows real
 /// (CDP-dispatched) mouse events, so nothing else needs to drive it.
+/// Overlay host on `documentElement`, so a zoom transform on `body` does not
+/// scale the cursor, the caption, or a highlight.
+const HUD_JS: &str = r#"const wdHud = () => {
+  let h = document.getElementById('__wd_hud');
+  if (!h) {
+    h = document.createElement('div');
+    h.id = '__wd_hud';
+    h.dataset.wdOverlay = '';
+    h.setAttribute('aria-hidden', 'true');
+    h.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483646';
+    document.documentElement.appendChild(h);
+  }
+  return h;
+};"#;
+
 const CURSOR_JS: &str = r#"(() => {
+  const wdHud = () => {
+    let h = document.getElementById('__wd_hud');
+    if (!h) {
+      h = document.createElement('div');
+      h.id = '__wd_hud';
+      h.dataset.wdOverlay = '';
+      h.setAttribute('aria-hidden', 'true');
+      h.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483646';
+      document.documentElement.appendChild(h);
+    }
+    return h;
+  };
   if (window.__wdCursor) { window.__wdCursor.off = false; return; }
   const d = document.createElement('div');
   window.__wdCursor = d;
   d.dataset.wdOverlay = '';
-  d.style.cssText = 'position:fixed;left:-50px;top:-50px;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(0,0,0,.35);border:2px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.5);pointer-events:none;z-index:2147483647;transition:transform .1s';
+  d.style.cssText = 'all:initial;box-sizing:content-box;position:fixed;left:-50px;top:-50px;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(0,0,0,.35);border:2px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.5);pointer-events:none;z-index:2147483647;transition:transform .1s';
   const at = (e) => {
     if (d.off) return;
-    if (!d.isConnected) (document.body || document.documentElement).appendChild(d);
+    if (!d.isConnected) wdHud().appendChild(d);
     d.style.left = e.clientX + 'px'; d.style.top = e.clientY + 'px';
   };
   addEventListener('mousemove', at, true);
@@ -352,10 +398,33 @@ const STOP_SETTLE_MS: u64 = 100;
 /// Screencast JPEG quality (0-100).
 const JPEG_QUALITY: f64 = 85.0;
 
+/// Milliseconds to wait before sample `i` (1-based) so the waits sum to
+/// `over_ms`. A duration shorter than `steps` still spends those milliseconds
+/// on the earlier samples. Zero does not wait.
+fn sample_wait(over_ms: u64, steps: u32, i: u32) -> u64 {
+    let n = u64::from(steps.max(1));
+    over_ms / n + u64::from(u64::from(i) <= over_ms % n)
+}
+
+/// A pointer target: an element's centre, or viewport coordinates.
+#[derive(Clone, Copy)]
+pub enum PointerAt<'a> {
+    Locator(&'a str),
+    Xy(f64, f64),
+}
+
 /// An active `record`: frames on disk plus the injected cursor script's id.
 struct Recording {
     recorder: Recorder,
     cursor_script: String,
+}
+
+/// A caption on screen. `until` is `None` when it stays until the next one.
+#[derive(Clone)]
+struct ShownCaption {
+    text: String,
+    until: Option<Instant>,
+    top: bool,
 }
 
 impl CdpSession {
@@ -376,7 +445,12 @@ impl CdpSession {
             dialog_text: None,
             recording: None,
             mouse: None,
+            pressed: false,
             caption: None,
+            gpu_notes: Arc::new(Mutex::new(Vec::new())),
+            camera: 1.0,
+            scene: None,
+            scenes_shown: 0,
         }
     }
 
@@ -459,17 +533,21 @@ impl CdpSession {
         Ok(())
     }
 
-    pub fn start_recording(&mut self, path: &str) -> Result<(), String> {
+    pub fn start_recording(&mut self, path: &str, crf: Option<u8>) -> Result<(), String> {
         if self.is_recording() {
             return Err("already recording; run 'record stop' first".to_string());
         }
         let mut recorder = Recorder::start(path)?;
+        if let Some(crf) = crf {
+            recorder.set_crf(crf);
+        }
         // A caption already up belongs in the subtitles from the first frame.
-        if let Some((text, until)) = &self.caption {
+        if let Some(shown) = &self.caption {
             let now = now_secs();
-            let left =
-                until.map(|t| now + t.saturating_duration_since(Instant::now()).as_secs_f64());
-            recorder.cue(now, text, left, None);
+            let left = shown
+                .until
+                .map(|t| now + t.saturating_duration_since(Instant::now()).as_secs_f64());
+            recorder.cue(now, &shown.text, left, None);
         }
         self.recording = Some(Recording {
             recorder,
@@ -535,7 +613,19 @@ impl CdpSession {
             .recording
             .as_mut()
             .ok_or("not recording; start with 'record <path>'")?;
+        let now = now_secs();
+        r.recorder.end_drop(now);
         r.recorder.set_speed_now(factor);
+        Ok(())
+    }
+
+    /// Omit the video from now until the next record step.
+    pub fn drop_recording(&mut self) -> Result<(), String> {
+        let r = self
+            .recording
+            .as_mut()
+            .ok_or("not recording; start with 'record <path>'")?;
+        r.recorder.begin_drop(now_secs());
         Ok(())
     }
 
@@ -544,9 +634,29 @@ impl CdpSession {
     }
 
     pub fn stop_recording(&mut self) -> Result<Finished, String> {
+        if let Some(r) = self.recording.as_mut() {
+            r.recorder.end_drop(now_secs());
+        }
         self.end_recording()
             .ok_or_else(|| "not recording; start with 'record <path>'".to_string())?
             .finish()
+    }
+
+    /// Hand the session the GPU-failure log the browser thread fills.
+    pub fn watch_gpu(&mut self, notes: Arc<Mutex<Vec<String>>>) {
+        self.gpu_notes = notes;
+    }
+
+    /// GPU-process lines seen since the last take. Also kept for `console`.
+    pub fn take_gpu_notes(&mut self) -> Vec<String> {
+        let lines = std::mem::take(&mut *self.gpu_notes.lock().unwrap_or_else(|e| e.into_inner()));
+        for line in &lines {
+            self.console.push(ConsoleEntry {
+                level: "warning".to_string(),
+                text: line.clone(),
+            });
+        }
+        lines
     }
 
     /// Stop the screencast and remove the cursor. The recorder stays attached
@@ -593,20 +703,28 @@ impl CdpSession {
         }
     }
 
-    /// Show `text` as a bottom-centre caption; `ms == 0` keeps it up until
-    /// the next caption. It lives in the page, so the screencast captures it.
-    /// While recording it is also a subtitle cue, with `audio` as narration.
-    pub fn caption(&mut self, text: &str, ms: u64, audio: Option<PathBuf>) -> Result<(), String> {
-        self.caption = (!text.is_empty()).then(|| {
-            let until = (ms > 0).then(|| Instant::now() + Duration::from_millis(ms));
-            (text.to_string(), until)
+    /// Show `text` as a caption; `ms == 0` keeps it up until the next caption.
+    /// `top` places it at the top, otherwise the bottom. It lives in the page,
+    /// so the screencast captures it. While recording it is also a subtitle
+    /// cue, with `audio` as narration.
+    pub fn caption(
+        &mut self,
+        text: &str,
+        ms: u64,
+        audio: Option<PathBuf>,
+        top: bool,
+    ) -> Result<(), String> {
+        self.caption = (!text.is_empty()).then(|| ShownCaption {
+            text: text.to_string(),
+            until: (ms > 0).then(|| Instant::now() + Duration::from_millis(ms)),
+            top,
         });
         if let Some(r) = self.recording.as_mut() {
             let now = now_secs();
             let until = (ms > 0).then(|| now + ms as f64 / 1000.0);
             r.recorder.cue(now, text, until, audio);
         }
-        self.show_caption(text, ms)
+        self.show_caption(text, ms, top)
     }
 
     /// Ring the element `spec` names for `ms`, drawn in the top frame.
@@ -621,38 +739,474 @@ impl CdpSession {
         let (x, y) = (min(xs), min(ys));
         let (w, h) = (max(xs) - x, max(ys) - y);
         self.evaluate_top(&format!(
-            r#"(() => {{
-  const r = document.createElement('div');
-  r.dataset.wdOverlay = '';
-  r.setAttribute('aria-hidden', 'true');
-  r.style.cssText = 'position:fixed;left:{x}px;top:{y}px;width:{w}px;height:{h}px;margin:-6px;padding:3px;border:3px solid #ffb400;border-radius:8px;box-shadow:0 0 0 4px rgba(255,180,0,.3);pointer-events:none;z-index:2147483646';
-  (document.body || document.documentElement).appendChild(r);
-  setTimeout(() => r.remove(), {ms});
-}})()"#
+            "(() => {{\n{hud}\n\
+  const r = document.createElement('div');\n\
+  r.dataset.wdOverlay = '';\n\
+  r.setAttribute('aria-hidden', 'true');\n\
+  r.style.cssText = 'all:initial;box-sizing:content-box;position:fixed;left:{x}px;top:{y}px;width:{w}px;height:{h}px;margin:-6px;padding:3px;border:3px solid #ffb400;border-radius:8px;box-shadow:0 0 0 4px rgba(255,180,0,.3);pointer-events:none;z-index:1';\n\
+  wdHud().appendChild(r);\n\
+  setTimeout(() => r.remove(), {ms});\n\
+}})()",
+            hud = HUD_JS,
         ))?;
         Ok(())
     }
 
     /// Draw the caption overlay; `caption` keeps the state behind it.
-    fn show_caption(&mut self, text: &str, ms: u64) -> Result<(), String> {
+    /// The place is written every time, so a later caption can move it.
+    fn show_caption(&mut self, text: &str, ms: u64, top: bool) -> Result<(), String> {
         let text = JsonValue::String(text.to_string()).to_json_string();
+        let anchor = if top {
+            "top:6%;bottom:auto"
+        } else {
+            "bottom:6%;top:auto"
+        };
         self.evaluate_top(&format!(
-            r#"(() => {{
-  let c = document.getElementById('__wd_caption');
-  if (!c) {{
-    c = document.createElement('div');
-    c.id = '__wd_caption';
-    c.dataset.wdOverlay = '';
-    c.setAttribute('aria-hidden', 'true');
-    c.style.cssText = 'position:fixed;left:50%;bottom:6%;transform:translateX(-50%);max-width:80vw;padding:.6em 1.1em;border-radius:.5em;background:rgba(0,0,0,.78);color:#fff;font:600 22px/1.35 system-ui,sans-serif;text-align:center;pointer-events:none;z-index:2147483647';
-    (document.body || document.documentElement).appendChild(c);
-  }}
-  c.textContent = {text};
-  c.hidden = !c.textContent;
-  clearTimeout(window.__wdCaptionTimer);
-  if ({ms} > 0) window.__wdCaptionTimer = setTimeout(() => {{ c.hidden = true; }}, {ms});
-}})()"#
+            "(() => {{\n{hud}\n\
+  let c = document.getElementById('__wd_caption');\n\
+  if (!c) {{\n\
+    c = document.createElement('div');\n\
+    c.id = '__wd_caption';\n\
+    c.dataset.wdOverlay = '';\n\
+    c.setAttribute('aria-hidden', 'true');\n\
+    wdHud().appendChild(c);\n\
+  }}\n\
+  c.style.cssText = 'all:initial;box-sizing:content-box;position:fixed;left:50%;{anchor};transform:translateX(-50%);max-width:80vw;padding:.6em 1.1em;border-radius:.5em;background:rgba(0,0,0,.78);color:#fff;font:600 22px/1.35 system-ui,sans-serif;text-align:center;pointer-events:none;z-index:2';\n\
+  c.textContent = {text};\n\
+  c.style.display = c.textContent ? 'block' : 'none';\n\
+  clearTimeout(window.__wdCaptionTimer);\n\
+  if ({ms} > 0) window.__wdCaptionTimer = setTimeout(() => {{ c.style.display = 'none'; }}, {ms});\n\
+}})()",
+            hud = HUD_JS,
         ))?;
+        Ok(())
+    }
+
+    /// Ease `spec` to the centre of every scrollport it sits in.
+    pub fn scroll_to(&mut self, spec: &str, over_ms: u64, timeout_ms: u64) -> Result<(), String> {
+        self.plan_scroll(spec, timeout_ms)?;
+        self.ease(over_ms, |s, t| s.apply_scroll(t))
+    }
+
+    /// Scroll `spec` into the centre, then ease the page scale. A zoom already
+    /// in progress eases back to 1 first, so the scroll happens on the real page.
+    pub fn zoom_to(
+        &mut self,
+        spec: &str,
+        scale: f64,
+        over_ms: u64,
+        timeout_ms: u64,
+    ) -> Result<(), String> {
+        if !scale.is_finite() || !(1.0..=4.0).contains(&scale) {
+            return Err("zoom scale must be from 1 to 4".to_string());
+        }
+        let down = self.camera > 1.0;
+        let parts: u32 = if down { 3 } else { 2 };
+        let mut phase = 1;
+        if down {
+            self.ease_scale(1.0, sample_wait(over_ms, parts, phase))?;
+            phase += 1;
+        }
+        self.scroll_to(spec, sample_wait(over_ms, parts, phase), timeout_ms)?;
+        phase += 1;
+        self.ease_scale(scale, sample_wait(over_ms, parts, phase))
+    }
+
+    /// Ease the page back to scale 1 and drop the transform.
+    pub fn zoom_out(&mut self, over_ms: u64) -> Result<(), String> {
+        self.ease_scale(1.0, over_ms)
+    }
+
+    /// Remember a scene entrance. The next `goto` or `reload` plays it across
+    /// the load. A second `scene`, or any other step, plays it here.
+    pub fn arm_scene(
+        &mut self,
+        title: String,
+        entrance: Entrance,
+        edge: Edge,
+        over_ms: u64,
+    ) -> Result<(), String> {
+        if self.scene.is_some() {
+            self.play_scene_here()?;
+        }
+        self.scene = Some(ArmedScene {
+            title,
+            entrance,
+            edge,
+            over_ms,
+        });
+        Ok(())
+    }
+
+    /// Play an armed scene on this page. No second picture, so a wipe, slide
+    /// or dissolve dips through black. A no-op when nothing is armed.
+    pub fn play_scene_here(&mut self) -> Result<(), String> {
+        let Some(scene) = self.scene.take() else {
+            return Ok(());
+        };
+        let entrance = self.coerce(scene.entrance, false);
+        self.mark_chapter(&scene.title);
+        match entrance {
+            Entrance::Cut => Ok(()),
+            Entrance::Card => self.play_card(&scene.title, scene.over_ms),
+            _ => self.fade_here(scene.over_ms),
+        }
+    }
+
+    /// Play `scene` across `nav`. The load is cut out of a recording.
+    fn travel(
+        &mut self,
+        scene: ArmedScene,
+        nav: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let entrance = self.coerce(scene.entrance, true);
+        self.mark_chapter(&scene.title);
+        let over = scene.over_ms;
+        match entrance {
+            Entrance::Cut => {
+                let from = now_secs();
+                nav(self)?;
+                self.cut_recording(from);
+                Ok(())
+            }
+            Entrance::Fade => {
+                let opening = self.scenes_shown == 1;
+                if !opening {
+                    self.black_out(over / 2)?;
+                }
+                let from = now_secs();
+                if let Err(e) = nav(self) {
+                    let _ = self.clear_overlay();
+                    return Err(e);
+                }
+                self.cover(1.0, None)?;
+                self.cut_recording(from);
+                self.black_in(if opening { over } else { over / 2 })
+            }
+            Entrance::Dissolve => {
+                let png = self.capture_screenshot(false, None)?;
+                let from = now_secs();
+                nav(self)?;
+                self.show_still(&png)?;
+                self.cut_recording(from);
+                self.fade_still(over)
+            }
+            Entrance::Wipe => {
+                let png = self.capture_screenshot(false, None)?;
+                let edge = scene.edge;
+                let from = now_secs();
+                nav(self)?;
+                self.show_still(&png)?;
+                self.cut_recording(from);
+                self.wipe_still(edge, over)
+            }
+            Entrance::Slide => {
+                let png = self.capture_screenshot(false, None)?;
+                let edge = scene.edge;
+                let from = now_secs();
+                nav(self)?;
+                self.show_still(&png)?;
+                self.cut_recording(from);
+                self.slide_still(edge, over)
+            }
+            Entrance::Card => {
+                self.black_out(over / 2)?;
+                let from = now_secs();
+                if let Err(e) = nav(self) {
+                    let _ = self.clear_overlay();
+                    return Err(e);
+                }
+                self.cover(1.0, Some(&scene.title))?;
+                self.cut_recording(from);
+                self.hold_card(&scene.title, over)?;
+                self.black_in(if over == 0 { 0 } else { over.min(400) })
+            }
+        }
+    }
+
+    /// The first scene, and any scene that stays on this page, has no outgoing
+    /// picture: a wipe, slide or dissolve becomes a fade.
+    fn coerce(&mut self, entrance: Entrance, crossed: bool) -> Entrance {
+        let plain = self.scenes_shown == 0 || !crossed;
+        self.scenes_shown += 1;
+        if plain {
+            match entrance {
+                Entrance::Dissolve | Entrance::Wipe | Entrance::Slide => Entrance::Fade,
+                other => other,
+            }
+        } else {
+            entrance
+        }
+    }
+
+    fn mark_chapter(&mut self, title: &str) {
+        if let Some(r) = self.recording.as_mut() {
+            r.recorder.chapter(now_secs(), title);
+        }
+    }
+
+    fn ease_scale(&mut self, to: f64, over_ms: u64) -> Result<(), String> {
+        let from = self.camera;
+        self.ease(over_ms, |s, t| s.apply_scale(from + (to - from) * t))
+    }
+
+    /// `over_ms == 0` jumps to the end. Otherwise smoothstep, one screencast
+    /// beat per step. The page's own smooth scroll is not involved.
+    fn ease(
+        &mut self,
+        over_ms: u64,
+        mut apply: impl FnMut(&mut Self, f64) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let steps = if over_ms == 0 { 1 } else { GLIDE_STEPS };
+        for i in 1..=steps {
+            let t = f64::from(i) / f64::from(steps);
+            let e = t * t * (3.0 - 2.0 * t);
+            apply(self, e)?;
+            if over_ms > 0 {
+                let slice = sample_wait(over_ms, steps, i);
+                if slice > 0 {
+                    self.idle(slice)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn plan_scroll(&mut self, spec: &str, timeout_ms: u64) -> Result<(), String> {
+        let object_id = self.resolve(spec, timeout_ms)?;
+        let planned = self.call_on(
+            &object_id,
+            r#"function() {
+              const doc = this.ownerDocument;
+              const scrolling = doc.scrollingElement || doc.documentElement;
+              const ports = [];
+              for (let n = this.parentElement; n; n = n.parentElement) {
+                if (n === scrolling) { ports.push(n); continue; }
+                const s = getComputedStyle(n);
+                if (/(auto|scroll|overlay)/.test(s.overflowX + s.overflowY)) ports.push(n);
+              }
+              if (!ports.includes(scrolling)) ports.push(scrolling);
+              const read = () => ports.map(n => [n.scrollLeft, n.scrollTop]);
+              const start = read();
+              this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+              const end = read();
+              ports.forEach((n, i) => n.scrollTo({ left: start[i][0], top: start[i][1], behavior: "instant" }));
+              doc.__wdScroll = { ports, start, end };
+            }"#,
+        );
+        self.release(&object_id);
+        planned.map(|_| ())
+    }
+
+    fn apply_scroll(&mut self, t: f64) -> Result<(), String> {
+        self.evaluate(&format!(
+            "(() => {{ const s = document.__wdScroll; if (!s) return; \
+              s.ports.forEach((n, i) => {{ if (!n.isConnected) return; \
+                n.scrollTo({{ left: s.start[i][0] + (s.end[i][0] - s.start[i][0]) * {t}, \
+                  top: s.start[i][1] + (s.end[i][1] - s.start[i][1]) * {t}, behavior: 'instant' }}); \
+              }}); }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn apply_scale(&mut self, scale: f64) -> Result<(), String> {
+        self.camera = if (scale - 1.0).abs() < 0.000_1 {
+            1.0
+        } else {
+            scale
+        };
+        let css = if self.camera == 1.0 {
+            "null".to_string()
+        } else {
+            JsonValue::String(format!("scale({scale})")).to_json_string()
+        };
+        self.evaluate(&format!(
+            "(() => {{ const body = document.body; if (!body) return; \
+              const names = ['transform', 'transform-origin', 'transition']; \
+              const key = (name) => 'data-wd-' + name; \
+              const pri = (name) => 'data-wd-' + name + '-pri'; \
+              if ({css} == null) {{ \
+                if (body.hasAttribute('data-wd-zoom')) {{ \
+                  for (const name of names) {{ \
+                    const v = body.getAttribute(key(name)) || ''; \
+                    const p = body.getAttribute(pri(name)) || ''; \
+                    if (v) body.style.setProperty(name, v, p); \
+                    else body.style.removeProperty(name); \
+                    body.removeAttribute(key(name)); \
+                    body.removeAttribute(pri(name)); \
+                  }} \
+                  body.removeAttribute('data-wd-zoom'); \
+                }} else {{ \
+                  body.style.removeProperty('transform'); \
+                  body.style.removeProperty('transform-origin'); \
+                }} \
+                return; \
+              }} \
+              if (!body.hasAttribute('data-wd-zoom')) {{ \
+                for (const name of names) {{ \
+                  body.setAttribute(key(name), body.style.getPropertyValue(name)); \
+                  body.setAttribute(pri(name), body.style.getPropertyPriority(name)); \
+                }} \
+                body.setAttribute('data-wd-zoom', ''); \
+              }} \
+              const x = window.scrollX + innerWidth / 2; \
+              const y = window.scrollY + innerHeight / 2; \
+              body.style.transition = 'none'; \
+              body.style.transformOrigin = x + 'px ' + y + 'px'; \
+              body.style.transform = {css}; }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn play_card(&mut self, title: &str, over_ms: u64) -> Result<(), String> {
+        self.cover(1.0, Some(title))?;
+        self.hold_card(title, over_ms)?;
+        self.black_in(if over_ms == 0 { 0 } else { over_ms.min(400) })
+    }
+
+    fn hold_card(&mut self, title: &str, over_ms: u64) -> Result<(), String> {
+        if over_ms == 0 {
+            return Ok(());
+        }
+        let ms = reading_ms(title).max(over_ms);
+        if self.is_recording() {
+            self.hold(ms)
+        } else {
+            self.idle(ms)
+        }
+    }
+
+    /// The first scene is already covered, then revealed over the whole
+    /// duration. A later same-page scene dips through black.
+    fn fade_here(&mut self, over_ms: u64) -> Result<(), String> {
+        if self.scenes_shown == 1 {
+            self.cover(1.0, None)?;
+            self.black_in(over_ms)
+        } else {
+            self.black_out(over_ms / 2)?;
+            self.black_in(over_ms / 2)
+        }
+    }
+
+    fn black_out(&mut self, over_ms: u64) -> Result<(), String> {
+        self.cover(0.0, None)?;
+        self.ease(over_ms, |s, t| s.cover(t, None))
+    }
+
+    fn black_in(&mut self, over_ms: u64) -> Result<(), String> {
+        self.ease(over_ms, |s, t| s.cover(1.0 - t, None))?;
+        self.clear_overlay()
+    }
+
+    fn fade_still(&mut self, over_ms: u64) -> Result<(), String> {
+        self.ease(over_ms, |s, t| s.overlay_opacity(1.0 - t))?;
+        self.clear_overlay()
+    }
+
+    fn wipe_still(&mut self, edge: Edge, over_ms: u64) -> Result<(), String> {
+        self.ease(over_ms, |s, t| s.overlay_clip(edge, t))?;
+        self.clear_overlay()
+    }
+
+    fn slide_still(&mut self, edge: Edge, over_ms: u64) -> Result<(), String> {
+        self.ease(over_ms, |s, t| s.overlay_shift(edge, t))?;
+        self.clear_overlay()
+    }
+
+    fn show_still(&mut self, png: &[u8]) -> Result<(), String> {
+        let src = JsonValue::String(format!("data:image/png;base64,{}", base64::encode(png)))
+            .to_json_string();
+        self.evaluate_top(&format!(
+            "(() => {{ \
+              let n = document.getElementById('__wd_scene'); \
+              if (!n) {{ \
+                n = document.createElement('div'); \
+                n.id = '__wd_scene'; \
+                n.dataset.wdOverlay = ''; \
+                n.setAttribute('aria-hidden', 'true'); \
+                document.documentElement.appendChild(n); \
+              }} \
+              n.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483640;pointer-events:none;background:#000;opacity:1'; \
+              n.replaceChildren(); \
+              const img = document.createElement('img'); \
+              img.dataset.wdOverlay = ''; \
+              img.alt = ''; \
+              img.src = {src}; \
+              img.style.cssText = 'all:initial;position:absolute;inset:0;width:100%;height:100%;object-fit:fill'; \
+              n.appendChild(img); \
+            }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn cover(&mut self, opacity: f64, title: Option<&str>) -> Result<(), String> {
+        let title = match title {
+            Some(t) => JsonValue::String(t.to_string()).to_json_string(),
+            None => "null".to_string(),
+        };
+        self.evaluate_top(&format!(
+            "(() => {{ \
+              let n = document.getElementById('__wd_scene'); \
+              if (!n) {{ \
+                n = document.createElement('div'); \
+                n.id = '__wd_scene'; \
+                n.dataset.wdOverlay = ''; \
+                n.setAttribute('aria-hidden', 'true'); \
+                document.documentElement.appendChild(n); \
+              }} \
+              n.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483640;pointer-events:none;background:#000;opacity:{opacity}'; \
+              n.replaceChildren(); \
+              if ({title} != null) {{ \
+                const p = document.createElement('div'); \
+                p.dataset.wdOverlay = ''; \
+                p.textContent = {title}; \
+                p.style.cssText = 'all:initial;box-sizing:content-box;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font:600 48px/1.2 system-ui,sans-serif;text-align:center;max-width:70vw'; \
+                n.appendChild(p); \
+              }} \
+            }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn overlay_opacity(&mut self, opacity: f64) -> Result<(), String> {
+        self.evaluate_top(&format!(
+            "(() => {{ const n = document.getElementById('__wd_scene'); if (n) n.style.opacity = '{opacity}'; }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn overlay_clip(&mut self, edge: Edge, t: f64) -> Result<(), String> {
+        let p = t * 100.0;
+        let clip = match edge {
+            Edge::Left => format!("inset(0 {p}% 0 0)"),
+            Edge::Right => format!("inset(0 0 0 {p}%)"),
+            Edge::Up => format!("inset(0 0 {p}% 0)"),
+            Edge::Down => format!("inset({p}% 0 0 0)"),
+        };
+        self.evaluate_top(&format!(
+            "(() => {{ const n = document.getElementById('__wd_scene'); if (n) n.style.clipPath = '{clip}'; }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn overlay_shift(&mut self, edge: Edge, t: f64) -> Result<(), String> {
+        let p = t * 100.0;
+        let shift = match edge {
+            Edge::Left => format!("translateX(-{p}%)"),
+            Edge::Right => format!("translateX({p}%)"),
+            Edge::Up => format!("translateY(-{p}%)"),
+            Edge::Down => format!("translateY({p}%)"),
+        };
+        self.evaluate_top(&format!(
+            "(() => {{ const n = document.getElementById('__wd_scene'); if (n) n.style.transform = '{shift}'; }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn clear_overlay(&mut self) -> Result<(), String> {
+        self.evaluate_top(
+            "(() => { const n = document.getElementById('__wd_scene'); if (n) n.remove(); })()",
+        )?;
         Ok(())
     }
 
@@ -668,11 +1222,14 @@ impl CdpSession {
     /// A navigation wipes page overlays: show the caption again with its
     /// remaining time, and while recording put the cursor back where it was.
     fn restore_overlays(&mut self) -> Result<(), String> {
-        if let Some((text, until)) = self.caption.clone() {
-            match until.map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64) {
+        if let Some(shown) = self.caption.clone() {
+            match shown
+                .until
+                .map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64)
+            {
                 // Expired: a 0 would mean "keep until replaced".
                 Some(0) => self.caption = None,
-                left => self.show_caption(&text, left.unwrap_or(0))?,
+                left => self.show_caption(&shown.text, left.unwrap_or(0), shown.top)?,
             }
         }
         if let (true, Some((x, y))) = (self.is_recording(), self.mouse) {
@@ -879,11 +1436,21 @@ impl CdpSession {
     }
 
     pub fn navigate(&mut self, url: &str, timeout_ms: u64) -> Result<(), String> {
+        if let Some(scene) = self.scene.take() {
+            let url = url.to_string();
+            return self.travel(scene, move |s| s.navigate_raw(&url, timeout_ms));
+        }
+        self.navigate_raw(url, timeout_ms)
+    }
+
+    fn navigate_raw(&mut self, url: &str, timeout_ms: u64) -> Result<(), String> {
         let mut params = HashMap::new();
         params.insert("url".to_string(), JsonValue::String(url.to_string()));
         self.call("Page.navigate", JsonValue::Object(params))?;
 
         self.await_ready(timeout_ms);
+        // The new document has no camera transform.
+        self.camera = 1.0;
         self.restore_overlays()
     }
 
@@ -1181,7 +1748,7 @@ impl CdpSession {
     fn quad_of(&mut self, object_id: &str) -> Result<[f64; 8], String> {
         self.call_on(
             object_id,
-            r#"function() { this.scrollIntoView({ block: "center", inline: "center" }); }"#,
+            r#"function() { this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); }"#,
         )?;
 
         let mut params = HashMap::new();
@@ -1213,32 +1780,60 @@ impl CdpSession {
             (x, y)
         };
         self.mouse_event("mousePressed", x, y, 1.0)?;
-        self.mouse_event("mouseReleased", x, y, 1.0)
+        self.mouse_event("mouseReleased", x, y, 1.0)?;
+        self.pressed = false;
+        Ok(())
     }
 
     /// While recording, moves glide from the last position, so a viewer can
     /// follow the pointer.
     fn mouse_event(&mut self, kind: &str, x: f64, y: f64, clicks: f64) -> Result<(), String> {
+        // Hover and the recording glide share this path. A button already
+        // down has to stay down, or the page sees the press end early.
+        let held = (kind == "mouseMoved" && self.pressed).then_some(1.0);
         if self.is_recording() && kind == "mouseMoved" {
             // The first move has no origin to glide from; it just lands.
             let (x0, y0) = self.mouse.unwrap_or((x, y));
             for i in 1..GLIDE_STEPS {
                 let t = f64::from(i) / f64::from(GLIDE_STEPS);
                 let e = t * t * (3.0 - 2.0 * t); // smoothstep
-                self.dispatch_mouse(kind, x0 + (x - x0) * e, y0 + (y - y0) * e, 0.0)?;
+                self.dispatch_mouse_at(kind, x0 + (x - x0) * e, y0 + (y - y0) * e, 0.0, held)?;
                 self.idle(GLIDE_STEP_MS)?;
             }
         }
         self.mouse = Some((x, y));
-        self.dispatch_mouse(kind, x, y, clicks)
+        match held {
+            Some(buttons) => self.dispatch_mouse_at(kind, x, y, clicks, Some(buttons)),
+            None => self.dispatch_mouse(kind, x, y, clicks),
+        }
     }
 
     fn dispatch_mouse(&mut self, kind: &str, x: f64, y: f64, clicks: f64) -> Result<(), String> {
+        self.dispatch_mouse_at(kind, x, y, clicks, None)
+    }
+
+    /// `buttons` set means the left button: the bitmask is the buttons still
+    /// down after the event (1 while held, 0 on release). `None` keeps the
+    /// click/hover path, which only names a button when `clicks` is set.
+    fn dispatch_mouse_at(
+        &mut self,
+        kind: &str,
+        x: f64,
+        y: f64,
+        clicks: f64,
+        buttons: Option<f64>,
+    ) -> Result<(), String> {
         let mut params = HashMap::new();
         params.insert("type".to_string(), JsonValue::String(kind.to_string()));
         params.insert("x".to_string(), JsonValue::Number(x));
         params.insert("y".to_string(), JsonValue::Number(y));
-        if clicks > 0.0 {
+        if let Some(buttons) = buttons {
+            params.insert("button".to_string(), JsonValue::String("left".to_string()));
+            params.insert("buttons".to_string(), JsonValue::Number(buttons));
+            if clicks > 0.0 {
+                params.insert("clickCount".to_string(), JsonValue::Number(clicks));
+            }
+        } else if clicks > 0.0 {
             params.insert("button".to_string(), JsonValue::String("left".to_string()));
             params.insert("clickCount".to_string(), JsonValue::Number(clicks));
             params.insert("buttons".to_string(), JsonValue::Number(1.0));
@@ -1338,10 +1933,19 @@ impl CdpSession {
     }
 
     pub fn reload(&mut self, timeout_ms: u64) -> Result<String, String> {
+        if let Some(scene) = self.scene.take() {
+            self.travel(scene, |s| s.reload_raw(timeout_ms))?;
+            return self.current_url();
+        }
+        self.reload_raw(timeout_ms)?;
+        self.current_url()
+    }
+
+    fn reload_raw(&mut self, timeout_ms: u64) -> Result<(), String> {
         self.call("Page.reload", JsonValue::Object(HashMap::new()))?;
         self.await_ready(timeout_ms);
-        self.restore_overlays()?;
-        self.current_url()
+        self.camera = 1.0;
+        self.restore_overlays()
     }
 
     pub fn current_url(&mut self) -> Result<String, String> {
@@ -1416,6 +2020,119 @@ impl CdpSession {
         })();
         self.release(&object_id);
         result
+    }
+
+    /// Press the left button and hold it. A locator is the element's centre.
+    pub fn mouse_down(&mut self, at: PointerAt<'_>, timeout_ms: u64) -> Result<(), String> {
+        if self.pressed {
+            return Err("mouse is already down; mouse-up before pressing again".to_string());
+        }
+        let (object_id, x, y) = match at {
+            PointerAt::Xy(x, y) => (None, x, y),
+            PointerAt::Locator(spec) => {
+                let id = self.resolve(spec, timeout_ms)?;
+                match self.centre_of(&id) {
+                    Ok((x, y)) => (Some(id), x, y),
+                    Err(e) => {
+                        self.release(&id);
+                        return Err(e);
+                    }
+                }
+            }
+        };
+        let result = self.press_at(object_id.as_deref(), x, y);
+        if let Some(id) = object_id {
+            self.release(&id);
+        }
+        result
+    }
+
+    fn press_at(&mut self, object_id: Option<&str>, x: f64, y: f64) -> Result<(), String> {
+        self.mouse_event("mouseMoved", x, y, 0.0)?;
+        let (x, y) = if self.is_recording() {
+            self.idle(PRESS_BEAT_MS)?;
+            match object_id {
+                Some(id) => self.centre_of(id)?,
+                None => (x, y),
+            }
+        } else {
+            (x, y)
+        };
+        self.dispatch_mouse_at("mousePressed", x, y, 1.0, Some(1.0))?;
+        self.mouse = Some((x, y));
+        self.pressed = true;
+        Ok(())
+    }
+
+    /// Move to `x`, `y`. `steps` samples along the path, including the end
+    /// (at least 1). `over_ms` is how long the move takes. Samples go out
+    /// directly, so a recording glide is not added on top. While the button
+    /// is down, each sample keeps it down.
+    pub fn mouse_move(&mut self, x: f64, y: f64, steps: u32, over_ms: u64) -> Result<(), String> {
+        let steps = if self.mouse.is_none() {
+            1
+        } else {
+            steps.max(1)
+        };
+        let (x0, y0) = self.mouse.unwrap_or((x, y));
+        for i in 1..=steps {
+            let wait = sample_wait(over_ms, steps, i);
+            if wait > 0 {
+                self.idle(wait)?;
+            }
+            let t = f64::from(i) / f64::from(steps);
+            let (px, py) = (x0 + (x - x0) * t, y0 + (y - y0) * t);
+            if self.pressed {
+                self.dispatch_mouse_at("mouseMoved", px, py, 0.0, Some(1.0))?;
+            } else {
+                self.dispatch_mouse("mouseMoved", px, py, 0.0)?;
+            }
+            self.mouse = Some((px, py));
+        }
+        Ok(())
+    }
+
+    /// Release the left button at the last position.
+    pub fn mouse_up(&mut self) -> Result<(), String> {
+        if !self.pressed {
+            return Err("mouse is not down".to_string());
+        }
+        let (x, y) = self
+            .mouse
+            .ok_or_else(|| "mouse has no position".to_string())?;
+        self.dispatch_mouse_at("mouseReleased", x, y, 1.0, Some(0.0))?;
+        self.pressed = false;
+        Ok(())
+    }
+
+    /// Press at `from`, move to `to`, release. A failed move still releases.
+    pub fn drag(
+        &mut self,
+        from: PointerAt<'_>,
+        to: PointerAt<'_>,
+        steps: u32,
+        over_ms: u64,
+        timeout_ms: u64,
+    ) -> Result<(), String> {
+        self.mouse_down(from, timeout_ms)?;
+        let moved = self
+            .point_of(to, timeout_ms)
+            .and_then(|(x, y)| self.mouse_move(x, y, steps, over_ms));
+        let released = self.mouse_up();
+        moved?;
+        released
+    }
+
+    fn point_of(&mut self, at: PointerAt<'_>, timeout_ms: u64) -> Result<(f64, f64), String> {
+        match at {
+            PointerAt::Xy(x, y) => Ok((x, y)),
+            PointerAt::Locator(spec) => {
+                let id = self.resolve(spec, timeout_ms)?;
+                let point = self.centre_of(&id);
+                self.release(&id);
+                point
+            }
+        }
     }
 
     /// Attach local files to the file input `spec` names: the input itself,
@@ -1535,7 +2252,7 @@ impl CdpSession {
             let clip_val = self.call_on(
                 &object_id,
                 r#"function() {
-                    this.scrollIntoView({ block: "center", inline: "center" });
+                    this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
                     const r = this.getBoundingClientRect();
                     return { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height };
                 }"#,
@@ -1868,6 +2585,27 @@ fn truncate_middle(s: &str, limit: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::sample_wait;
+
+    #[test]
+    fn sample_waits_sum_to_the_requested_duration() {
+        let sum = |over, steps| {
+            (1..=steps)
+                .map(|i| sample_wait(over, steps, i))
+                .sum::<u64>()
+        };
+        assert_eq!(sum(300, 500), 300);
+        assert_eq!(sum(0, 500), 0);
+        assert_eq!(sum(100, 3), 100);
+        assert_eq!(sum(100, 2), 100);
+        assert_eq!(sum(19, 20), 19);
+        assert_eq!(sum(99, 20), 99);
+        assert_eq!(sum(10, 1), 10);
+        assert_eq!(sample_wait(300, 500, 1), 1);
+        assert_eq!(sample_wait(300, 500, 300), 1);
+        assert_eq!(sample_wait(300, 500, 301), 0);
+    }
+
     #[test]
     fn ax_reading_order_is_preorder_and_survives_bad_links() {
         let raw = r#"[

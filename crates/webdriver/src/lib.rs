@@ -13,7 +13,7 @@ pub mod tts;
 use browser::BrowserInstance;
 use cdp::{CdpSession, ConsoleEntry};
 use cli::{Action, CliOptions};
-use dsl::{ConsoleMode, Step};
+use dsl::{ConsoleMode, Point, Step};
 use local_common::format_size;
 use local_common::term::{color_enabled_for, file_uri, format_duration, Colour};
 use std::fs;
@@ -149,11 +149,12 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
         let _ = writeln!(out, "{}", c.gray(format!("launching [{profile}]")));
     }
 
-    let (mut instance, mut session) = BrowserInstance::launch(
+    let (mut instance, mut session) = BrowserInstance::launch_with(
         opts.custom_browser.as_deref(),
         opts.headless,
         target_dir,
         &opts.browser_args,
+        opts.webgl,
     )?;
     session.set_default_timeout(opts.default_timeout_ms);
 
@@ -212,7 +213,9 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
             let mut stop = false;
             for step in &parsed {
                 step_num += 1;
-                match run_step(&mut session, step, step_num, opts, out, &c) {
+                let flow = run_step(&mut session, step, step_num, opts, out, &c);
+                warn_gpu(&mut session, out, &c);
+                match flow {
                     Ok(Flow::Continue) => {}
                     Ok(Flow::Stop) => {
                         stop = true;
@@ -254,7 +257,9 @@ fn execute_steps(
 ) -> Result<Flow, String> {
     for step in steps {
         *step_num += 1;
-        match run_step(session, step, *step_num, opts, out, c) {
+        let flow = run_step(session, step, *step_num, opts, out, c);
+        warn_gpu(session, out, c);
+        match flow {
             Ok(Flow::Continue) => {}
             Ok(Flow::Stop) => return Ok(Flow::Stop),
             Err(e) => {
@@ -267,6 +272,9 @@ fn execute_steps(
             }
         }
     }
+    // Still armed: the next command plays it, or `finish_recording` when the
+    // run actually ends. Playing it here would spend a `--repl` scene on
+    // about:blank before stdin is read.
     Ok(Flow::Continue)
 }
 
@@ -306,6 +314,15 @@ fn run_step(
     c: &Colour,
 ) -> Result<Flow, String> {
     let started = Instant::now();
+
+    // A scene waits for the next goto or reload. Anything else means it
+    // plays on this page, before that step.
+    if !matches!(
+        step,
+        Step::Close | Step::Goto(_) | Step::Reload { .. } | Step::Scene { .. }
+    ) {
+        session.play_scene_here()?;
+    }
 
     let outcome: Outcome = match step {
         Step::Close => return Ok(Flow::Stop),
@@ -349,14 +366,25 @@ fn run_step(
             session.idle(*duration_ms)?;
             Outcome::ok()
         }
-        Step::Record { path: Some(path) } => {
-            session.start_recording(path)?;
-            Outcome::with(format!("recording to {path}"))
+        Step::Record {
+            path: Some(path),
+            crf,
+        } => {
+            session.start_recording(path, *crf)?;
+            let note = match crf {
+                Some(n) => format!("recording to {path} crf {n}"),
+                None => format!("recording to {path}"),
+            };
+            Outcome::with(note)
         }
-        Step::Record { path: None } => recording_outcome(session.stop_recording()?, c),
+        Step::Record { path: None, .. } => recording_outcome(session.stop_recording()?, c),
         Step::RecordSpeed { factor } => {
             session.set_record_speed(*factor)?;
             Outcome::with(format!("speed {factor}x"))
+        }
+        Step::RecordDrop => {
+            session.drop_recording()?;
+            Outcome::with("dropping until the next record step")
         }
         Step::If {
             selector,
@@ -373,6 +401,7 @@ fn run_step(
             text,
             duration_ms,
             hold,
+            top,
         } => {
             // Narrate only what a recording keeps. A clip made here (not
             // warmed up front, e.g. in --repl) is cut out of the video.
@@ -394,7 +423,7 @@ fn run_step(
             } else {
                 0
             };
-            session.caption(text, shown, clip.map(|c| c.path))?;
+            session.caption(text, shown, clip.map(|c| c.path), *top)?;
             session.hold(if *hold { shown.max(spoken) } else { spoken })?;
             Outcome::ok()
         }
@@ -407,6 +436,36 @@ fn run_step(
             session.hold(*duration_ms)?;
             Outcome::ok()
         }
+        Step::Scroll {
+            selector,
+            over_ms,
+            timeout_ms,
+        } => {
+            session.scroll_to(selector, *over_ms, *timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::Zoom {
+            selector,
+            scale,
+            over_ms,
+            timeout_ms,
+        } => {
+            session.zoom_to(selector, *scale, *over_ms, *timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::ZoomOut { over_ms } => {
+            session.zoom_out(*over_ms)?;
+            Outcome::ok()
+        }
+        Step::Scene {
+            title,
+            entrance,
+            edge,
+            over_ms,
+        } => {
+            session.arm_scene(title.clone(), *entrance, *edge, *over_ms)?;
+            Outcome::with(title.clone())
+        }
         Step::Reload { timeout_ms } => Outcome::with(session.reload(*timeout_ms)?),
         Step::Click { selector } => {
             session.click(selector, opts.default_timeout_ms)?;
@@ -417,6 +476,38 @@ fn run_step(
         }
         Step::Hover { selector } => {
             session.hover(selector, opts.default_timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::MouseDown { at } => {
+            session.mouse_down(pointer(at), opts.default_timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::MouseMove {
+            x,
+            y,
+            steps,
+            over_ms,
+        } => {
+            session.mouse_move(*x, *y, *steps, *over_ms)?;
+            Outcome::ok()
+        }
+        Step::MouseUp => {
+            session.mouse_up()?;
+            Outcome::ok()
+        }
+        Step::Drag {
+            from,
+            to,
+            steps,
+            over_ms,
+        } => {
+            session.drag(
+                pointer(from),
+                pointer(to),
+                *steps,
+                *over_ms,
+                opts.default_timeout_ms,
+            )?;
             Outcome::ok()
         }
         Step::Press { chord } => {
@@ -597,6 +688,13 @@ fn caption_texts(steps: &[Step], texts: &mut Vec<String>) {
     }
 }
 
+fn pointer(at: &Point) -> cdp::PointerAt<'_> {
+    match at {
+        Point::Locator(spec) => cdp::PointerAt::Locator(spec),
+        Point::At { x, y } => cdp::PointerAt::Xy(*x, *y),
+    }
+}
+
 fn verb_of(step: &Step) -> &'static str {
     match step {
         Step::Goto(_) => "goto",
@@ -605,14 +703,22 @@ fn verb_of(step: &Step) -> &'static str {
         Step::WaitForUrl { .. } => "wait-for-url",
         Step::WaitForHydration { .. } => "wait-for-hydration",
         Step::Wait { .. } => "wait",
-        Step::Record { .. } | Step::RecordSpeed { .. } => "record",
+        Step::Record { .. } | Step::RecordSpeed { .. } | Step::RecordDrop => "record",
         Step::If { visible: true, .. } => "if",
         Step::If { .. } => "unless",
         Step::Caption { .. } => "caption",
         Step::Highlight { .. } => "highlight",
+        Step::Scroll { .. } => "scroll",
+        Step::Zoom { .. } => "zoom",
+        Step::ZoomOut { .. } => "zoom",
+        Step::Scene { .. } => "scene",
         Step::Reload { .. } => "reload",
         Step::Click { .. } => "click",
         Step::Hover { .. } => "hover",
+        Step::MouseDown { .. } => "mouse-down",
+        Step::MouseMove { .. } => "mouse-move",
+        Step::MouseUp => "mouse-up",
+        Step::Drag { .. } => "drag",
         Step::Upload { .. } => "upload",
         Step::Press { .. } => "press",
         Step::Type { clear: true, .. } => "fill",
@@ -693,16 +799,30 @@ fn status_word(status: &Status, c: &Colour) -> String {
 
 /// A script that ends mid-recording still gets its video. Returns the
 /// failures to add, so a failed encode fails the run's exit code.
+/// Print GPU-process failures Chrome wrote since the last step.
+fn warn_gpu(session: &mut CdpSession, out: &mut impl Write, c: &Colour) {
+    for line in session.take_gpu_notes() {
+        let _ = writeln!(out, "{} {line}", c.yellow("warn"));
+    }
+}
+
 fn finish_recording(session: &mut CdpSession, out: &mut impl Write, c: &Colour) -> usize {
+    warn_gpu(session, out, c);
+    let scene_failed = session
+        .play_scene_here()
+        .map_err(|e| {
+            let _ = writeln!(out, "{} scene {e}", c.red("err"));
+        })
+        .is_err();
     if !session.is_recording() {
-        return 0;
+        return usize::from(scene_failed);
     }
     match session.stop_recording() {
         Ok(done) => {
             let o = recording_outcome(done, c);
             let word = status_word(&o.status, c);
             let _ = writeln!(out, "{word} record {}", o.detail.unwrap_or_default());
-            0
+            usize::from(scene_failed)
         }
         Err(e) => {
             let _ = writeln!(out, "{} record {e}", c.red("err"));
@@ -911,6 +1031,7 @@ mod tests {
         let opts = CliOptions {
             custom_browser: None,
             browser_args: Vec::new(),
+            webgl: false,
             default_timeout_ms: 5_000,
             headless: true,
             quiet: false,

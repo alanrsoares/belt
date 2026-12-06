@@ -60,6 +60,26 @@ pub enum Step {
     Hover {
         selector: String,
     },
+    /// Left button down. A locator is the element's centre.
+    MouseDown {
+        at: Point,
+    },
+    /// Move to viewport coordinates. `steps` includes the destination.
+    MouseMove {
+        x: f64,
+        y: f64,
+        steps: u32,
+        over_ms: u64,
+    },
+    /// Release the left button at the last position.
+    MouseUp,
+    /// Press, move, release.
+    Drag {
+        from: Point,
+        to: Point,
+        steps: u32,
+        over_ms: u64,
+    },
     /// One or more files set on one file input in a single change.
     Upload {
         selector: String,
@@ -88,13 +108,17 @@ pub enum Step {
         mode: ConsoleMode,
     },
     /// Start a screencast to `path`, or stop it when `None`.
+    /// `crf` is the libx264 quality for an mp4 or mov.
     Record {
         path: Option<String>,
+        crf: Option<u8>,
     },
     /// Play the video from here at `factor` times real speed.
     RecordSpeed {
         factor: f64,
     },
+    /// Leave the video out until the next record step.
+    RecordDrop,
     /// Run `then` only if `selector` is visible now (`visible`), or only if it
     /// is not. Checked once, without waiting.
     If {
@@ -104,10 +128,12 @@ pub enum Step {
     },
     /// Overlay caption; `duration_ms == 0` keeps it until the next caption.
     /// `hold` (from `auto`) makes a recording wait `duration_ms` at 1x.
+    /// `top` places it at the top; otherwise the bottom.
     Caption {
         text: String,
         duration_ms: u64,
         hold: bool,
+        top: bool,
     },
     /// Ring an element for `duration_ms`; a recording waits that long at 1x.
     Highlight {
@@ -115,7 +141,59 @@ pub enum Step {
         duration_ms: u64,
         timeout_ms: u64,
     },
+    /// Ease `selector` to the centre of the viewport.
+    Scroll {
+        selector: String,
+        over_ms: u64,
+        timeout_ms: u64,
+    },
+    /// Ease a zoom onto `selector`. `scale` is 1 to 4.
+    Zoom {
+        selector: String,
+        scale: f64,
+        over_ms: u64,
+        timeout_ms: u64,
+    },
+    /// Ease the page back to scale 1.
+    ZoomOut {
+        over_ms: u64,
+    },
+    /// Arm a scene entrance. The next `goto` or `reload` plays it; any other
+    /// step plays it on the current page.
+    Scene {
+        title: String,
+        entrance: Entrance,
+        edge: Edge,
+        over_ms: u64,
+    },
     Close,
+}
+
+/// How a scene enters. `Fade` is the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entrance {
+    Cut,
+    Fade,
+    Dissolve,
+    Wipe,
+    Slide,
+    Card,
+}
+
+/// Which way a `wipe` or `slide` leaves. `Left` is the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Where a pointer verb aims: an element's centre, or viewport coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Point {
+    Locator(String),
+    At { x: f64, y: f64 },
 }
 
 /// What `console` should print.
@@ -131,6 +209,12 @@ pub enum ConsoleMode {
 
 /// How long `highlight` shows its ring when no duration is given.
 const HIGHLIGHT_MS: u64 = 1_000;
+/// Default length of a scroll or zoom.
+const CAMERA_OVER_MS: u64 = 600;
+/// Default length of a scene entrance.
+const SCENE_OVER_MS: u64 = 500;
+/// `zoom` scale when none is given.
+const ZOOM_SCALE: f64 = 2.0;
 
 /// Time to read `text` aloud-ish: ~200 words a minute, at least 1.5s.
 pub fn reading_ms(text: &str) -> u64 {
@@ -511,10 +595,17 @@ fn parse_marked(
                 idx += 1;
                 steps.push(Step::RecordSpeed { factor });
             }
+            "record" if tokens.get(idx + 1).is_some_and(|t| t == "drop") => {
+                idx += 2;
+                steps.push(Step::RecordDrop);
+            }
             // Bare `stop` mirrors `--help` (`record <path> | stop`) and works in `--repl`.
             "stop" => {
                 idx += 1;
-                steps.push(Step::Record { path: None });
+                steps.push(Step::Record {
+                    path: None,
+                    crf: None,
+                });
             }
             "record" => {
                 idx += 1;
@@ -524,7 +615,11 @@ fn parse_marked(
                     None => return Err("'record' requires <path> or 'stop'".to_string()),
                 };
                 idx += 1;
-                steps.push(Step::Record { path });
+                let crf = match &path {
+                    Some(path) => take_crf(tokens, &mut idx, path)?,
+                    None => None,
+                };
+                steps.push(Step::Record { path, crf });
             }
             "caption" => {
                 idx += 1;
@@ -532,6 +627,11 @@ fn parse_marked(
                 // shows "close". Bare `caption` or `caption ""` clears it.
                 let text = tokens.get(idx).cloned().unwrap_or_default();
                 idx += 1;
+                let mut top = false;
+                if tokens.get(idx).is_some_and(|t| t == "top" || t == "bottom") {
+                    top = tokens[idx] == "top";
+                    idx += 1;
+                }
                 let mut duration_ms = 0;
                 let mut hold = false;
                 if tokens.get(idx).is_some_and(|t| t == "auto") {
@@ -546,6 +646,7 @@ fn parse_marked(
                     text,
                     duration_ms,
                     hold,
+                    top,
                 });
             }
             "highlight" => {
@@ -564,6 +665,81 @@ fn parse_marked(
                     selector,
                     duration_ms,
                     timeout_ms: default_timeout_ms,
+                });
+            }
+            "scroll" => {
+                idx += 1;
+                let selector = tokens
+                    .get(idx)
+                    .filter(|t| !t.starts_with("--") && !is_verb(t))
+                    .cloned()
+                    .ok_or_else(|| "'scroll' requires a locator".to_string())?;
+                idx += 1;
+                let over_ms = take_over(tokens, &mut idx)?.unwrap_or(CAMERA_OVER_MS);
+                steps.push(Step::Scroll {
+                    selector,
+                    over_ms,
+                    timeout_ms: default_timeout_ms,
+                });
+            }
+            "zoom" => {
+                idx += 1;
+                if tokens.get(idx).is_some_and(|t| t == "out") {
+                    idx += 1;
+                    let over_ms = take_over(tokens, &mut idx)?.unwrap_or(CAMERA_OVER_MS);
+                    steps.push(Step::ZoomOut { over_ms });
+                    continue;
+                }
+                let selector = tokens
+                    .get(idx)
+                    .filter(|t| !t.starts_with("--") && !is_verb(t))
+                    .cloned()
+                    .ok_or_else(|| "'zoom' requires a locator, or 'out'".to_string())?;
+                idx += 1;
+                let mut scale = ZOOM_SCALE;
+                if let Some(tok) = tokens.get(idx) {
+                    if let Ok(n) = tok.parse::<f64>() {
+                        if n.is_finite() && (1.0..=4.0).contains(&n) {
+                            scale = n;
+                            idx += 1;
+                        } else if n.is_finite() {
+                            return Err(format!("zoom scale must be from 1 to 4, not {tok}"));
+                        }
+                    }
+                }
+                let over_ms = take_over(tokens, &mut idx)?.unwrap_or(CAMERA_OVER_MS);
+                steps.push(Step::Zoom {
+                    selector,
+                    scale,
+                    over_ms,
+                    timeout_ms: default_timeout_ms,
+                });
+            }
+            "scene" => {
+                idx += 1;
+                let title = tokens
+                    .get(idx)
+                    .cloned()
+                    .ok_or_else(|| "'scene' requires a title".to_string())?;
+                idx += 1;
+                let mut entrance = Entrance::Fade;
+                let mut edge = Edge::Left;
+                if let Some(name) = tokens.get(idx).and_then(|t| parse_entrance(t)) {
+                    entrance = name;
+                    idx += 1;
+                    if matches!(entrance, Entrance::Wipe | Entrance::Slide) {
+                        if let Some(dir) = tokens.get(idx).and_then(|t| parse_edge(t)) {
+                            edge = dir;
+                            idx += 1;
+                        }
+                    }
+                }
+                let over_ms = take_over(tokens, &mut idx)?.unwrap_or(SCENE_OVER_MS);
+                steps.push(Step::Scene {
+                    title,
+                    entrance,
+                    edge,
+                    over_ms,
                 });
             }
             "click" => {
@@ -738,6 +914,38 @@ fn parse_marked(
                 idx += 1;
                 steps.push(Step::Hover { selector });
             }
+            "mouse-down" => {
+                idx += 1;
+                let at = take_point(tokens, &mut idx, "mouse-down")?;
+                steps.push(Step::MouseDown { at });
+            }
+            "mouse-move" => {
+                idx += 1;
+                let (x, y) = take_xy(tokens, &mut idx, "mouse-move")?;
+                let (n, over_ms) = take_gesture(tokens, &mut idx)?;
+                steps.push(Step::MouseMove {
+                    x,
+                    y,
+                    steps: n,
+                    over_ms,
+                });
+            }
+            "mouse-up" => {
+                idx += 1;
+                steps.push(Step::MouseUp);
+            }
+            "drag" => {
+                idx += 1;
+                let from = take_point(tokens, &mut idx, "drag")?;
+                let to = take_point(tokens, &mut idx, "drag")?;
+                let (n, over_ms) = take_gesture(tokens, &mut idx)?;
+                steps.push(Step::Drag {
+                    from,
+                    to,
+                    steps: n,
+                    over_ms,
+                });
+            }
             "snapshot" => {
                 idx += 1;
                 let mut all = false;
@@ -858,6 +1066,126 @@ fn parse_marked(
     Ok(steps)
 }
 
+fn coord(s: &str) -> Option<f64> {
+    let n = s.parse::<f64>().ok()?;
+    n.is_finite().then_some(n)
+}
+
+/// A locator, or two numbers. A flag is not a target. A word that is also a
+/// verb (`dialog`, `text`) is still a locator.
+fn take_point(tokens: &[String], idx: &mut usize, verb: &str) -> Result<Point, String> {
+    let Some(tok) = tokens.get(*idx) else {
+        return Err(format!("'{verb}' requires a locator or <x> <y>"));
+    };
+    if tok.starts_with("--") {
+        return Err(format!("'{verb}' requires a locator or <x> <y>"));
+    }
+    if let (Some(x), Some(y)) = (coord(tok), tokens.get(*idx + 1).and_then(|t| coord(t))) {
+        *idx += 2;
+        return Ok(Point::At { x, y });
+    }
+    *idx += 1;
+    Ok(Point::Locator(tok.clone()))
+}
+
+fn take_xy(tokens: &[String], idx: &mut usize, verb: &str) -> Result<(f64, f64), String> {
+    match (
+        tokens.get(*idx).and_then(|t| coord(t)),
+        tokens.get(*idx + 1).and_then(|t| coord(t)),
+    ) {
+        (Some(x), Some(y)) => {
+            *idx += 2;
+            Ok((x, y))
+        }
+        _ => Err(format!("'{verb}' requires <x> <y>")),
+    }
+}
+
+/// `--steps` (default 1) and `--over` (default 0, no pause).
+fn take_gesture(tokens: &[String], idx: &mut usize) -> Result<(u32, u64), String> {
+    let mut steps = 1u32;
+    let mut over_ms = 0u64;
+    while tokens.get(*idx).is_some_and(|t| t.starts_with("--")) {
+        let flag = tokens[*idx].as_str();
+        *idx += 1;
+        match flag {
+            "--steps" => {
+                steps = tokens
+                    .get(*idx)
+                    .and_then(|t| t.parse::<u32>().ok())
+                    .filter(|n| *n >= 1)
+                    .ok_or_else(|| "'--steps' requires a number above 0".to_string())?;
+                *idx += 1;
+            }
+            "--over" => {
+                let raw = tokens
+                    .get(*idx)
+                    .ok_or_else(|| "'--over' requires a duration (e.g. 300ms)".to_string())?;
+                over_ms = parse_duration_ms(raw)?;
+                *idx += 1;
+            }
+            other => return Err(format!("unknown flag '{other}'")),
+        }
+    }
+    Ok((steps, over_ms))
+}
+
+/// `--over <duration>` when it is the next token.
+fn take_over(tokens: &[String], idx: &mut usize) -> Result<Option<u64>, String> {
+    if tokens.get(*idx).is_some_and(|t| t == "--over") {
+        *idx += 1;
+        let raw = tokens
+            .get(*idx)
+            .ok_or_else(|| "'--over' requires a duration (e.g. 600ms)".to_string())?;
+        let ms = parse_duration_ms(raw)?;
+        *idx += 1;
+        Ok(Some(ms))
+    } else {
+        Ok(None)
+    }
+}
+
+/// `crf <0-51>` after a record path. Only an mp4 or mov can carry it.
+fn take_crf(tokens: &[String], idx: &mut usize, path: &str) -> Result<Option<u8>, String> {
+    if !tokens.get(*idx).is_some_and(|t| t == "crf") {
+        return Ok(None);
+    }
+    *idx += 1;
+    let n = tokens
+        .get(*idx)
+        .and_then(|t| t.parse::<u8>().ok())
+        .filter(|n| *n <= 51)
+        .ok_or_else(|| "'crf' requires a number from 0 to 51".to_string())?;
+    *idx += 1;
+    let ext = path.rsplit_once('.').map(|(_, ext)| ext);
+    if !matches!(ext, Some("mp4" | "mov")) {
+        return Err("crf applies to an mp4 or mov recording".to_string());
+    }
+    Ok(Some(n))
+}
+
+fn parse_entrance(s: &str) -> Option<Entrance> {
+    Some(match s {
+        "cut" => Entrance::Cut,
+        "fade" => Entrance::Fade,
+        "dissolve" => Entrance::Dissolve,
+        "wipe" => Entrance::Wipe,
+        "slide" => Entrance::Slide,
+        "card" => Entrance::Card,
+        _ => return None,
+    })
+}
+
+fn parse_edge(s: &str) -> Option<Edge> {
+    Some(match s {
+        "left" => Edge::Left,
+        "right" => Edge::Right,
+        "up" => Edge::Up,
+        "down" => Edge::Down,
+        _ => return None,
+    })
+}
+
 fn is_url(s: &str) -> bool {
     s.starts_with("http://")
         || s.starts_with("https://")
@@ -888,6 +1216,10 @@ fn is_verb(s: &str) -> bool {
             | "settle"
             | "press"
             | "hover"
+            | "mouse-down"
+            | "mouse-move"
+            | "mouse-up"
+            | "drag"
             | "upload"
             | "url"
             | "title"
@@ -902,6 +1234,9 @@ fn is_verb(s: &str) -> bool {
             | "stop"
             | "caption"
             | "highlight"
+            | "scroll"
+            | "zoom"
+            | "scene"
             | "if"
             | "unless"
             | "close"
@@ -1313,6 +1648,42 @@ mod tests {
     }
 
     #[test]
+    fn record_drop_crf_and_caption_place_parse() {
+        assert_eq!(
+            parse_script("record drop", 1000).unwrap(),
+            vec![Step::RecordDrop]
+        );
+        assert_eq!(
+            parse_script("record demo.mp4 crf 16", 1000).unwrap(),
+            vec![Step::Record {
+                path: Some("demo.mp4".into()),
+                crf: Some(16)
+            }]
+        );
+        assert_eq!(
+            parse_script("caption \"Hold this.\" top auto", 1000).unwrap(),
+            vec![Step::Caption {
+                text: "Hold this.".into(),
+                duration_ms: 1_500,
+                hold: true,
+                top: true
+            }]
+        );
+        assert_eq!(
+            parse_script("caption \"Hold this.\" bottom", 1000).unwrap(),
+            vec![Step::Caption {
+                text: "Hold this.".into(),
+                duration_ms: 0,
+                hold: false,
+                top: false
+            }]
+        );
+        assert!(parse_script("record demo.mp4 crf 80", 1000).is_err());
+        assert!(parse_script("record demo.gif crf 16", 1000).is_err());
+        assert!(parse_script("record demo.mp4 crf", 1000).is_err());
+    }
+
+    #[test]
     fn tokenize_line_preserves_trailing_backslash() {
         assert_eq!(
             tokenize_line(r"eval foo\").unwrap(),
@@ -1331,26 +1702,33 @@ mod tests {
             steps,
             vec![
                 Step::Record {
-                    path: Some("demo.mp4".into())
+                    path: Some("demo.mp4".into()),
+                    crf: None
                 },
                 Step::Caption {
                     text: "Sign in".into(),
                     duration_ms: 2000,
-                    hold: false
+                    hold: false,
+                    top: false
                 },
                 Step::Caption {
                     text: "hi".into(),
                     duration_ms: 0,
-                    hold: false
+                    hold: false,
+                    top: false
                 },
-                Step::Record { path: None },
+                Step::Record {
+                    path: None,
+                    crf: None
+                },
             ]
         );
         assert!(parse_script("record", 1000).is_err());
         assert_eq!(
             parse_script("record close", 1000).unwrap(),
             vec![Step::Record {
-                path: Some("close".into())
+                path: Some("close".into()),
+                crf: None
             }]
         );
         assert_eq!(
@@ -1367,7 +1745,8 @@ mod tests {
             vec![Step::Caption {
                 text: "close".into(),
                 duration_ms: 0,
-                hold: false
+                hold: false,
+                top: false
             }]
         );
         assert_eq!(
@@ -1375,7 +1754,8 @@ mod tests {
             vec![Step::Caption {
                 text: String::new(),
                 duration_ms: 0,
-                hold: false
+                hold: false,
+                top: false
             }]
         );
     }
@@ -1387,7 +1767,8 @@ mod tests {
             vec![Step::Caption {
                 text: "Open the settings panel now".into(),
                 duration_ms: 1_500,
-                hold: true
+                hold: true,
+                top: false
             }]
         );
         assert_eq!(reading_ms(&"word ".repeat(10)), 3_000);
@@ -1419,10 +1800,53 @@ mod tests {
     }
 
     #[test]
+    fn camera_and_scene_parse() {
+        assert_eq!(
+            parse_script(
+                "scroll #end --over 200ms\nzoom role=button:Save 3 --over 1s\nzoom out\nscene \"Review\" wipe left --over 400ms\nscene Invite",
+                1000
+            )
+            .unwrap(),
+            vec![
+                Step::Scroll {
+                    selector: "#end".into(),
+                    over_ms: 200,
+                    timeout_ms: 1000
+                },
+                Step::Zoom {
+                    selector: "role=button:Save".into(),
+                    scale: 3.0,
+                    over_ms: 1000,
+                    timeout_ms: 1000
+                },
+                Step::ZoomOut { over_ms: 600 },
+                Step::Scene {
+                    title: "Review".into(),
+                    entrance: Entrance::Wipe,
+                    edge: Edge::Left,
+                    over_ms: 400
+                },
+                Step::Scene {
+                    title: "Invite".into(),
+                    entrance: Entrance::Fade,
+                    edge: Edge::Left,
+                    over_ms: 500
+                },
+            ]
+        );
+        assert!(parse_script("zoom #x 9", 1000).is_err());
+        assert!(parse_script("scroll", 1000).is_err());
+        assert!(parse_script("scene", 1000).is_err());
+    }
+
+    #[test]
     fn bare_stop_is_record_stop() {
         assert_eq!(
             parse_script("stop", 1000).unwrap(),
-            vec![Step::Record { path: None }]
+            vec![Step::Record {
+                path: None,
+                crf: None
+            }]
         );
         // `stop` after a screenshot is a step, not the file name.
         assert_eq!(
@@ -1550,6 +1974,123 @@ mod tests {
             parse_template("goto https://a", 1000, &vars(&[("typo", "1")]))
                 .unwrap_err()
                 .contains("not used")
+        );
+    }
+
+    #[test]
+    fn gesture_verbs_parse_points_and_timing() {
+        let steps = parse_tokens(
+            &[
+                "mouse-down".into(),
+                "#box".into(),
+                "mouse-move".into(),
+                "12".into(),
+                "34.5".into(),
+                "--steps".into(),
+                "5".into(),
+                "--over".into(),
+                "300ms".into(),
+                "mouse-up".into(),
+                "drag".into(),
+                "10".into(),
+                "-20".into(),
+                "role=slider:Volume".into(),
+                "--over".into(),
+                "1s".into(),
+                "--steps".into(),
+                "8".into(),
+                "click".into(),
+                "#ok".into(),
+            ],
+            30_000,
+        )
+        .unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                Step::MouseDown {
+                    at: Point::Locator("#box".into())
+                },
+                Step::MouseMove {
+                    x: 12.0,
+                    y: 34.5,
+                    steps: 5,
+                    over_ms: 300
+                },
+                Step::MouseUp,
+                Step::Drag {
+                    from: Point::At { x: 10.0, y: -20.0 },
+                    to: Point::Locator("role=slider:Volume".into()),
+                    steps: 8,
+                    over_ms: 1_000
+                },
+                Step::Click {
+                    selector: "#ok".into()
+                },
+            ]
+        );
+        assert_eq!(
+            parse_tokens(&["drag".into(), "#a".into(), "#b".into()], 1).unwrap(),
+            vec![Step::Drag {
+                from: Point::Locator("#a".into()),
+                to: Point::Locator("#b".into()),
+                steps: 1,
+                over_ms: 0
+            }]
+        );
+    }
+
+    #[test]
+    fn gesture_verbs_reject_a_missing_target_or_bad_flag() {
+        assert!(parse_tokens(&["mouse-down".into()], 1).is_err());
+        assert!(parse_tokens(&["mouse-move".into(), "10".into()], 1).is_err());
+        assert!(parse_tokens(
+            &[
+                "mouse-move".into(),
+                "1".into(),
+                "2".into(),
+                "--steps".into(),
+                "0".into()
+            ],
+            1
+        )
+        .is_err());
+        assert!(parse_tokens(&["drag".into(), "#a".into()], 1).is_err());
+        assert!(parse_tokens(
+            &["drag".into(), "#a".into(), "#b".into(), "--nope".into()],
+            1
+        )
+        .is_err());
+        assert!(parse_tokens(&["mouse-up".into(), "now".into()], 1).is_err());
+        assert!(parse_tokens(&["mouse-down".into(), "--steps".into()], 1).is_err());
+    }
+
+    #[test]
+    fn gesture_targets_accept_a_locator_that_is_also_a_verb() {
+        let steps = parse_tokens(
+            &[
+                "mouse-down".into(),
+                "dialog".into(),
+                "drag".into(),
+                "#source".into(),
+                "text".into(),
+            ],
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                Step::MouseDown {
+                    at: Point::Locator("dialog".into())
+                },
+                Step::Drag {
+                    from: Point::Locator("#source".into()),
+                    to: Point::Locator("text".into()),
+                    steps: 1,
+                    over_ms: 0,
+                },
+            ]
         );
     }
 
