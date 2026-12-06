@@ -88,7 +88,8 @@ claude mcp add belt -- belt mcp
 Self-upgrades the dispatcher and every `belt-*` binary it can find. It picks
 the upgrade path from how belt was installed: Homebrew (`brew upgrade`),
 cargo (`cargo install`), or a plain download-and-swap of the newest GitHub
-release assets, verifying the `.sha256` sidecar when the release carries one.
+release assets, verifying the `.sha256` sidecar when the release carries one
+(verification is skipped only when no SHA-256 tool is available).
 `--check` reports outdated tools without touching anything and exits `1` when
 an update is available. `BELT_API_URL` overrides the release endpoint, like
 `install.sh`; `GITHUB_TOKEN` lifts anonymous API rate limits.

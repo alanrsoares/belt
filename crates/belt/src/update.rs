@@ -8,7 +8,9 @@
 //! * **cargo** — `cargo install --git <repo> <crate>` for each installed tool.
 //! * **anything else** — download the newest release asset from GitHub and
 //!   swap the binary in place, verifying the `.sha256` sidecar when the
-//!   release carries one (best effort, like `install.sh`).
+//!   release carries one; an advertised sidecar that cannot be fetched stops
+//!   the update, and verification is skipped only when no SHA-256 tool is
+//!   available.
 //!
 //! `belt update --check` compares installed versions against the newest
 //! releases and changes nothing; it exits 1 when an update is available.
@@ -60,21 +62,56 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         }
     }
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(err) => {
-            eprintln!("belt update: cannot locate the belt binary: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
     let tools = installed_tools();
-    if check {
-        return check_versions(&tools);
+    if tools.is_empty() {
+        eprintln!("belt update: cannot locate the belt binary");
+        return ExitCode::FAILURE;
     }
-    match detect_method(&exe) {
-        Method::Brew => apply_brew(&tools),
-        Method::Cargo => apply_cargo(&tools),
-        Method::Standalone => apply_standalone(&tools),
+    if check {
+        let releases = match releases_for(&tools) {
+            Ok(releases) => releases,
+            Err(err) => {
+                eprintln!("belt update: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        return check_versions(&tools, &releases);
+    }
+    // Each binary upgrades by the method its own path implies: a cargo
+    // dispatcher and a PATH-resolved standalone tool must not share one path.
+    let cargo_bin = cargo_home()
+        .map(|home| home.join("bin"))
+        .and_then(|bin| bin.canonicalize().ok());
+    let method = |bin: &Path| method_of(bin, cargo_bin.as_deref());
+    let brew: Vec<_> = tools
+        .iter()
+        .filter(|(_, bin)| method(bin) == Method::Brew)
+        .cloned()
+        .collect();
+    let cargo: Vec<_> = tools
+        .iter()
+        .filter(|(_, bin)| method(bin) == Method::Cargo)
+        .cloned()
+        .collect();
+    let standalone: Vec<_> = tools
+        .iter()
+        .filter(|(_, bin)| method(bin) == Method::Standalone)
+        .cloned()
+        .collect();
+    let mut ok = true;
+    if !brew.is_empty() {
+        ok &= apply_brew(&brew) == ExitCode::SUCCESS;
+    }
+    if !cargo.is_empty() {
+        ok &= apply_cargo(&cargo) == ExitCode::SUCCESS;
+    }
+    if !standalone.is_empty() {
+        ok &= apply_standalone(&standalone) == ExitCode::SUCCESS;
+    }
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
@@ -92,12 +129,11 @@ pub fn method_from_path(path: &Path, cargo_bin: Option<&Path>) -> Method {
     }
 }
 
-fn detect_method(exe: &Path) -> Method {
+/// The method a binary's own path implies, resolving symlinks first so a brew
+/// or cargo install is seen through the link pointing at it.
+fn method_of(exe: &Path, cargo_bin: Option<&Path>) -> Method {
     let path = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
-    let cargo_bin = cargo_home()
-        .map(|home| home.join("bin"))
-        .and_then(|bin| bin.canonicalize().ok());
-    method_from_path(&path, cargo_bin.as_deref())
+    method_from_path(&path, cargo_bin)
 }
 
 fn cargo_home() -> Option<PathBuf> {
@@ -286,12 +322,52 @@ fn fetch_asset(url: &str, dest: &Path) -> Result<(), String> {
     http_get(url, Some(dest)).map(|_| ())
 }
 
-/// The newest releases, newest first, from GitHub (or `BELT_API_URL`).
-fn fetch_releases() -> Result<Vec<JsonValue>, String> {
-    let url = std::env::var("BELT_API_URL")
-        .unwrap_or_else(|_| format!("https://api.github.com/repos/{REPO}/releases?per_page=100"));
-    let text = fetch_text(&url)?;
-    let json = parse(&text).map_err(|err| format!("could not parse the release feed: {err}"))?;
+/// Stop paging after this many pages even when a crate is still missing.
+const MAX_RELEASE_PAGES: usize = 10;
+
+/// The releases feed for `tools`: `BELT_API_URL` when set (a mirror or test
+/// fixture, served as one page), else the GitHub feed, paged until every
+/// crate is found or the feed ends.
+fn releases_for(tools: &[(&'static str, PathBuf)]) -> Result<Vec<JsonValue>, String> {
+    let (endpoint, paged) = match std::env::var("BELT_API_URL") {
+        Ok(url) if !url.is_empty() => (url, false),
+        _ => (
+            format!("https://api.github.com/repos/{REPO}/releases?per_page=100"),
+            true,
+        ),
+    };
+    let want: Vec<&str> = tools.iter().map(|(name, _)| *name).collect();
+    fetch_releases(&want, &endpoint, paged)
+}
+
+/// Walk the feed until every crate in `want` has a release, the feed ends, or
+/// the page cap is reached.
+fn fetch_releases(want: &[&str], endpoint: &str, paged: bool) -> Result<Vec<JsonValue>, String> {
+    let mut releases = Vec::new();
+    if !paged {
+        releases.extend(parse_page(&fetch_text(endpoint)?)?);
+        return Ok(releases);
+    }
+    let mut page = 1;
+    loop {
+        let array = parse_page(&fetch_text(&format!("{endpoint}&page={page}"))?)?;
+        let exhausted = array.is_empty();
+        releases.extend(array);
+        if exhausted
+            || want
+                .iter()
+                .all(|name| latest_for(&releases, name).is_some())
+            || page >= MAX_RELEASE_PAGES
+        {
+            break;
+        }
+        page += 1;
+    }
+    Ok(releases)
+}
+
+fn parse_page(text: &str) -> Result<Vec<JsonValue>, String> {
+    let json = parse(text).map_err(|err| format!("could not parse the release feed: {err}"))?;
     json.as_array()
         .map(|array| array.to_vec())
         .ok_or_else(|| "unexpected release feed: expected an array".to_string())
@@ -388,32 +464,56 @@ fn backup_path(target: &Path) -> PathBuf {
     target.with_file_name(name)
 }
 
-/// Put `fresh` in place of `target`. A plain rename fails when the target is
-/// the running executable (Windows locks it), so fall back to moving the old
-/// file aside first, then dropping the backup once the new one is in.
+fn staged_path(target: &Path) -> PathBuf {
+    let name = target
+        .file_name()
+        .map(|n| format!("{}.new", n.to_string_lossy()))
+        .unwrap_or_else(|| "belt.new".to_string());
+    target.with_file_name(name)
+}
+
+/// Put `fresh` in place of `target`. The download is first copied to a staged
+/// sibling so the final rename never crosses a filesystem boundary (the temp
+/// dir may live on another volume), and when the target is the running
+/// executable (Windows locks it) the old file is moved aside first, then the
+/// backup dropped once the new one is in.
 fn replace_file(target: &Path, fresh: &Path) -> io::Result<()> {
+    let staged = staged_path(target);
+    let outcome = stage_and_swap(target, fresh, &staged);
+    // Gone on success; swept from every failure path.
+    let _ = std::fs::remove_file(&staged);
+    outcome
+}
+
+fn stage_and_swap(target: &Path, fresh: &Path, staged: &Path) -> io::Result<()> {
+    std::fs::copy(fresh, staged)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(fresh, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o755))?;
     }
-    match std::fs::rename(fresh, target) {
+    match std::fs::rename(staged, target) {
         Ok(()) => Ok(()),
         Err(first) => {
             let backup = backup_path(target);
-            std::fs::rename(target, &backup)?;
-            match std::fs::rename(fresh, target) {
-                Ok(()) => {
-                    let _ = std::fs::remove_file(&backup);
-                    Ok(())
-                }
-                Err(second) => {
-                    let _ = std::fs::rename(&backup, target);
-                    Err(io::Error::new(
-                        second.kind(),
-                        format!("{}: {second}; then: {first}", target.display()),
-                    ))
-                }
+            match std::fs::rename(target, &backup) {
+                Ok(()) => match std::fs::rename(staged, target) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(&backup);
+                        Ok(())
+                    }
+                    Err(second) => {
+                        let _ = std::fs::rename(&backup, target);
+                        Err(io::Error::new(
+                            second.kind(),
+                            format!("{}: {second}; then: {first}", target.display()),
+                        ))
+                    }
+                },
+                Err(moved) => Err(io::Error::new(
+                    moved.kind(),
+                    format!("{}: {moved}; then: {first}", target.display()),
+                )),
             }
         }
     }
@@ -449,7 +549,7 @@ fn apply_standalone(tools: &[(&'static str, PathBuf)]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let releases = match fetch_releases() {
+    let releases = match releases_for(tools) {
         Ok(releases) => releases,
         Err(err) => {
             eprintln!("belt update: {err}");
@@ -518,10 +618,15 @@ fn update_one(
     );
     let archive = work.join(&asset);
     fetch_asset(url, &archive)?;
-    // Best-effort sidecar: a missing or unfetchable checksum file only means
-    // we cannot verify, not that the download is wrong.
-    let sidecar =
-        asset_url(release, &format!("{asset}.sha256")).and_then(|url| fetch_text(url).ok());
+    // No sidecar asset means nothing to verify against; an advertised sidecar
+    // that cannot be fetched stops the update.
+    let sidecar = match asset_url(release, &format!("{asset}.sha256")) {
+        Some(url) => Some(
+            fetch_text(url)
+                .map_err(|err| format!("could not fetch the checksum sidecar: {err}"))?,
+        ),
+        None => None,
+    };
     verify(&archive, sidecar)?;
     untar(&archive, work)?;
     let fresh = work.join(format!(
@@ -604,22 +709,20 @@ fn apply_cargo(tools: &[(&'static str, PathBuf)]) -> ExitCode {
 // --- check mode ---------------------------------------------------------------
 
 /// Report what would change without changing anything. Exits 1 when an
-/// update is available, so scripts can gate on it.
-fn check_versions(tools: &[(&'static str, PathBuf)]) -> ExitCode {
-    let releases = match fetch_releases() {
-        Ok(releases) => releases,
-        Err(err) => {
-            eprintln!("belt update: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+/// update is available, so scripts can gate on it. A local version newer
+/// than the newest release is never counted as outdated, matching
+/// `update_one`, which refuses to downgrade.
+fn check_versions(tools: &[(&'static str, PathBuf)], releases: &[JsonValue]) -> ExitCode {
     let mut outdated = 0;
     for (crate_name, bin) in tools {
         let local = local_version(bin);
-        let latest = latest_for(&releases, crate_name).map(|(version, _)| version.to_string());
+        let latest = latest_for(releases, crate_name).map(|(version, _)| version.to_string());
         match (local, latest) {
             (Some(l), Some(la)) if cmp_semver(&l, &la) == Ordering::Equal => {
                 println!("{crate_name} {l} — up to date");
+            }
+            (Some(l), Some(la)) if cmp_semver(&l, &la) == Ordering::Greater => {
+                println!("{crate_name} {l} — newer than the newest release ({la})");
             }
             (local, Some(la)) => {
                 outdated += 1;
@@ -783,12 +886,18 @@ mod flow {
                     }
                 }
                 let head = String::from_utf8_lossy(&buf);
-                let path = head
+                let target = head
                     .lines()
                     .next()
                     .and_then(|line| line.split_whitespace().nth(1))
                     .unwrap_or("/");
-                let (code, body) = match std::fs::read(root.join(path.trim_start_matches('/'))) {
+                // Mirrors the feed's paging: ?page=N serves page-N.json.
+                let (base, query) = target.split_once('?').unwrap_or((target, ""));
+                let file = match query.split('&').find_map(|kv| kv.strip_prefix("page=")) {
+                    Some(page) => format!("page-{page}.json"),
+                    None => base.trim_start_matches('/').to_string(),
+                };
+                let (code, body) = match std::fs::read(root.join(&file)) {
                     Ok(body) => ("200 OK", body),
                     Err(_) => ("404 Not Found", Vec::new()),
                 };
@@ -872,6 +981,10 @@ mod flow {
             !backup_path(&bin).exists(),
             "the moved-aside backup must be cleaned up"
         );
+        assert!(
+            !staged_path(&bin).exists(),
+            "the staged sibling must not outlive the swap"
+        );
 
         // Up to date: a second run changes nothing.
         update_one("belt", &bin, &platform, &releases, &work).unwrap();
@@ -881,6 +994,71 @@ mod flow {
         script(&bin, "belt 99.0.0");
         update_one("belt", &bin, &platform, &releases, &work).unwrap();
         assert_eq!(local_version(&bin).as_deref(), Some("99.0.0"));
+
+        // An advertised sidecar that cannot be fetched stops the update
+        // before anything is swapped.
+        script(&bin, "belt 0.1.0");
+        let broken: Vec<JsonValue> = parse(&format!(
+            r#"[{{"tag_name":"belt-v9.9.9","assets":[
+                {{"name":"{asset}","browser_download_url":"http://127.0.0.1:{port}/{asset}"}},
+                {{"name":"{asset}.sha256","browser_download_url":"http://127.0.0.1:{port}/gone.sha256"}}
+            ]}}]"#
+        ))
+        .unwrap()
+        .as_array()
+        .map(|array| array.to_vec())
+        .unwrap();
+        assert!(update_one("belt", &bin, &platform, &broken, &work).is_err());
+        assert_eq!(local_version(&bin).as_deref(), Some("0.1.0"));
+
+        // Check mode agrees with the swap: only an older local version is
+        // ever counted as outdated.
+        let tools = [("belt", bin.clone())];
+        script(&bin, "belt 9.9.9");
+        assert_eq!(check_versions(&tools, &releases), ExitCode::SUCCESS);
+        script(&bin, "belt 99.0.0");
+        assert_eq!(check_versions(&tools, &releases), ExitCode::SUCCESS);
+        script(&bin, "belt 0.1.0");
+        assert_eq!(check_versions(&tools, &releases), ExitCode::FAILURE);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The paged feed keeps walking until every wanted crate shows up, and
+    /// stops at the empty page when one never does.
+    #[test]
+    fn paged_feed_walks_until_every_crate_is_found() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "belt-update-paged-{}-{nanos:x}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("page-1.json"),
+            r#"[{"tag_name":"webdriver-v0.8.0","assets":[]},{"tag_name":"belt-v0.5.0","assets":[]}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("page-2.json"),
+            r#"[{"tag_name":"jwt-v0.5.1","assets":[]}]"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("page-3.json"), "[]").unwrap();
+        let port = serve(root.clone());
+        let endpoint = format!("http://127.0.0.1:{port}/releases?per_page=100");
+
+        // The jwt release only exists on page 2, so the walk must continue.
+        let releases = fetch_releases(&["jwt"], &endpoint, true).unwrap();
+        assert_eq!(latest_for(&releases, "jwt").map(|(v, _)| v), Some("0.5.1"));
+        assert_eq!(releases.len(), 3);
+
+        // A crate that never shows up ends the walk at the empty page.
+        let releases = fetch_releases(&["pr"], &endpoint, true).unwrap();
+        assert!(latest_for(&releases, "pr").is_none());
+        assert_eq!(releases.len(), 3);
 
         let _ = std::fs::remove_dir_all(&root);
     }
