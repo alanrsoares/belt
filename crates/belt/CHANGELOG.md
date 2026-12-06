@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/alanrsoares/belt/compare/belt-v0.5.0...belt-v0.6.0) (2026-12-06)
+
+
+### Features
+
+* **belt:** add self-upgrade update command ([df42433](https://github.com/alanrsoares/belt/commit/df4243347995eecc703809a0e7733fed1d07345d))
+
+
+### Bug Fixes
+
+* **belt:** address review findings on belt update ([1831ab1](https://github.com/alanrsoares/belt/commit/1831ab1e4c978f8c920e7915b6ed48e773aa4d02))
+
 ## [0.5.0](https://github.com/alanrsoares/belt/compare/belt-v0.4.1...belt-v0.5.0) (2026-12-03)
 
 
