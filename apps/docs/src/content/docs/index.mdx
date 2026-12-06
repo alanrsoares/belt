@@ -1,0 +1,62 @@
+---
+title: belt
+description: Fast, zero-dependency Rust binaries for day-to-day developer workflows.
+template: splash
+hero:
+  tagline: Fast, zero-dependency Rust binaries for day-to-day developer workflows.
+  actions:
+    - text: Install
+      link: install/
+      icon: right-arrow
+      variant: primary
+    - text: Tools
+      link: tools/belt/
+      icon: external
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+## The tools
+
+All tool binaries install as `belt-<tool>` to avoid `PATH` clashes, and
+`belt <tool>` dispatches to them.
+
+<CardGrid>
+  <Card title="belt" icon="puzzle" link="/tools/belt/">
+    Dispatcher for every belt tool plus a stdio MCP server. `belt jwt <TOKEN>`,
+    `belt mcp`, `belt update`.
+  </Card>
+  <Card title="portkill" icon="terminal" link="/tools/portkill/">
+    Sub-millisecond port inspector and process killer. `belt portkill 3000 8080`,
+    `belt portkill -f node`.
+  </Card>
+  <Card title="jwt" icon="key" link="/tools/jwt/">
+    JWT decoder, claim extractor, and timestamp humanizer.
+    `pbpaste | belt jwt`, `belt jwt -c exp,sub <TOKEN>`.
+  </Card>
+  <Card title="fanout" icon="rocket" link="/tools/fanout/">
+    Concurrent task and quality-gate runner with DAG, git diff filter, and TUI.
+    `belt fanout lint typecheck test --bail`.
+  </Card>
+  <Card title="webdriver" icon="desktop" link="/tools/webdriver/">
+    Browser automation, persistent sessions, screenshots, and `--repl`.
+    `belt webdriver --session app http://localhost:3000 click 'role=button:Save'`.
+  </Card>
+  <Card title="pr" icon="git-pull-request" link="/tools/pr/">
+    Terminal GitHub PR overview and media uploader. `belt pr`, `belt pr 142 --checks --files`.
+  </Card>
+</CardGrid>
+
+## Install
+
+Prebuilt binaries ship for macOS (`arm64`/`x64`), Linux (`x64`/`arm64`), and
+Windows (`x64`). Each tool is released independently.
+
+```sh
+# trust the tap (required on Homebrew 7+) and install belt + all tools
+brew trust alanrsoares/tap
+brew install alanrsoares/tap/belt
+```
+
+See [Install](install/) for the shell installer, PowerShell one-liner, and
+from-source options.

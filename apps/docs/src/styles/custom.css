@@ -1,0 +1,20 @@
+/* Small customisations on top of Starlight's default theme.
+   Belt's mark is intentionally monochrome, so we keep the accent muted. */
+
+:root {
+  --sl-color-accent-low: #1e293b;
+  --sl-color-accent: #64748b;
+  --sl-color-accent-high: #cbd5e1;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #e2e8f0;
+  --sl-color-accent: #475569;
+  --sl-color-accent-high: #1e293b;
+}
+
+/* Hero-style header on the landing page only. Targets Starlight internals
+   (custom element + data attribute), so revisit after theme upgrades. */
+.sl-has-sidebar .main-frame .content-panel > starlight-page-header:not([data-has-hero]) {
+  padding-block-start: 1.5rem;
+}
