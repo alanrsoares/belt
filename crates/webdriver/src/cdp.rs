@@ -773,9 +773,9 @@ impl CdpSession {
   }}\n\
   c.style.cssText = 'all:initial;box-sizing:content-box;position:fixed;left:50%;{anchor};transform:translateX(-50%);max-width:80vw;padding:.6em 1.1em;border-radius:.5em;background:rgba(0,0,0,.78);color:#fff;font:600 22px/1.35 system-ui,sans-serif;text-align:center;pointer-events:none;z-index:2';\n\
   c.textContent = {text};\n\
-  c.hidden = !c.textContent;\n\
+  c.style.display = c.textContent ? 'block' : 'none';\n\
   clearTimeout(window.__wdCaptionTimer);\n\
-  if ({ms} > 0) window.__wdCaptionTimer = setTimeout(() => {{ c.hidden = true; }}, {ms});\n\
+  if ({ms} > 0) window.__wdCaptionTimer = setTimeout(() => {{ c.style.display = 'none'; }}, {ms});\n\
 }})()",
             hud = HUD_JS,
         ))?;
@@ -873,7 +873,10 @@ impl CdpSession {
             Entrance::Fade => {
                 self.black_out(over / 2)?;
                 let from = now_secs();
-                nav(self)?;
+                if let Err(e) = nav(self) {
+                    let _ = self.clear_overlay();
+                    return Err(e);
+                }
                 self.cover(1.0, None)?;
                 self.cut_recording(from);
                 self.black_in(over / 2)
@@ -907,7 +910,10 @@ impl CdpSession {
             Entrance::Card => {
                 self.black_out(over / 2)?;
                 let from = now_secs();
-                nav(self)?;
+                if let Err(e) = nav(self) {
+                    let _ = self.clear_overlay();
+                    return Err(e);
+                }
                 self.cover(1.0, Some(&scene.title))?;
                 self.cut_recording(from);
                 self.hold_card(&scene.title, over)?;
@@ -982,7 +988,7 @@ impl CdpSession {
               const start = read();
               this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
               const end = read();
-              ports.forEach((n, i) => { n.scrollLeft = start[i][0]; n.scrollTop = start[i][1]; });
+              ports.forEach((n, i) => n.scrollTo({ left: start[i][0], top: start[i][1], behavior: "instant" }));
               doc.__wdScroll = { ports, start, end };
             }"#,
         );
@@ -994,8 +1000,8 @@ impl CdpSession {
         self.evaluate(&format!(
             "(() => {{ const s = document.__wdScroll; if (!s) return; \
               s.ports.forEach((n, i) => {{ if (!n.isConnected) return; \
-                n.scrollLeft = s.start[i][0] + (s.end[i][0] - s.start[i][0]) * {t}; \
-                n.scrollTop = s.start[i][1] + (s.end[i][1] - s.start[i][1]) * {t}; \
+                n.scrollTo({{ left: s.start[i][0] + (s.end[i][0] - s.start[i][0]) * {t}, \
+                  top: s.start[i][1] + (s.end[i][1] - s.start[i][1]) * {t}, behavior: 'instant' }}); \
               }}); }})()"
         ))?;
         Ok(())
@@ -1014,10 +1020,32 @@ impl CdpSession {
         };
         self.evaluate(&format!(
             "(() => {{ const body = document.body; if (!body) return; \
+              const names = ['transform', 'transform-origin', 'transition']; \
+              const key = (name) => 'data-wd-' + name; \
+              const pri = (name) => 'data-wd-' + name + '-pri'; \
               if ({css} == null) {{ \
-                body.style.removeProperty('transform'); \
-                body.style.removeProperty('transform-origin'); \
+                if (body.hasAttribute('data-wd-zoom')) {{ \
+                  for (const name of names) {{ \
+                    const v = body.getAttribute(key(name)) || ''; \
+                    const p = body.getAttribute(pri(name)) || ''; \
+                    if (v) body.style.setProperty(name, v, p); \
+                    else body.style.removeProperty(name); \
+                    body.removeAttribute(key(name)); \
+                    body.removeAttribute(pri(name)); \
+                  }} \
+                  body.removeAttribute('data-wd-zoom'); \
+                }} else {{ \
+                  body.style.removeProperty('transform'); \
+                  body.style.removeProperty('transform-origin'); \
+                }} \
                 return; \
+              }} \
+              if (!body.hasAttribute('data-wd-zoom')) {{ \
+                for (const name of names) {{ \
+                  body.setAttribute(key(name), body.style.getPropertyValue(name)); \
+                  body.setAttribute(pri(name), body.style.getPropertyPriority(name)); \
+                }} \
+                body.setAttribute('data-wd-zoom', ''); \
               }} \
               const x = window.scrollX + innerWidth / 2; \
               const y = window.scrollY + innerHeight / 2; \

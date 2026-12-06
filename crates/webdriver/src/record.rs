@@ -30,7 +30,8 @@ struct Cue {
 pub struct Recorder {
     out: String,
     dir: PathBuf,
-    /// Frame times on the video's clock, which `speed` runs faster or slower.
+    /// Real time of each stored frame. Mapped through the clock in `finish`,
+    /// so a cut that lands after the frame arrived still drops it.
     stamps: Vec<f64>,
     /// `(real, video, speed)`: from real time `real` on, the video's clock
     /// runs at `speed`. All kept, since a frame can arrive after a later change.
@@ -165,11 +166,21 @@ impl Recorder {
             fs::write(&path, jpeg).map_err(|e| format!("failed to write '{}': {e}", path.display()))
         });
         match stored {
-            Ok(()) => self.stamps.push(self.at(timestamp)),
+            Ok(()) => self.stamps.push(timestamp),
             Err(e) => {
                 self.error.get_or_insert(e);
             }
         }
+    }
+
+    /// Each frame on the video clock, after every speed change and cut.
+    fn video_stamps(&self) -> Vec<f64> {
+        self.stamps.iter().map(|t| self.at(*t)).collect()
+    }
+
+    /// Video time of the first frame. Cue and chapter times are relative to it.
+    fn origin(&self) -> f64 {
+        self.stamps.first().map(|t| self.at(*t)).unwrap_or(0.0)
     }
 
     /// Drop a recording that never started.
@@ -180,7 +191,7 @@ impl Recorder {
     /// Cues as `(start, end)` seconds into the video, clamped to `len`.
     /// A cue that shows for no video time (cut, or past the end) is dropped.
     fn timed_cues(&self, end_real: f64, len: f64) -> Vec<(f64, f64, &Cue)> {
-        let t0 = self.stamps.first().copied().unwrap_or(0.0);
+        let t0 = self.origin();
         let video = |t: f64| (self.at(t) - t0).clamp(0.0, len);
         self.cues
             .iter()
@@ -202,10 +213,11 @@ impl Recorder {
         }
         let list = self.dir.join("frames.ffconcat");
         let now = now_secs();
+        let stamps = self.video_stamps();
         let end = self.at(now);
-        fs::write(&list, concat_list(&self.stamps, end))
+        fs::write(&list, concat_list(&stamps, end))
             .map_err(|e| format!("failed to write '{}': {e}", list.display()))?;
-        let len = grid_len(&self.stamps, end);
+        let len = grid_len(&stamps, end);
 
         let cues = self.timed_cues(now, len);
         let vtt = Path::new(&self.out).with_extension("vtt");
@@ -283,7 +295,7 @@ impl Recorder {
             maps.push(format!("{inputs}:s"));
             inputs += 1;
         }
-        let t0 = self.stamps.first().copied().unwrap_or(0.0);
+        let t0 = self.origin();
         let video = |t: f64| (self.at(t) - t0).clamp(0.0, len);
         let scene_chapters: Vec<(f64, String)> = self
             .chapters
@@ -542,7 +554,7 @@ mod tests {
         rec.add(12.0, Ok(vec![0xff]));
         rec.add(16.0, Ok(vec![0xff]));
         // 2s at 1x, then 8s at 4x: the video is 4s, not 10s.
-        assert_eq!(rec.stamps, vec![10.0, 11.0, 12.0, 13.0]);
+        assert_eq!(rec.video_stamps(), vec![10.0, 11.0, 12.0, 13.0]);
         assert_eq!(rec.at(20.0), 14.0);
         rec.discard();
     }
@@ -556,7 +568,7 @@ mod tests {
         // Captured at 11.0 (1x), delivered after the change to 0.5x.
         rec.add(11.0, Ok(vec![0xff]));
         rec.add(13.0, Ok(vec![0xff]));
-        assert_eq!(rec.stamps, vec![10.0, 11.0, 14.0]);
+        assert_eq!(rec.video_stamps(), vec![10.0, 11.0, 14.0]);
         rec.discard();
     }
 
@@ -637,6 +649,22 @@ mod tests {
             .map(|(_, _, c)| c.text.as_str())
             .collect();
         assert_eq!(texts, vec!["kept"]);
+        rec.discard();
+    }
+
+    #[test]
+    fn a_cut_remaps_frames_that_arrived_during_it() {
+        let out = std::env::temp_dir().join(format!("wd-rec-cut-frames-{}", std::process::id()));
+        let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
+        rec.add(1.0, Ok(vec![1]));
+        rec.add(2.0, Ok(vec![2]));
+        rec.add(3.0, Ok(vec![3]));
+        rec.cut(1.0, 4.0);
+        rec.add(4.1, Ok(vec![4]));
+        let video = rec.video_stamps();
+        assert!(video.windows(2).all(|w| w[1] >= w[0]), "{video:?}");
+        assert_eq!(&video[..3], &[1.0, 1.0, 1.0]);
+        assert!((video[3] - 1.1).abs() < 1e-9, "{video:?}");
         rec.discard();
     }
 
