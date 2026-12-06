@@ -24,6 +24,9 @@ jobs:
       - name: Shellcheck scripts
         if: runner.os == 'Linux'
         run: shellcheck install.sh scripts/*.sh .githooks/*
+      - name: Shell script tests
+        if: runner.os == 'Linux'
+        run: sh scripts/render-formula.test.sh
       - name: Parse install.ps1
         if: runner.os == 'Windows'
         shell: pwsh
