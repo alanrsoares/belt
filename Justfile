@@ -104,6 +104,26 @@ hooks:
     git config core.hooksPath .githooks
 
 # ------------------------------------------------------------------------------
+# Docs site (apps/docs)
+# ------------------------------------------------------------------------------
+
+# Install docs site deps
+docs-install:
+    cd apps/docs && bun install
+
+# Run the docs site locally at http://localhost:4321
+docs-dev:
+    cd apps/docs && bun run dev
+
+# Build the static docs site into apps/docs/dist
+docs-build:
+    cd apps/docs && GITHUB_PAGES=true bun run build
+
+# Preview the built docs site at http://localhost:4321/belt/ (same base as Pages)
+docs-preview:
+    cd apps/docs && GITHUB_PAGES=true bun run preview
+
+# ------------------------------------------------------------------------------
 # Release
 # ------------------------------------------------------------------------------
 
