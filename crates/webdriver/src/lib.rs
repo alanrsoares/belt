@@ -1,11 +1,9 @@
 //! Fast, zero-dependency browser automation library, persistent sessions, and CLI engine.
 
-pub mod base64;
 pub mod browser;
 pub mod cdp;
 pub mod cli;
 pub mod dsl;
-pub mod json;
 pub mod locator;
 pub mod record;
 pub mod tts;

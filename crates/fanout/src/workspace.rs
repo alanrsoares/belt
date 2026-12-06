@@ -4,13 +4,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use local_common::suggest;
+use local_common::{json, suggest};
 
 use crate::cli::Options;
 use crate::config;
 use crate::dag::{PipelineRule, TurboPipeline};
 use crate::filter;
-use crate::json;
 use crate::scm;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

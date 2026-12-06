@@ -4,8 +4,7 @@
 //! speaks only the captions that changed.
 
 use crate::dsl::tokenize_line;
-use crate::json::JsonValue;
-use local_common::paths::tool_data_dir;
+use local_common::{json::JsonValue, paths::tool_data_dir};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};

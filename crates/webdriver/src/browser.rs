@@ -1,8 +1,7 @@
 //! Browser process management, persistent sessions, and DevTools discovery.
 
 use crate::cdp::{CdpSession, WebSocketClient};
-use crate::json;
-use local_common::paths::tool_data_dir;
+use local_common::{json, paths::tool_data_dir};
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
