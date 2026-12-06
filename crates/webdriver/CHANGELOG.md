@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.7.1...webdriver-v0.8.0) (2026-12-06)
+
+
+### Features
+
+* **webdriver:** add mouse drag verbs ([#39](https://github.com/alanrsoares/belt/issues/39)) ([5f5d156](https://github.com/alanrsoares/belt/commit/5f5d156b90428ef218c50fe7d8a61d6548f45240))
+
 ## [0.7.1](https://github.com/alanrsoares/belt/compare/webdriver-v0.7.0...webdriver-v0.7.1) (2026-12-04)
 
 
