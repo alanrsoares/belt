@@ -7,62 +7,70 @@ pub fn decode(input: &str) -> Result<Vec<u8>, &'static str> {
         return Ok(Vec::new());
     }
 
-    let mut buf = Vec::with_capacity(input.len());
+    // Single pass: each accepted character is one table lookup and each
+    // complete group of four writes its three bytes straight out, so no
+    // intermediate buffer is built.
+    let mut out = Vec::with_capacity(input.len() / 4 * 3 + 3);
+    let mut group = [0u8; 4];
+    let mut filled = 0usize;
     let mut seen_padding = false;
-    for ch in input.chars() {
-        if ch == '\r' || ch == '\n' {
-            continue;
-        }
-        if ch == '=' {
-            seen_padding = true;
-            continue;
-        }
-        if seen_padding {
-            return Err("invalid character after base64 padding");
-        }
-        match ch {
-            'A'..='Z' => buf.push(ch as u8 - b'A'),
-            'a'..='z' => buf.push(ch as u8 - b'a' + 26),
-            '0'..='9' => buf.push(ch as u8 - b'0' + 52),
-            '+' | '-' => buf.push(62),
-            '/' | '_' => buf.push(63),
-            _ => return Err("invalid character in base64 string"),
+
+    for &byte in input.as_bytes() {
+        match byte {
+            b'\r' | b'\n' => {}
+            b'=' => seen_padding = true,
+            _ if seen_padding => return Err("invalid character after base64 padding"),
+            _ => {
+                let value = DECODE_TABLE[byte as usize];
+                if value == 0xFF {
+                    return Err("invalid character in base64 string");
+                }
+                group[filled] = value;
+                filled += 1;
+                if filled == 4 {
+                    out.push((group[0] << 2) | (group[1] >> 4));
+                    out.push((group[1] << 4) | (group[2] >> 2));
+                    out.push((group[2] << 6) | group[3]);
+                    filled = 0;
+                }
+            }
         }
     }
 
-    let mut out = Vec::with_capacity((buf.len() * 3) / 4);
-    let (chunks, remainder) = buf.as_chunks::<4>();
-
-    for chunk in chunks {
-        let b0 = chunk[0];
-        let b1 = chunk[1];
-        let b2 = chunk[2];
-        let b3 = chunk[3];
-
-        out.push((b0 << 2) | (b1 >> 4));
-        out.push((b1 << 4) | (b2 >> 2));
-        out.push((b2 << 6) | b3);
-    }
-
-    match remainder.len() {
+    match filled {
         0 => {}
         1 => return Err("truncated base64 sequence"),
-        2 => {
-            let b0 = remainder[0];
-            let b1 = remainder[1];
-            out.push((b0 << 2) | (b1 >> 4));
+        2 => out.push((group[0] << 2) | (group[1] >> 4)),
+        _ => {
+            out.push((group[0] << 2) | (group[1] >> 4));
+            out.push((group[1] << 4) | (group[2] >> 2));
         }
-        3 => {
-            let b0 = remainder[0];
-            let b1 = remainder[1];
-            let b2 = remainder[2];
-            out.push((b0 << 2) | (b1 >> 4));
-            out.push((b1 << 4) | (b2 >> 2));
-        }
-        _ => unreachable!(),
     }
 
     Ok(out)
+}
+
+/// 6-bit value of every Base64/Base64URL character; `0xFF` marks the rest.
+const DECODE_TABLE: [u8; 256] = build_decode_table();
+
+const fn build_decode_table() -> [u8; 256] {
+    let mut table = [0xFFu8; 256];
+    let mut i = 0;
+    while i < 26 {
+        table[b'A' as usize + i] = i as u8;
+        table[b'a' as usize + i] = (i + 26) as u8;
+        i += 1;
+    }
+    let mut d = 0;
+    while d < 10 {
+        table[b'0' as usize + d] = (d + 52) as u8;
+        d += 1;
+    }
+    table[b'+' as usize] = 62;
+    table[b'-' as usize] = 62;
+    table[b'/' as usize] = 63;
+    table[b'_' as usize] = 63;
+    table
 }
 
 /// Decode Base64/Base64URL into a UTF-8 String.
