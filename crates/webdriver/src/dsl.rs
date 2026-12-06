@@ -108,13 +108,17 @@ pub enum Step {
         mode: ConsoleMode,
     },
     /// Start a screencast to `path`, or stop it when `None`.
+    /// `crf` is the libx264 quality for an mp4 or mov.
     Record {
         path: Option<String>,
+        crf: Option<u8>,
     },
     /// Play the video from here at `factor` times real speed.
     RecordSpeed {
         factor: f64,
     },
+    /// Leave the video out until the next record step.
+    RecordDrop,
     /// Run `then` only if `selector` is visible now (`visible`), or only if it
     /// is not. Checked once, without waiting.
     If {
@@ -124,10 +128,12 @@ pub enum Step {
     },
     /// Overlay caption; `duration_ms == 0` keeps it until the next caption.
     /// `hold` (from `auto`) makes a recording wait `duration_ms` at 1x.
+    /// `top` places it at the top; otherwise the bottom.
     Caption {
         text: String,
         duration_ms: u64,
         hold: bool,
+        top: bool,
     },
     /// Ring an element for `duration_ms`; a recording waits that long at 1x.
     Highlight {
@@ -589,10 +595,17 @@ fn parse_marked(
                 idx += 1;
                 steps.push(Step::RecordSpeed { factor });
             }
+            "record" if tokens.get(idx + 1).is_some_and(|t| t == "drop") => {
+                idx += 2;
+                steps.push(Step::RecordDrop);
+            }
             // Bare `stop` mirrors `--help` (`record <path> | stop`) and works in `--repl`.
             "stop" => {
                 idx += 1;
-                steps.push(Step::Record { path: None });
+                steps.push(Step::Record {
+                    path: None,
+                    crf: None,
+                });
             }
             "record" => {
                 idx += 1;
@@ -602,7 +615,11 @@ fn parse_marked(
                     None => return Err("'record' requires <path> or 'stop'".to_string()),
                 };
                 idx += 1;
-                steps.push(Step::Record { path });
+                let crf = match &path {
+                    Some(path) => take_crf(tokens, &mut idx, path)?,
+                    None => None,
+                };
+                steps.push(Step::Record { path, crf });
             }
             "caption" => {
                 idx += 1;
@@ -610,6 +627,11 @@ fn parse_marked(
                 // shows "close". Bare `caption` or `caption ""` clears it.
                 let text = tokens.get(idx).cloned().unwrap_or_default();
                 idx += 1;
+                let mut top = false;
+                if tokens.get(idx).is_some_and(|t| t == "top" || t == "bottom") {
+                    top = tokens[idx] == "top";
+                    idx += 1;
+                }
                 let mut duration_ms = 0;
                 let mut hold = false;
                 if tokens.get(idx).is_some_and(|t| t == "auto") {
@@ -624,6 +646,7 @@ fn parse_marked(
                     text,
                     duration_ms,
                     hold,
+                    top,
                 });
             }
             "highlight" => {
@@ -1122,6 +1145,25 @@ fn take_over(tokens: &[String], idx: &mut usize) -> Result<Option<u64>, String> 
     }
 }
 
+/// `crf <0-51>` after a record path. Only an mp4 or mov can carry it.
+fn take_crf(tokens: &[String], idx: &mut usize, path: &str) -> Result<Option<u8>, String> {
+    if !tokens.get(*idx).is_some_and(|t| t == "crf") {
+        return Ok(None);
+    }
+    *idx += 1;
+    let n = tokens
+        .get(*idx)
+        .and_then(|t| t.parse::<u8>().ok())
+        .filter(|n| *n <= 51)
+        .ok_or_else(|| "'crf' requires a number from 0 to 51".to_string())?;
+    *idx += 1;
+    let ext = path.rsplit_once('.').map(|(_, ext)| ext);
+    if !matches!(ext, Some("mp4" | "mov")) {
+        return Err("crf applies to an mp4 or mov recording".to_string());
+    }
+    Ok(Some(n))
+}
+
 fn parse_entrance(s: &str) -> Option<Entrance> {
     Some(match s {
         "cut" => Entrance::Cut,
@@ -1606,6 +1648,42 @@ mod tests {
     }
 
     #[test]
+    fn record_drop_crf_and_caption_place_parse() {
+        assert_eq!(
+            parse_script("record drop", 1000).unwrap(),
+            vec![Step::RecordDrop]
+        );
+        assert_eq!(
+            parse_script("record demo.mp4 crf 16", 1000).unwrap(),
+            vec![Step::Record {
+                path: Some("demo.mp4".into()),
+                crf: Some(16)
+            }]
+        );
+        assert_eq!(
+            parse_script("caption \"Hold this.\" top auto", 1000).unwrap(),
+            vec![Step::Caption {
+                text: "Hold this.".into(),
+                duration_ms: 1_500,
+                hold: true,
+                top: true
+            }]
+        );
+        assert_eq!(
+            parse_script("caption \"Hold this.\" bottom", 1000).unwrap(),
+            vec![Step::Caption {
+                text: "Hold this.".into(),
+                duration_ms: 0,
+                hold: false,
+                top: false
+            }]
+        );
+        assert!(parse_script("record demo.mp4 crf 80", 1000).is_err());
+        assert!(parse_script("record demo.gif crf 16", 1000).is_err());
+        assert!(parse_script("record demo.mp4 crf", 1000).is_err());
+    }
+
+    #[test]
     fn tokenize_line_preserves_trailing_backslash() {
         assert_eq!(
             tokenize_line(r"eval foo\").unwrap(),
@@ -1624,26 +1702,33 @@ mod tests {
             steps,
             vec![
                 Step::Record {
-                    path: Some("demo.mp4".into())
+                    path: Some("demo.mp4".into()),
+                    crf: None
                 },
                 Step::Caption {
                     text: "Sign in".into(),
                     duration_ms: 2000,
-                    hold: false
+                    hold: false,
+                    top: false
                 },
                 Step::Caption {
                     text: "hi".into(),
                     duration_ms: 0,
-                    hold: false
+                    hold: false,
+                    top: false
                 },
-                Step::Record { path: None },
+                Step::Record {
+                    path: None,
+                    crf: None
+                },
             ]
         );
         assert!(parse_script("record", 1000).is_err());
         assert_eq!(
             parse_script("record close", 1000).unwrap(),
             vec![Step::Record {
-                path: Some("close".into())
+                path: Some("close".into()),
+                crf: None
             }]
         );
         assert_eq!(
@@ -1660,7 +1745,8 @@ mod tests {
             vec![Step::Caption {
                 text: "close".into(),
                 duration_ms: 0,
-                hold: false
+                hold: false,
+                top: false
             }]
         );
         assert_eq!(
@@ -1668,7 +1754,8 @@ mod tests {
             vec![Step::Caption {
                 text: String::new(),
                 duration_ms: 0,
-                hold: false
+                hold: false,
+                top: false
             }]
         );
     }
@@ -1680,7 +1767,8 @@ mod tests {
             vec![Step::Caption {
                 text: "Open the settings panel now".into(),
                 duration_ms: 1_500,
-                hold: true
+                hold: true,
+                top: false
             }]
         );
         assert_eq!(reading_ms(&"word ".repeat(10)), 3_000);
@@ -1755,7 +1843,10 @@ mod tests {
     fn bare_stop_is_record_stop() {
         assert_eq!(
             parse_script("stop", 1000).unwrap(),
-            vec![Step::Record { path: None }]
+            vec![Step::Record {
+                path: None,
+                crf: None
+            }]
         );
         // `stop` after a screenshot is a step, not the file name.
         assert_eq!(

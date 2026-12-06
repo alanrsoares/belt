@@ -25,12 +25,46 @@ pub struct BrowserInstance {
     is_persistent: bool,
 }
 
+/// Flags belt always passes. `--webgl` omits `--disable-gpu`.
+fn base_args(headless: bool, webgl: bool) -> Vec<&'static str> {
+    let mut args = Vec::new();
+    if headless {
+        args.push("--headless=new");
+    }
+    args.push("--remote-debugging-port=0");
+    if !webgl {
+        args.push("--disable-gpu");
+    }
+    args.extend([
+        "--hide-scrollbars",
+        "--mute-audio",
+        "--no-first-run",
+        "--no-default-browser-check",
+    ]);
+    args
+}
+
+/// A Chrome stderr line that means the GPU process died or was refused.
+fn is_gpu_failure(line: &str) -> bool {
+    line.contains("Exiting GPU process") || line.contains("gl_factory")
+}
+
 impl BrowserInstance {
     pub fn launch(
         custom_browser: Option<&str>,
         headless: bool,
         user_data_dir: Option<PathBuf>,
         extra_args: &[String],
+    ) -> Result<(Self, CdpSession), String> {
+        Self::launch_with(custom_browser, headless, user_data_dir, extra_args, false)
+    }
+
+    pub fn launch_with(
+        custom_browser: Option<&str>,
+        headless: bool,
+        user_data_dir: Option<PathBuf>,
+        extra_args: &[String],
+        webgl: bool,
     ) -> Result<(Self, CdpSession), String> {
         let browser_path = find_browser(custom_browser)?;
 
@@ -61,18 +95,10 @@ impl BrowserInstance {
         };
 
         let mut cmd = Command::new(&browser_path);
-
-        if headless {
-            cmd.arg("--headless=new");
+        for arg in base_args(headless, webgl) {
+            cmd.arg(arg);
         }
-
-        cmd.arg("--remote-debugging-port=0")
-            .arg("--disable-gpu")
-            .arg("--hide-scrollbars")
-            .arg("--mute-audio")
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check")
-            .arg(format!("--user-data-dir={}", data_dir.display()));
+        cmd.arg(format!("--user-data-dir={}", data_dir.display()));
 
         // Chrome's sandbox cannot start as root, and a container's default 64 MB
         // /dev/shm is too small for it — so a CI image needs both of these or the
@@ -110,6 +136,8 @@ impl BrowserInstance {
             // Shared, so a timeout can still say what the browser printed.
             let tail = Arc::new(Mutex::new(Vec::<String>::new()));
             let reader_tail = Arc::clone(&tail);
+            let gpu_notes = Arc::new(Mutex::new(Vec::<String>::new()));
+            let reader_notes = Arc::clone(&gpu_notes);
 
             // Read stderr in background to capture DevTools listening port,
             // then keep draining so the stderr pipe stays open for the child's lifetime.
@@ -117,6 +145,7 @@ impl BrowserInstance {
                 let reader = BufReader::new(stderr);
                 let mut lines = reader.lines();
                 let tail = reader_tail;
+                let notes = reader_notes;
                 let mut found = false;
 
                 for line in lines.by_ref().map_while(Result::ok) {
@@ -134,7 +163,11 @@ impl BrowserInstance {
                 }
 
                 if found {
-                    for _ in lines.map_while(Result::ok) {}
+                    for line in lines.map_while(Result::ok) {
+                        if is_gpu_failure(&line) {
+                            notes.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+                        }
+                    }
                 } else {
                     let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
                     let detail = if tail.is_empty() {
@@ -173,6 +206,7 @@ impl BrowserInstance {
             let page_ws_path = create_new_tab(port)?;
             let ws_client = WebSocketClient::connect("127.0.0.1", port, &page_ws_path)?;
             let mut session = CdpSession::new(ws_client);
+            session.watch_gpu(gpu_notes);
             session.enable_domains()?;
             Ok(session)
         })();
@@ -535,6 +569,31 @@ pub fn find_browser(custom: Option<&str>) -> Result<PathBuf, String> {
         "no Chromium-based browser found. Install Chromium, Google Chrome, Edge, or Brave, or set CHROME_BIN."
             .to_string(),
     )
+}
+
+#[cfg(test)]
+mod launch_flags {
+    use super::{base_args, is_gpu_failure};
+
+    #[test]
+    fn webgl_omits_disable_gpu() {
+        assert!(base_args(true, false).contains(&"--disable-gpu"));
+        let on = base_args(true, true);
+        assert!(!on.contains(&"--disable-gpu"));
+        assert!(on.contains(&"--headless=new"));
+        assert!(!base_args(false, true).contains(&"--headless=new"));
+    }
+
+    #[test]
+    fn gpu_failure_lines_are_the_process_exit_and_gl_factory() {
+        assert!(is_gpu_failure(
+            "ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation"
+        ));
+        assert!(is_gpu_failure(
+            "Exiting GPU process due to errors during initialization"
+        ));
+        assert!(!is_gpu_failure("DevTools listening on ws://127.0.0.1:9"));
+    }
 }
 
 #[cfg(all(test, unix))]

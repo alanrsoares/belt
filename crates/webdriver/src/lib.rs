@@ -149,11 +149,12 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
         let _ = writeln!(out, "{}", c.gray(format!("launching [{profile}]")));
     }
 
-    let (mut instance, mut session) = BrowserInstance::launch(
+    let (mut instance, mut session) = BrowserInstance::launch_with(
         opts.custom_browser.as_deref(),
         opts.headless,
         target_dir,
         &opts.browser_args,
+        opts.webgl,
     )?;
     session.set_default_timeout(opts.default_timeout_ms);
 
@@ -212,7 +213,9 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
             let mut stop = false;
             for step in &parsed {
                 step_num += 1;
-                match run_step(&mut session, step, step_num, opts, out, &c) {
+                let flow = run_step(&mut session, step, step_num, opts, out, &c);
+                warn_gpu(&mut session, out, &c);
+                match flow {
                     Ok(Flow::Continue) => {}
                     Ok(Flow::Stop) => {
                         stop = true;
@@ -254,7 +257,9 @@ fn execute_steps(
 ) -> Result<Flow, String> {
     for step in steps {
         *step_num += 1;
-        match run_step(session, step, *step_num, opts, out, c) {
+        let flow = run_step(session, step, *step_num, opts, out, c);
+        warn_gpu(session, out, c);
+        match flow {
             Ok(Flow::Continue) => {}
             Ok(Flow::Stop) => return Ok(Flow::Stop),
             Err(e) => {
@@ -359,14 +364,25 @@ fn run_step(
             session.idle(*duration_ms)?;
             Outcome::ok()
         }
-        Step::Record { path: Some(path) } => {
-            session.start_recording(path)?;
-            Outcome::with(format!("recording to {path}"))
+        Step::Record {
+            path: Some(path),
+            crf,
+        } => {
+            session.start_recording(path, *crf)?;
+            let note = match crf {
+                Some(n) => format!("recording to {path} crf {n}"),
+                None => format!("recording to {path}"),
+            };
+            Outcome::with(note)
         }
-        Step::Record { path: None } => recording_outcome(session.stop_recording()?, c),
+        Step::Record { path: None, .. } => recording_outcome(session.stop_recording()?, c),
         Step::RecordSpeed { factor } => {
             session.set_record_speed(*factor)?;
             Outcome::with(format!("speed {factor}x"))
+        }
+        Step::RecordDrop => {
+            session.drop_recording()?;
+            Outcome::with("dropping until the next record step")
         }
         Step::If {
             selector,
@@ -383,6 +399,7 @@ fn run_step(
             text,
             duration_ms,
             hold,
+            top,
         } => {
             // Narrate only what a recording keeps. A clip made here (not
             // warmed up front, e.g. in --repl) is cut out of the video.
@@ -404,7 +421,7 @@ fn run_step(
             } else {
                 0
             };
-            session.caption(text, shown, clip.map(|c| c.path))?;
+            session.caption(text, shown, clip.map(|c| c.path), *top)?;
             session.hold(if *hold { shown.max(spoken) } else { spoken })?;
             Outcome::ok()
         }
@@ -684,7 +701,7 @@ fn verb_of(step: &Step) -> &'static str {
         Step::WaitForUrl { .. } => "wait-for-url",
         Step::WaitForHydration { .. } => "wait-for-hydration",
         Step::Wait { .. } => "wait",
-        Step::Record { .. } | Step::RecordSpeed { .. } => "record",
+        Step::Record { .. } | Step::RecordSpeed { .. } | Step::RecordDrop => "record",
         Step::If { visible: true, .. } => "if",
         Step::If { .. } => "unless",
         Step::Caption { .. } => "caption",
@@ -780,7 +797,15 @@ fn status_word(status: &Status, c: &Colour) -> String {
 
 /// A script that ends mid-recording still gets its video. Returns the
 /// failures to add, so a failed encode fails the run's exit code.
+/// Print GPU-process failures Chrome wrote since the last step.
+fn warn_gpu(session: &mut CdpSession, out: &mut impl Write, c: &Colour) {
+    for line in session.take_gpu_notes() {
+        let _ = writeln!(out, "{} {line}", c.yellow("warn"));
+    }
+}
+
 fn finish_recording(session: &mut CdpSession, out: &mut impl Write, c: &Colour) -> usize {
+    warn_gpu(session, out, c);
     let scene_failed = session
         .play_scene_here()
         .map_err(|e| {
@@ -1004,6 +1029,7 @@ mod tests {
         let opts = CliOptions {
             custom_browser: None,
             browser_args: Vec::new(),
+            webgl: false,
             default_timeout_ms: 5_000,
             headless: true,
             quiet: false,

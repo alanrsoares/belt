@@ -77,11 +77,12 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 - `screenshot [path] [--full-page] [--selector <loc>]` — Capture a PNG.
 - `pdf [path]` — Print the page to PDF.
 - `html [path]` — Dump the current HTML to a file or stdout.
-- `record <path>|stop` — Screencast to a video (`.mp4`, `.mov`, `.webm`, `.gif`, `.mkv`) through `ffmpeg`. Without `ffmpeg`, it keeps JPEG frames and a `frames.ffconcat` list in `<path>.frames/`. While it records, a cursor shows, mouse moves glide, and typing goes one character at a time. A script that ends while it records stops the recording. A bare `stop` does the same, including in `--repl`. Each caption also goes to `<path>.vtt`. An `.mp4`, `.mov` or `.mkv` gets the captions as a subtitle track. A scene title is the chapter; with no scenes, each caption is a chapter. A `.webm` gets the subtitle track only. A `.gif` gets a palette made from the video, at 12 fps.
+- `record <path>|stop` — Screencast to a video (`.mp4`, `.mov`, `.webm`, `.gif`, `.mkv`) through `ffmpeg`. Without `ffmpeg`, it keeps JPEG frames and a `frames.ffconcat` list in `<path>.frames/`. While it records, a cursor shows, mouse moves glide, and typing goes one character at a time. A script that ends while it records stops the recording. A bare `stop` does the same, including in `--repl`. Each caption also goes to `<path>.vtt`. An `.mp4`, `.mov` or `.mkv` gets the captions as a subtitle track. A scene title is the chapter; with no scenes, each caption is a chapter. A `.webm` gets the subtitle track only. A `.gif` gets a palette made from the video, at 12 fps. An `.mp4` or `.mov` is libx264 at CRF 18 on the first encode (ffmpeg's own default is 23). `record demo.mp4 crf 16` asks for another value from 0 to 51. `crf` does not apply to other containers.
+- `record drop` — Leave the video out from here until the next record step (`record speed`, `record stop`, or another `record drop`). Captions inside that span are omitted, the same way a narration cut is. The page still runs.
 - `record speed <x>` — From here on, the video plays at `x` times real speed (`4` for a slow wait, `1` to go back). Captions and waits keep real time in the browser; only the video is shorter.
 - `if <loc> <step>` — Run the step only if the element is visible now. It checks once and does not wait. A skipped step prints `ok skipped: …`. Quote a locator that has spaces.
 - `unless <loc> <step>` — Run the step only if the element is not visible now: `unless "role=button:Import…" click role=button:Review` opens a folded panel and leaves an open one alone.
-- `caption [text] [duration|auto]` — Show a caption over the page (for `record`). It stays until the next caption, or for `duration`. `auto` shows it for its reading time (about 200 words a minute, at least 1.5s), and a recording waits that long at 1x, so you need no `wait` after it. `caption` with no text clears it. The next argument is always the text, so `caption close` shows "close". `goto` and `reload` show it again; a navigation from a click does not. A timed caption keeps real time, so after `record speed 4` it shows for a quarter as long in the video; use `auto` to keep it at 1x.
+- `caption [text] [top|bottom] [duration|auto]` — Show a caption over the page (for `record`). It stays until the next caption, or for `duration`. `bottom` is the default; `top` puts it under the header instead. The place is restored after `goto` and `reload`, with the text. `auto` shows it for its reading time (about 200 words a minute, at least 1.5s), and a recording waits that long at 1x, so you need no `wait` after it. `caption` with no text clears it. The next argument is always the text, so `caption close` shows "close" and `caption top` shows "top". `goto` and `reload` show it again; a navigation from a click does not. A timed caption keeps real time, so after `record speed 4` it shows for a quarter as long in the video; use `auto` to keep it at 1x.
 - `highlight <loc> [duration]` — Draw a ring around the element for `duration` (default `1s`). A recording waits that long at 1x, so the viewer sees the target before the next step.
 - `scroll <loc> [--over 600ms]` — Ease the element to the centre of the viewport, including an inner scroll pane. `--over 0` jumps.
 - `zoom <loc> [scale] [--over 600ms]` — Ease a zoom onto the element (scale 1 to 4, default 2): scroll it to centre, then scale the page. The caption and the cursor stay screen-sized. A zoom already in progress eases back to 1 first. `zoom out [--over 600ms]` eases back to 1.
@@ -95,7 +96,8 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 - `--list-sessions` — List stored session profiles and their sizes.
 - `--clear-session <name>` — Delete a stored session profile.
 - `-b, --browser <path>` — Browser binary (Chromium, Chrome, Brave).
-- `--browser-arg <flag>` — Extra browser flag, repeatable. Running as root already adds `--no-sandbox` and `--disable-dev-shm-usage`.
+- `--browser-arg <flag>` — Extra browser flag, repeatable. Running as root already adds `--no-sandbox` and `--disable-dev-shm-usage`. It cannot remove the built-in `--disable-gpu`; use `--webgl` for that.
+- `--webgl` — Turn off the built-in `--disable-gpu`, so a page can create a WebGL context. See [WebGL](#webgl).
 - `-t, --timeout <duration>` — Default step timeout (default `30s`).
 - `-f, --file <path>` — Read a script file instead of CLI verbs.
 - `--var <name=value>` — Fill a `--file` script used as a template. `{{name}}` takes the value inside any token; a name repeated becomes a list, which a whole token `{{name...}}` spreads one token per value. Filled after tokenizing, and a filled value is always an argument: it cannot start a step or end a list such as `upload`'s paths. An unset placeholder or an unused `--var` fails the run. `${…}`, including `${{a}}`, is left alone for `eval`'s JavaScript. Without `--var`, a script is literal: `{{name}}` stays text.
@@ -109,6 +111,21 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 - `-v, --verbose` — Step numbers and timings.
 - `-h, --help` — Print help.
 - `-V, --version` — Print the version.
+
+## WebGL
+
+Belt always passes `--disable-gpu` unless the run uses `--webgl`. An extra `--browser-arg` cannot turn that flag off.
+
+A software renderer still needs both of these:
+
+```sh
+belt webdriver --webgl \
+  --browser-arg=--use-angle=swiftshader \
+  --browser-arg=--enable-unsafe-swiftshader \
+  https://example.com screenshot out.png
+```
+
+If Chrome's GPU process dies, `getContext("webgl")` returns null and can stay null for minutes, including on `about:blank` and a fresh profile. Belt prints the `gl_factory` and `Exiting GPU process` lines as `warn` when Chrome writes them, and `console --errors` keeps them.
 
 ## Narration
 

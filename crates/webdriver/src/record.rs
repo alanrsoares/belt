@@ -39,9 +39,17 @@ pub struct Recorder {
     /// Scene titles, in real time. When any exist they are the chapters,
     /// and captions stay subtitles only.
     chapters: Vec<(f64, String)>,
+    /// libx264 CRF for an mp4 or mov. `None` uses [`DEFAULT_CRF`].
+    crf: Option<u8>,
+    /// Real time a `record drop` opened. The next record step closes it.
+    drop_from: Option<f64>,
     /// First frame that could not be stored; `finish` reports it.
     error: Option<String>,
 }
+
+/// Screen-recording default: a step sharper than ffmpeg's crf 23, so held
+/// UI type survives the first encode.
+const DEFAULT_CRF: u8 = 18;
 
 /// How a recording ended: the file or frames directory, and whether it fell
 /// short of a video (no ffmpeg, or an extension ffmpeg was not asked to make).
@@ -68,8 +76,29 @@ impl Recorder {
             segments: vec![(0.0, 0.0, 1.0)],
             cues: Vec::new(),
             chapters: Vec::new(),
+            crf: None,
+            drop_from: None,
             error: None,
         })
+    }
+
+    /// Ask for this libx264 CRF on an mp4 or mov. Other containers ignore it
+    /// until `finish`, which rejects an explicit value they cannot apply.
+    pub fn set_crf(&mut self, crf: u8) {
+        self.crf = Some(crf);
+    }
+
+    /// Omit real time from `at` until [`Self::end_drop`].
+    pub fn begin_drop(&mut self, at: f64) {
+        self.end_drop(at);
+        self.drop_from = Some(at);
+    }
+
+    /// Close an open drop, leaving `from`..`at` out of the video.
+    pub fn end_drop(&mut self, at: f64) {
+        if let Some(from) = self.drop_from.take() {
+            self.cut(from, at);
+        }
     }
 
     /// Real time `t` on the video's clock.
@@ -278,7 +307,10 @@ impl Recorder {
         for m in &maps {
             cmd.args(["-map", m]);
         }
-        cmd.args(codecs(ext));
+        if self.crf.is_some() && !matches!(ext, "mp4" | "mov") {
+            return Err("crf applies to an mp4 or mov recording".to_string());
+        }
+        cmd.args(codecs(ext, self.crf));
         // ffmpeg gives the final list entry the previous entry's duration, so
         // trim to the true length; this also stops a long last narration.
         cmd.args(["-t", &format!("{len:.2}")]).arg(&self.out);
@@ -321,15 +353,31 @@ fn video_filter(ext: &str) -> String {
     }
 }
 
-/// Codecs per container; yuv420p keeps an mp4 playable everywhere.
-fn codecs(ext: &str) -> &'static [&'static str] {
+/// Codecs per container. An mp4 or mov is libx264 at `crf` (default
+/// [`DEFAULT_CRF`]) on this first encode. yuv420p keeps it playable everywhere.
+fn codecs(ext: &str, crf: Option<u8>) -> Vec<String> {
     match ext {
-        "mp4" | "mov" => &[
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "mov_text",
+        "mp4" | "mov" => vec![
+            "-c:v".into(),
+            "libx264".into(),
+            "-crf".into(),
+            crf.unwrap_or(DEFAULT_CRF).to_string(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-c:s".into(),
+            "mov_text".into(),
         ],
-        "webm" => &["-c:a", "libopus", "-c:s", "webvtt"],
-        "mkv" => &["-c:a", "aac", "-c:s", "srt"],
-        _ => &[],
+        "webm" => ["-c:a", "libopus", "-c:s", "webvtt"]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        "mkv" => ["-c:a", "aac", "-c:s", "srt"]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -562,6 +610,34 @@ mod tests {
         };
         assert!(take(true).is_some() && vtt.exists());
         assert!(take(false).is_none() && !vtt.exists());
+    }
+
+    #[test]
+    fn mp4_defaults_to_crf_18_and_honours_an_explicit_value() {
+        let has =
+            |args: &[String], value: &str| args.windows(2).any(|w| w[0] == "-crf" && w[1] == value);
+        assert!(has(&codecs("mp4", None), "18"));
+        assert!(has(&codecs("mov", Some(16)), "16"));
+        assert!(!codecs("webm", None).iter().any(|a| a == "-crf"));
+    }
+
+    #[test]
+    fn a_drop_omits_its_span_and_a_caption_inside_it() {
+        let out = std::env::temp_dir().join(format!("wd-rec-drop-{}", std::process::id()));
+        let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
+        rec.begin_drop(5.0);
+        rec.cue(6.0, "hidden", Some(7.0), None);
+        rec.end_drop(8.0);
+        rec.cue(8.0, "kept", None, None);
+        assert_eq!(rec.at(6.0), rec.at(5.0));
+        assert_eq!(rec.at(9.0), rec.at(8.0) + 1.0);
+        let texts: Vec<_> = rec
+            .timed_cues(10.0, rec.at(10.0))
+            .iter()
+            .map(|(_, _, c)| c.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["kept"]);
+        rec.discard();
     }
 
     #[test]

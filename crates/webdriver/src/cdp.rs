@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub struct WebSocketClient {
@@ -316,9 +317,10 @@ pub struct CdpSession {
     mouse: Option<(f64, f64)>,
     /// Left button is held (`mouse_down` until `mouse_up`).
     pressed: bool,
-    /// Current caption and when it expires (`None`: until replaced), so it
-    /// can be shown again after a navigation wipes the page.
-    caption: Option<(String, Option<Instant>)>,
+    /// Current caption, so a navigation can show it again.
+    caption: Option<ShownCaption>,
+    /// Chrome GPU-process lines captured after launch. `console` reads them.
+    gpu_notes: Arc<Mutex<Vec<String>>>,
     /// Page scale. `1` means `body` has no camera transform.
     camera: f64,
     /// A scene entrance waiting for the next `goto` or `reload`.
@@ -417,6 +419,14 @@ struct Recording {
     cursor_script: String,
 }
 
+/// A caption on screen. `until` is `None` when it stays until the next one.
+#[derive(Clone)]
+struct ShownCaption {
+    text: String,
+    until: Option<Instant>,
+    top: bool,
+}
+
 impl CdpSession {
     pub fn new(ws: WebSocketClient) -> Self {
         Self {
@@ -437,6 +447,7 @@ impl CdpSession {
             mouse: None,
             pressed: false,
             caption: None,
+            gpu_notes: Arc::new(Mutex::new(Vec::new())),
             camera: 1.0,
             scene: None,
             scenes_shown: 0,
@@ -522,17 +533,21 @@ impl CdpSession {
         Ok(())
     }
 
-    pub fn start_recording(&mut self, path: &str) -> Result<(), String> {
+    pub fn start_recording(&mut self, path: &str, crf: Option<u8>) -> Result<(), String> {
         if self.is_recording() {
             return Err("already recording; run 'record stop' first".to_string());
         }
         let mut recorder = Recorder::start(path)?;
+        if let Some(crf) = crf {
+            recorder.set_crf(crf);
+        }
         // A caption already up belongs in the subtitles from the first frame.
-        if let Some((text, until)) = &self.caption {
+        if let Some(shown) = &self.caption {
             let now = now_secs();
-            let left =
-                until.map(|t| now + t.saturating_duration_since(Instant::now()).as_secs_f64());
-            recorder.cue(now, text, left, None);
+            let left = shown
+                .until
+                .map(|t| now + t.saturating_duration_since(Instant::now()).as_secs_f64());
+            recorder.cue(now, &shown.text, left, None);
         }
         self.recording = Some(Recording {
             recorder,
@@ -598,7 +613,19 @@ impl CdpSession {
             .recording
             .as_mut()
             .ok_or("not recording; start with 'record <path>'")?;
+        let now = now_secs();
+        r.recorder.end_drop(now);
         r.recorder.set_speed_now(factor);
+        Ok(())
+    }
+
+    /// Omit the video from now until the next record step.
+    pub fn drop_recording(&mut self) -> Result<(), String> {
+        let r = self
+            .recording
+            .as_mut()
+            .ok_or("not recording; start with 'record <path>'")?;
+        r.recorder.begin_drop(now_secs());
         Ok(())
     }
 
@@ -607,9 +634,29 @@ impl CdpSession {
     }
 
     pub fn stop_recording(&mut self) -> Result<Finished, String> {
+        if let Some(r) = self.recording.as_mut() {
+            r.recorder.end_drop(now_secs());
+        }
         self.end_recording()
             .ok_or_else(|| "not recording; start with 'record <path>'".to_string())?
             .finish()
+    }
+
+    /// Hand the session the GPU-failure log the browser thread fills.
+    pub fn watch_gpu(&mut self, notes: Arc<Mutex<Vec<String>>>) {
+        self.gpu_notes = notes;
+    }
+
+    /// GPU-process lines seen since the last take. Also kept for `console`.
+    pub fn take_gpu_notes(&mut self) -> Vec<String> {
+        let lines = std::mem::take(&mut *self.gpu_notes.lock().unwrap_or_else(|e| e.into_inner()));
+        for line in &lines {
+            self.console.push(ConsoleEntry {
+                level: "warning".to_string(),
+                text: line.clone(),
+            });
+        }
+        lines
     }
 
     /// Stop the screencast and remove the cursor. The recorder stays attached
@@ -656,20 +703,28 @@ impl CdpSession {
         }
     }
 
-    /// Show `text` as a bottom-centre caption; `ms == 0` keeps it up until
-    /// the next caption. It lives in the page, so the screencast captures it.
-    /// While recording it is also a subtitle cue, with `audio` as narration.
-    pub fn caption(&mut self, text: &str, ms: u64, audio: Option<PathBuf>) -> Result<(), String> {
-        self.caption = (!text.is_empty()).then(|| {
-            let until = (ms > 0).then(|| Instant::now() + Duration::from_millis(ms));
-            (text.to_string(), until)
+    /// Show `text` as a caption; `ms == 0` keeps it up until the next caption.
+    /// `top` places it at the top, otherwise the bottom. It lives in the page,
+    /// so the screencast captures it. While recording it is also a subtitle
+    /// cue, with `audio` as narration.
+    pub fn caption(
+        &mut self,
+        text: &str,
+        ms: u64,
+        audio: Option<PathBuf>,
+        top: bool,
+    ) -> Result<(), String> {
+        self.caption = (!text.is_empty()).then(|| ShownCaption {
+            text: text.to_string(),
+            until: (ms > 0).then(|| Instant::now() + Duration::from_millis(ms)),
+            top,
         });
         if let Some(r) = self.recording.as_mut() {
             let now = now_secs();
             let until = (ms > 0).then(|| now + ms as f64 / 1000.0);
             r.recorder.cue(now, text, until, audio);
         }
-        self.show_caption(text, ms)
+        self.show_caption(text, ms, top)
     }
 
     /// Ring the element `spec` names for `ms`, drawn in the top frame.
@@ -698,8 +753,14 @@ impl CdpSession {
     }
 
     /// Draw the caption overlay; `caption` keeps the state behind it.
-    fn show_caption(&mut self, text: &str, ms: u64) -> Result<(), String> {
+    /// The place is written every time, so a later caption can move it.
+    fn show_caption(&mut self, text: &str, ms: u64, top: bool) -> Result<(), String> {
         let text = JsonValue::String(text.to_string()).to_json_string();
+        let anchor = if top {
+            "top:6%;bottom:auto"
+        } else {
+            "bottom:6%;top:auto"
+        };
         self.evaluate_top(&format!(
             "(() => {{\n{hud}\n\
   let c = document.getElementById('__wd_caption');\n\
@@ -708,9 +769,9 @@ impl CdpSession {
     c.id = '__wd_caption';\n\
     c.dataset.wdOverlay = '';\n\
     c.setAttribute('aria-hidden', 'true');\n\
-    c.style.cssText = 'all:initial;box-sizing:content-box;position:fixed;left:50%;bottom:6%;transform:translateX(-50%);max-width:80vw;padding:.6em 1.1em;border-radius:.5em;background:rgba(0,0,0,.78);color:#fff;font:600 22px/1.35 system-ui,sans-serif;text-align:center;pointer-events:none;z-index:2';\n\
     wdHud().appendChild(c);\n\
   }}\n\
+  c.style.cssText = 'all:initial;box-sizing:content-box;position:fixed;left:50%;{anchor};transform:translateX(-50%);max-width:80vw;padding:.6em 1.1em;border-radius:.5em;background:rgba(0,0,0,.78);color:#fff;font:600 22px/1.35 system-ui,sans-serif;text-align:center;pointer-events:none;z-index:2';\n\
   c.textContent = {text};\n\
   c.hidden = !c.textContent;\n\
   clearTimeout(window.__wdCaptionTimer);\n\
@@ -1119,11 +1180,14 @@ impl CdpSession {
     /// A navigation wipes page overlays: show the caption again with its
     /// remaining time, and while recording put the cursor back where it was.
     fn restore_overlays(&mut self) -> Result<(), String> {
-        if let Some((text, until)) = self.caption.clone() {
-            match until.map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64) {
+        if let Some(shown) = self.caption.clone() {
+            match shown
+                .until
+                .map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64)
+            {
                 // Expired: a 0 would mean "keep until replaced".
                 Some(0) => self.caption = None,
-                left => self.show_caption(&text, left.unwrap_or(0))?,
+                left => self.show_caption(&shown.text, left.unwrap_or(0), shown.top)?,
             }
         }
         if let (true, Some((x, y))) = (self.is_recording(), self.mouse) {

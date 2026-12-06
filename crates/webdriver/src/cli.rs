@@ -11,6 +11,8 @@ pub struct CliOptions {
     pub custom_browser: Option<String>,
     /// Extra flags handed to the browser binary verbatim.
     pub browser_args: Vec<String>,
+    /// Omit the built-in `--disable-gpu`, so a page can create a WebGL context.
+    pub webgl: bool,
     pub default_timeout_ms: u64,
     pub headless: bool,
     pub quiet: bool,
@@ -49,6 +51,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
 
     let mut custom_browser = None;
     let mut browser_args: Vec<String> = Vec::new();
+    let mut webgl = false;
     let mut default_timeout_ms = 30_000;
     let mut headless = true;
     let mut quiet = false;
@@ -90,6 +93,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
                     .require_value("--browser-arg", inline)
                     .map_err(|_| "--browser-arg requires a flag (e.g. --no-sandbox)".to_string())?;
                 browser_args.push(flag_val);
+            }
+            "--webgl" => {
+                webgl = true;
             }
             "-s" | "--session" => {
                 let name = cursor
@@ -202,6 +208,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
     Ok(Action::Run(Box::new(CliOptions {
         custom_browser,
         browser_args,
+        webgl,
         default_timeout_ms,
         headless,
         quiet,
@@ -284,9 +291,10 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} [path] [flags]      Capture PNG (flags: --full-page, --selector <loc>)
     {} [path]                     Print page to PDF
     {} [path]                    Dump current HTML to file or stdout
-    {} <path> | stop            Screencast via ffmpeg (.mp4/.mov/.webm/.gif/.mkv), with cursor and paced input
+    {} <path> [crf N] | stop    Screencast via ffmpeg. mp4 and mov are libx264 crf 18; crf N is 0-51
+    record drop                    Omit the video until the next record step (captions skip it too)
     record speed <x>               Play the video from here at x times real speed (4 = fast, 1 = normal)
-    {} [text] [dur|auto]       Overlay caption until the next one or dur; auto waits its reading time; bare clears
+    {} [text] [top|bottom] [dur|auto]  Caption at the bottom (default) or top; dur or auto; bare clears
     {} <loc> [duration]      Ring an element (default 1s); a recording waits that long
     {} <loc> [--over 600ms]  Ease the element into the centre of the viewport
     {} <loc> [scale] [--over 600ms]  Zoom onto it (scale 1 to 4, default 2). `zoom out` eases back
@@ -303,6 +311,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         --browser-arg <flag>    Extra browser flag, repeatable (e.g. --browser-arg --no-sandbox).
                                 Running as root already implies --no-sandbox and
                                 --disable-dev-shm-usage, for CI containers
+        --webgl                 Turn off the built-in --disable-gpu so WebGL can start
     -t, --timeout <duration>    Default step timeout (default: 30s)
     -f, --file <path>           Read a script file instead of CLI verbs
         --var <name=value>      Fill {{{{name}}}} in the --file script; repeat a name for a list,
@@ -438,6 +447,7 @@ mod tests {
         match parse_args(&args).expect("parse failed") {
             Action::Run(opts) => {
                 assert_eq!(opts.browser_args, vec!["--no-sandbox", "--lang=en-GB"]);
+                assert!(!opts.webgl);
             }
             _ => panic!("expected Run action"),
         }
