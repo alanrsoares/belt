@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/alanrsoares/belt/compare/webdriver-v0.8.0...webdriver-v0.8.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **webdriver:** cut the recording after the overlay paints ([d3acafd](https://github.com/alanrsoares/belt/commit/d3acafd16c91fa2e3cfd468253fe0c9152d15033))
+
 ## [0.8.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.7.1...webdriver-v0.8.0) (2026-12-06)
 
 
