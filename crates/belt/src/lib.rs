@@ -1,6 +1,8 @@
 //! `belt` — runs any belt tool by name, and serves them all as a stdio MCP
 //! server (JSON-RPC 2.0, one message per line).
 
+pub mod update;
+
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};

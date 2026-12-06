@@ -14,7 +14,7 @@ All tool binaries install as `belt-<tool>` to avoid `PATH` clashes, and `belt <t
 
 | Tool | Binary | Purpose | Examples |
 | :--- | :--- | :--- | :--- |
-| [**`belt`**](crates/belt) | `belt` | Dispatcher for all belt tools + stdio MCP server | `belt jwt <TOKEN>` · `belt mcp` |
+| [**`belt`**](crates/belt) | `belt` | Dispatcher for all belt tools + stdio MCP server | `belt jwt <TOKEN>` · `belt mcp` · `belt update` |
 | [**`portkill`**](crates/portkill) | `belt-portkill` | Sub-millisecond port inspector and process killer | `belt portkill` · `belt portkill 3000 8080` · `belt portkill -f node` |
 | [**`jwt`**](crates/jwt) | `belt-jwt` | JWT decoder, claim extractor, and timestamp humanizer | `pbpaste \| belt jwt` · `belt jwt -c exp,sub <TOKEN>` |
 | [**`fanout`**](crates/fanout) | `belt-fanout` | Concurrent task & quality-gate runner with DAG, git diff filter, and TUI | `belt fanout lint typecheck test --bail` · `belt fanout --since main` |
@@ -82,6 +82,16 @@ claude mcp add belt -- belt mcp
 ```
 
 `belt` resolves sibling binaries in its own directory first, then `PATH`.
+
+### `belt update`
+
+Self-upgrades the dispatcher and every `belt-*` binary it can find. It picks
+the upgrade path from how belt was installed: Homebrew (`brew upgrade`),
+cargo (`cargo install`), or a plain download-and-swap of the newest GitHub
+release assets, verifying the `.sha256` sidecar when the release carries one.
+`--check` reports outdated tools without touching anything and exits `1` when
+an update is available. `BELT_API_URL` overrides the release endpoint, like
+`install.sh`; `GITHUB_TOKEN` lifts anonymous API rate limits.
 
 ### `belt pr attach`
 
