@@ -5,6 +5,11 @@
 <h1 align="center">belt</h1>
 
 <p align="center">
+  <a href="https://alanrsoares.github.io/belt/">Docs</a> ·
+  <a href="https://github.com/alanrsoares/belt/releases">Releases</a>
+</p>
+
+<p align="center">
   Fast, zero-dependency Rust binaries for day-to-day developer workflows.
 </p>
 
@@ -120,6 +125,8 @@ Tasks schedule longest-first (`test*` = 3, `*dashboard*`/`*ui*` = 2, `*:typechec
 
 ```
 belt/
+├── apps/
+│   └── docs/           # Astro Starlight docs site (GitHub Pages)
 ├── crates/
 │   ├── local-common/   # shared paths, terminal, cli, json, base64, process
 │   └── <tool>/         # one binary crate per tool
