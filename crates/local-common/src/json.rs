@@ -205,47 +205,72 @@ pub fn extract_field(json: &str, key: &str) -> Option<String> {
 
 /// Parse a JSON string into a [`JsonValue`].
 pub fn parse(input: &str) -> Result<JsonValue, String> {
-    let chars: Vec<char> = input.chars().collect();
+    let bytes = input.as_bytes();
     let mut idx = 0;
-    skip_whitespace(&chars, &mut idx);
-    let val = parse_value(&chars, &mut idx)?;
-    skip_whitespace(&chars, &mut idx);
-    if idx < chars.len() {
-        return Err(format!(
-            "trailing data after JSON root at character index {idx}"
-        ));
+    skip_whitespace(bytes, &mut idx);
+    let val = parse_value(bytes, &mut idx)?;
+    skip_whitespace(bytes, &mut idx);
+    if idx < bytes.len() {
+        return Err(format!("trailing data after JSON root at byte index {idx}"));
     }
     Ok(val)
 }
 
-fn skip_whitespace(chars: &[char], idx: &mut usize) {
-    while *idx < chars.len() && chars[*idx].is_whitespace() {
+/// The character starting at byte offset `idx`, for error messages. Offsets
+/// only ever land on char boundaries (tokens are consumed whole), and the
+/// input is valid UTF-8, so this is infallible in practice.
+fn char_at(bytes: &[u8], idx: usize) -> char {
+    std::str::from_utf8(bytes.get(idx..).unwrap_or(&[]))
+        .ok()
+        .and_then(|s| s.chars().next())
+        .unwrap_or('?')
+}
+
+/// Length of the UTF-8 sequence led by `lead`. Only called for `lead >= 0x80`
+/// inside a `&str`, so the sequence is well-formed and in bounds.
+fn utf8_len(lead: u8) -> usize {
+    if lead < 0xC0 {
+        1
+    } else if lead < 0xE0 {
+        2
+    } else if lead < 0xF0 {
+        3
+    } else {
+        4
+    }
+}
+
+fn skip_whitespace(bytes: &[u8], idx: &mut usize) {
+    while *idx < bytes.len() && matches!(bytes[*idx], b' ' | b'\t' | b'\n' | b'\r') {
         *idx += 1;
     }
 }
 
-fn parse_value(chars: &[char], idx: &mut usize) -> Result<JsonValue, String> {
-    skip_whitespace(chars, idx);
-    if *idx >= chars.len() {
+fn parse_value(bytes: &[u8], idx: &mut usize) -> Result<JsonValue, String> {
+    skip_whitespace(bytes, idx);
+    if *idx >= bytes.len() {
         return Err("unexpected end of json input".to_string());
     }
 
-    match chars[*idx] {
-        'n' => parse_null(chars, idx),
-        't' | 'f' => parse_bool(chars, idx),
-        '"' => parse_string(chars, idx).map(JsonValue::String),
-        '[' => parse_array(chars, idx).map(JsonValue::Array),
-        '{' => parse_object(chars, idx).map(JsonValue::Object),
-        '-' | '0'..='9' => parse_number(chars, idx).map(JsonValue::Number),
-        c => Err(format!("unexpected character '{c}' at index {idx}")),
+    match bytes[*idx] {
+        b'n' => parse_null(bytes, idx),
+        b't' | b'f' => parse_bool(bytes, idx),
+        b'"' => parse_string(bytes, idx).map(JsonValue::String),
+        b'[' => parse_array(bytes, idx).map(JsonValue::Array),
+        b'{' => parse_object(bytes, idx).map(JsonValue::Object),
+        b'-' | b'0'..=b'9' => parse_number(bytes, idx).map(JsonValue::Number),
+        _ => Err(format!(
+            "unexpected character '{}' at index {idx}",
+            char_at(bytes, *idx)
+        )),
     }
 }
 
-fn parse_null(chars: &[char], idx: &mut usize) -> Result<JsonValue, String> {
-    if chars.get(*idx..*idx + 4) == Some(&['n', 'u', 'l', 'l'])
-        && !chars
+fn parse_null(bytes: &[u8], idx: &mut usize) -> Result<JsonValue, String> {
+    if bytes.get(*idx..*idx + 4) == Some(b"null")
+        && !bytes
             .get(*idx + 4)
-            .is_some_and(|c| c.is_ascii_alphanumeric())
+            .is_some_and(|b| b.is_ascii_alphanumeric())
     {
         *idx += 4;
         Ok(JsonValue::Null)
@@ -254,18 +279,18 @@ fn parse_null(chars: &[char], idx: &mut usize) -> Result<JsonValue, String> {
     }
 }
 
-fn parse_bool(chars: &[char], idx: &mut usize) -> Result<JsonValue, String> {
-    if chars.get(*idx..*idx + 4) == Some(&['t', 'r', 'u', 'e'])
-        && !chars
+fn parse_bool(bytes: &[u8], idx: &mut usize) -> Result<JsonValue, String> {
+    if bytes.get(*idx..*idx + 4) == Some(b"true")
+        && !bytes
             .get(*idx + 4)
-            .is_some_and(|c| c.is_ascii_alphanumeric())
+            .is_some_and(|b| b.is_ascii_alphanumeric())
     {
         *idx += 4;
         Ok(JsonValue::Bool(true))
-    } else if chars.get(*idx..*idx + 5) == Some(&['f', 'a', 'l', 's', 'e'])
-        && !chars
+    } else if bytes.get(*idx..*idx + 5) == Some(b"false")
+        && !bytes
             .get(*idx + 5)
-            .is_some_and(|c| c.is_ascii_alphanumeric())
+            .is_some_and(|b| b.is_ascii_alphanumeric())
     {
         *idx += 5;
         Ok(JsonValue::Bool(false))
@@ -274,38 +299,53 @@ fn parse_bool(chars: &[char], idx: &mut usize) -> Result<JsonValue, String> {
     }
 }
 
-fn parse_string(chars: &[char], idx: &mut usize) -> Result<String, String> {
-    if *idx >= chars.len() || chars[*idx] != '"' {
+fn parse_string(bytes: &[u8], idx: &mut usize) -> Result<String, String> {
+    if *idx >= bytes.len() || bytes[*idx] != b'"' {
         return Err(format!("expected '\"' at index {idx}"));
     }
     *idx += 1;
 
-    let mut out = String::new();
-    while *idx < chars.len() {
-        let ch = chars[*idx];
+    // Short strings get an exact reserve up to the first quote or escape, so
+    // they cost one allocation instead of doubling growth; escapes only make
+    // the content shorter, never longer. Long strings skip the scan: for
+    // those (base64 payloads) the amortised copies of growth beat both the
+    // scan pass and the first-touch of one large fresh allocation.
+    let rest = &bytes[*idx..];
+    let mut out = if rest.len() <= 512 {
+        let scan = rest
+            .iter()
+            .position(|&b| b == b'"' || b == b'\\')
+            .unwrap_or(rest.len());
+        String::with_capacity(scan)
+    } else {
+        String::new()
+    };
+    while *idx < bytes.len() {
+        let byte = bytes[*idx];
         *idx += 1;
-        match ch {
-            '"' => return Ok(out),
-            '\\' => {
-                if *idx >= chars.len() {
+        match byte {
+            b'"' => return Ok(out),
+            b'\\' => {
+                if *idx >= bytes.len() {
                     return Err("unterminated escape sequence in string".to_string());
                 }
-                let esc = chars[*idx];
+                let esc = bytes[*idx];
                 *idx += 1;
                 match esc {
-                    '"' => out.push('"'),
-                    '\\' => out.push('\\'),
-                    '/' => out.push('/'),
-                    'b' => out.push('\x08'),
-                    'f' => out.push('\x0C'),
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    'u' => {
-                        if *idx + 4 > chars.len() {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\x08'),
+                    b'f' => out.push('\x0C'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        if *idx + 4 > bytes.len() {
                             return Err("truncated unicode escape".to_string());
                         }
-                        let hex_str: String = chars[*idx..*idx + 4].iter().collect();
+                        let hex_str: String =
+                            bytes[*idx..*idx + 4].iter().map(|&b| b as char).collect();
                         *idx += 4;
                         let mut code = u32::from_str_radix(&hex_str, 16).map_err(|e| {
                             format!("invalid hex in unicode escape '\\u{hex_str}': {e}")
@@ -315,10 +355,13 @@ fn parse_string(chars: &[char], idx: &mut usize) -> Result<String, String> {
                         // (\uD800..\uDBFF followed by \uDC00..\uDFFF). Peek ahead
                         // without consuming unrelated escapes if unpaired.
                         if (0xD800..0xDC00).contains(&code)
-                            && chars.get(*idx..*idx + 2) == Some(&['\\', 'u'])
-                            && *idx + 6 <= chars.len()
+                            && bytes.get(*idx..*idx + 2).is_some_and(|p| p == b"\\u")
+                            && *idx + 6 <= bytes.len()
                         {
-                            let low_hex: String = chars[*idx + 2..*idx + 6].iter().collect();
+                            let low_hex: String = bytes[*idx + 2..*idx + 6]
+                                .iter()
+                                .map(|&b| b as char)
+                                .collect();
                             if let Ok(low) = u32::from_str_radix(&low_hex, 16) {
                                 if (0xDC00..0xE000).contains(&low) {
                                     *idx += 6;
@@ -329,143 +372,154 @@ fn parse_string(chars: &[char], idx: &mut usize) -> Result<String, String> {
 
                         out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
                     }
-                    other => {
-                        out.push(other);
-                    }
+                    other => out.push(other as char),
                 }
             }
-            other => out.push(other),
+            // A byte of a multi-byte UTF-8 character. The input is a `&str`,
+            // so the whole sequence is well-formed: copy it verbatim.
+            b @ 0x80..=0xFF => {
+                let start = *idx - 1;
+                let end = (start + utf8_len(b)).min(bytes.len());
+                match std::str::from_utf8(&bytes[start..end]) {
+                    Ok(s) => out.push_str(s),
+                    Err(_) => return Err(format!("invalid UTF-8 in string at index {start}")),
+                }
+            }
+            plain => out.push(plain as char),
         }
     }
     Err("unterminated string literal".to_string())
 }
 
-fn parse_number(chars: &[char], idx: &mut usize) -> Result<f64, String> {
+fn parse_number(bytes: &[u8], idx: &mut usize) -> Result<f64, String> {
     let start = *idx;
-    if chars[*idx] == '-' {
+    if bytes[*idx] == b'-' {
         *idx += 1;
     }
-    while *idx < chars.len() && chars[*idx].is_ascii_digit() {
+    while *idx < bytes.len() && bytes[*idx].is_ascii_digit() {
         *idx += 1;
     }
-    if *idx < chars.len() && chars[*idx] == '.' {
+    if *idx < bytes.len() && bytes[*idx] == b'.' {
         *idx += 1;
-        while *idx < chars.len() && chars[*idx].is_ascii_digit() {
+        while *idx < bytes.len() && bytes[*idx].is_ascii_digit() {
             *idx += 1;
         }
     }
-    if *idx < chars.len() && (chars[*idx] == 'e' || chars[*idx] == 'E') {
+    if *idx < bytes.len() && (bytes[*idx] == b'e' || bytes[*idx] == b'E') {
         *idx += 1;
-        if *idx < chars.len() && (chars[*idx] == '+' || chars[*idx] == '-') {
+        if *idx < bytes.len() && (bytes[*idx] == b'+' || bytes[*idx] == b'-') {
             *idx += 1;
         }
-        while *idx < chars.len() && chars[*idx].is_ascii_digit() {
+        while *idx < bytes.len() && bytes[*idx].is_ascii_digit() {
             *idx += 1;
         }
     }
 
-    let num_str: String = chars[start..*idx].iter().collect();
+    // The span is ASCII by construction, so the slice is always valid UTF-8.
+    let num_str = std::str::from_utf8(&bytes[start..*idx]).unwrap_or_default();
     num_str
         .parse::<f64>()
         .map_err(|e| format!("invalid number '{num_str}': {e}"))
 }
 
-fn parse_array(chars: &[char], idx: &mut usize) -> Result<Vec<JsonValue>, String> {
-    if *idx >= chars.len() || chars[*idx] != '[' {
+fn parse_array(bytes: &[u8], idx: &mut usize) -> Result<Vec<JsonValue>, String> {
+    if *idx >= bytes.len() || bytes[*idx] != b'[' {
         return Err(format!("expected '[' at index {idx}"));
     }
     *idx += 1;
 
     let mut items = Vec::new();
-    skip_whitespace(chars, idx);
-    if *idx < chars.len() && chars[*idx] == ']' {
+    skip_whitespace(bytes, idx);
+    if *idx < bytes.len() && bytes[*idx] == b']' {
         *idx += 1;
         return Ok(items);
     }
 
     loop {
-        skip_whitespace(chars, idx);
-        let val = parse_value(chars, idx)?;
+        skip_whitespace(bytes, idx);
+        let val = parse_value(bytes, idx)?;
         items.push(val);
-        skip_whitespace(chars, idx);
+        skip_whitespace(bytes, idx);
 
-        if *idx >= chars.len() {
+        if *idx >= bytes.len() {
             return Err("unterminated array".to_string());
         }
 
-        match chars[*idx] {
-            ',' => {
+        match bytes[*idx] {
+            b',' => {
                 *idx += 1;
-                skip_whitespace(chars, idx);
-                if *idx < chars.len() && chars[*idx] == ']' {
+                skip_whitespace(bytes, idx);
+                if *idx < bytes.len() && bytes[*idx] == b']' {
                     *idx += 1;
                     return Ok(items);
                 }
             }
-            ']' => {
+            b']' => {
                 *idx += 1;
                 return Ok(items);
             }
-            c => {
+            _ => {
                 return Err(format!(
-                    "expected ',' or ']' in array, found '{c}' at index {idx}"
+                    "expected ',' or ']' in array, found '{}' at index {idx}",
+                    char_at(bytes, *idx)
                 ))
             }
         }
     }
 }
 
-fn parse_object(chars: &[char], idx: &mut usize) -> Result<HashMap<String, JsonValue>, String> {
-    if *idx >= chars.len() || chars[*idx] != '{' {
+fn parse_object(bytes: &[u8], idx: &mut usize) -> Result<HashMap<String, JsonValue>, String> {
+    if *idx >= bytes.len() || bytes[*idx] != b'{' {
         return Err(format!("expected '{{' at index {idx}"));
     }
     *idx += 1;
 
     let mut map = HashMap::new();
-    skip_whitespace(chars, idx);
-    if *idx < chars.len() && chars[*idx] == '}' {
+    skip_whitespace(bytes, idx);
+    if *idx < bytes.len() && bytes[*idx] == b'}' {
         *idx += 1;
         return Ok(map);
     }
 
     loop {
-        skip_whitespace(chars, idx);
-        if *idx >= chars.len() {
+        skip_whitespace(bytes, idx);
+        if *idx >= bytes.len() {
             return Err("unterminated object".to_string());
         }
 
-        let key = parse_string(chars, idx)?;
-        skip_whitespace(chars, idx);
+        let key = parse_string(bytes, idx)?;
+        skip_whitespace(bytes, idx);
 
-        if *idx >= chars.len() || chars[*idx] != ':' {
+        if *idx >= bytes.len() || bytes[*idx] != b':' {
             return Err(format!("expected ':' after key in object at index {idx}"));
         }
         *idx += 1;
 
-        let val = parse_value(chars, idx)?;
+        let val = parse_value(bytes, idx)?;
         map.insert(key, val);
-        skip_whitespace(chars, idx);
+        skip_whitespace(bytes, idx);
 
-        if *idx >= chars.len() {
+        if *idx >= bytes.len() {
             return Err("unterminated object".to_string());
         }
 
-        match chars[*idx] {
-            ',' => {
+        match bytes[*idx] {
+            b',' => {
                 *idx += 1;
-                skip_whitespace(chars, idx);
-                if *idx < chars.len() && chars[*idx] == '}' {
+                skip_whitespace(bytes, idx);
+                if *idx < bytes.len() && bytes[*idx] == b'}' {
                     *idx += 1;
                     return Ok(map);
                 }
             }
-            '}' => {
+            b'}' => {
                 *idx += 1;
                 return Ok(map);
             }
-            c => {
+            _ => {
                 return Err(format!(
-                    "expected ',' or '}}' in object, found '{c}' at index {idx}"
+                    "expected ',' or '}}' in object, found '{}' at index {idx}",
+                    char_at(bytes, *idx)
                 ))
             }
         }
