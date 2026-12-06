@@ -135,7 +135,52 @@ pub enum Step {
         duration_ms: u64,
         timeout_ms: u64,
     },
+    /// Ease `selector` to the centre of the viewport.
+    Scroll {
+        selector: String,
+        over_ms: u64,
+        timeout_ms: u64,
+    },
+    /// Ease a zoom onto `selector`. `scale` is 1 to 4.
+    Zoom {
+        selector: String,
+        scale: f64,
+        over_ms: u64,
+        timeout_ms: u64,
+    },
+    /// Ease the page back to scale 1.
+    ZoomOut {
+        over_ms: u64,
+    },
+    /// Arm a scene entrance. The next `goto` or `reload` plays it; any other
+    /// step plays it on the current page.
+    Scene {
+        title: String,
+        entrance: Entrance,
+        edge: Edge,
+        over_ms: u64,
+    },
     Close,
+}
+
+/// How a scene enters. `Fade` is the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entrance {
+    Cut,
+    Fade,
+    Dissolve,
+    Wipe,
+    Slide,
+    Card,
+}
+
+/// Which way a `wipe` or `slide` leaves. `Left` is the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Left,
+    Right,
+    Up,
+    Down,
 }
 
 /// Where a pointer verb aims: an element's centre, or viewport coordinates.
@@ -158,6 +203,12 @@ pub enum ConsoleMode {
 
 /// How long `highlight` shows its ring when no duration is given.
 const HIGHLIGHT_MS: u64 = 1_000;
+/// Default length of a scroll or zoom.
+const CAMERA_OVER_MS: u64 = 600;
+/// Default length of a scene entrance.
+const SCENE_OVER_MS: u64 = 500;
+/// `zoom` scale when none is given.
+const ZOOM_SCALE: f64 = 2.0;
 
 /// Time to read `text` aloud-ish: ~200 words a minute, at least 1.5s.
 pub fn reading_ms(text: &str) -> u64 {
@@ -593,6 +644,81 @@ fn parse_marked(
                     timeout_ms: default_timeout_ms,
                 });
             }
+            "scroll" => {
+                idx += 1;
+                let selector = tokens
+                    .get(idx)
+                    .filter(|t| !t.starts_with("--") && !is_verb(t))
+                    .cloned()
+                    .ok_or_else(|| "'scroll' requires a locator".to_string())?;
+                idx += 1;
+                let over_ms = take_over(tokens, &mut idx)?.unwrap_or(CAMERA_OVER_MS);
+                steps.push(Step::Scroll {
+                    selector,
+                    over_ms,
+                    timeout_ms: default_timeout_ms,
+                });
+            }
+            "zoom" => {
+                idx += 1;
+                if tokens.get(idx).is_some_and(|t| t == "out") {
+                    idx += 1;
+                    let over_ms = take_over(tokens, &mut idx)?.unwrap_or(CAMERA_OVER_MS);
+                    steps.push(Step::ZoomOut { over_ms });
+                    continue;
+                }
+                let selector = tokens
+                    .get(idx)
+                    .filter(|t| !t.starts_with("--") && !is_verb(t))
+                    .cloned()
+                    .ok_or_else(|| "'zoom' requires a locator, or 'out'".to_string())?;
+                idx += 1;
+                let mut scale = ZOOM_SCALE;
+                if let Some(tok) = tokens.get(idx) {
+                    if let Ok(n) = tok.parse::<f64>() {
+                        if n.is_finite() && (1.0..=4.0).contains(&n) {
+                            scale = n;
+                            idx += 1;
+                        } else if n.is_finite() {
+                            return Err(format!("zoom scale must be from 1 to 4, not {tok}"));
+                        }
+                    }
+                }
+                let over_ms = take_over(tokens, &mut idx)?.unwrap_or(CAMERA_OVER_MS);
+                steps.push(Step::Zoom {
+                    selector,
+                    scale,
+                    over_ms,
+                    timeout_ms: default_timeout_ms,
+                });
+            }
+            "scene" => {
+                idx += 1;
+                let title = tokens
+                    .get(idx)
+                    .cloned()
+                    .ok_or_else(|| "'scene' requires a title".to_string())?;
+                idx += 1;
+                let mut entrance = Entrance::Fade;
+                let mut edge = Edge::Left;
+                if let Some(name) = tokens.get(idx).and_then(|t| parse_entrance(t)) {
+                    entrance = name;
+                    idx += 1;
+                    if matches!(entrance, Entrance::Wipe | Entrance::Slide) {
+                        if let Some(dir) = tokens.get(idx).and_then(|t| parse_edge(t)) {
+                            edge = dir;
+                            idx += 1;
+                        }
+                    }
+                }
+                let over_ms = take_over(tokens, &mut idx)?.unwrap_or(SCENE_OVER_MS);
+                steps.push(Step::Scene {
+                    title,
+                    entrance,
+                    edge,
+                    over_ms,
+                });
+            }
             "click" => {
                 idx += 1;
                 let selector = tokens
@@ -980,6 +1106,43 @@ fn take_gesture(tokens: &[String], idx: &mut usize) -> Result<(u32, u64), String
     Ok((steps, over_ms))
 }
 
+/// `--over <duration>` when it is the next token.
+fn take_over(tokens: &[String], idx: &mut usize) -> Result<Option<u64>, String> {
+    if tokens.get(*idx).is_some_and(|t| t == "--over") {
+        *idx += 1;
+        let raw = tokens
+            .get(*idx)
+            .ok_or_else(|| "'--over' requires a duration (e.g. 600ms)".to_string())?;
+        let ms = parse_duration_ms(raw)?;
+        *idx += 1;
+        Ok(Some(ms))
+    } else {
+        Ok(None)
+    }
+}
+
+fn parse_entrance(s: &str) -> Option<Entrance> {
+    Some(match s {
+        "cut" => Entrance::Cut,
+        "fade" => Entrance::Fade,
+        "dissolve" => Entrance::Dissolve,
+        "wipe" => Entrance::Wipe,
+        "slide" => Entrance::Slide,
+        "card" => Entrance::Card,
+        _ => return None,
+    })
+}
+
+fn parse_edge(s: &str) -> Option<Edge> {
+    Some(match s {
+        "left" => Edge::Left,
+        "right" => Edge::Right,
+        "up" => Edge::Up,
+        "down" => Edge::Down,
+        _ => return None,
+    })
+}
+
 fn is_url(s: &str) -> bool {
     s.starts_with("http://")
         || s.starts_with("https://")
@@ -1028,6 +1191,9 @@ fn is_verb(s: &str) -> bool {
             | "stop"
             | "caption"
             | "highlight"
+            | "scroll"
+            | "zoom"
+            | "scene"
             | "if"
             | "unless"
             | "close"
@@ -1542,6 +1708,46 @@ mod tests {
             ]
         );
         assert!(parse_script("highlight", 1000).is_err());
+    }
+
+    #[test]
+    fn camera_and_scene_parse() {
+        assert_eq!(
+            parse_script(
+                "scroll #end --over 200ms\nzoom role=button:Save 3 --over 1s\nzoom out\nscene \"Review\" wipe left --over 400ms\nscene Invite",
+                1000
+            )
+            .unwrap(),
+            vec![
+                Step::Scroll {
+                    selector: "#end".into(),
+                    over_ms: 200,
+                    timeout_ms: 1000
+                },
+                Step::Zoom {
+                    selector: "role=button:Save".into(),
+                    scale: 3.0,
+                    over_ms: 1000,
+                    timeout_ms: 1000
+                },
+                Step::ZoomOut { over_ms: 600 },
+                Step::Scene {
+                    title: "Review".into(),
+                    entrance: Entrance::Wipe,
+                    edge: Edge::Left,
+                    over_ms: 400
+                },
+                Step::Scene {
+                    title: "Invite".into(),
+                    entrance: Entrance::Fade,
+                    edge: Edge::Left,
+                    over_ms: 500
+                },
+            ]
+        );
+        assert!(parse_script("zoom #x 9", 1000).is_err());
+        assert!(parse_script("scroll", 1000).is_err());
+        assert!(parse_script("scene", 1000).is_err());
     }
 
     #[test]

@@ -288,6 +288,9 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     record speed <x>               Play the video from here at x times real speed (4 = fast, 1 = normal)
     {} [text] [dur|auto]       Overlay caption until the next one or dur; auto waits its reading time; bare clears
     {} <loc> [duration]      Ring an element (default 1s); a recording waits that long
+    {} <loc> [--over 600ms]  Ease the element into the centre of the viewport
+    {} <loc> [scale] [--over 600ms]  Zoom onto it (scale 1 to 4, default 2). `zoom out` eases back
+    {} <title> [effect] [edge] [--over 500ms]  Scene entrance (cut, fade, dissolve, wipe, slide, card). The next goto or reload plays it
     {} / {} <loc> <step>       Run the next step only if <loc> is visible now (if) or not (unless)
     {}                          End the run (useful in --repl)
 
@@ -358,6 +361,9 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         c.yellow("record"),
         c.yellow("caption"),
         c.yellow("highlight"),
+        c.yellow("scroll"),
+        c.yellow("zoom"),
+        c.yellow("scene"),
         c.yellow("if"),
         c.yellow("unless"),
         c.yellow("close"),

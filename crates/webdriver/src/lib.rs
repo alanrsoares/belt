@@ -267,6 +267,7 @@ fn execute_steps(
             }
         }
     }
+    session.play_scene_here()?;
     Ok(Flow::Continue)
 }
 
@@ -306,6 +307,15 @@ fn run_step(
     c: &Colour,
 ) -> Result<Flow, String> {
     let started = Instant::now();
+
+    // A scene waits for the next goto or reload. Anything else means it
+    // plays on this page, before that step.
+    if !matches!(
+        step,
+        Step::Close | Step::Goto(_) | Step::Reload { .. } | Step::Scene { .. }
+    ) {
+        session.play_scene_here()?;
+    }
 
     let outcome: Outcome = match step {
         Step::Close => return Ok(Flow::Stop),
@@ -406,6 +416,36 @@ fn run_step(
             session.highlight(selector, *duration_ms, *timeout_ms)?;
             session.hold(*duration_ms)?;
             Outcome::ok()
+        }
+        Step::Scroll {
+            selector,
+            over_ms,
+            timeout_ms,
+        } => {
+            session.scroll_to(selector, *over_ms, *timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::Zoom {
+            selector,
+            scale,
+            over_ms,
+            timeout_ms,
+        } => {
+            session.zoom_to(selector, *scale, *over_ms, *timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::ZoomOut { over_ms } => {
+            session.zoom_out(*over_ms)?;
+            Outcome::ok()
+        }
+        Step::Scene {
+            title,
+            entrance,
+            edge,
+            over_ms,
+        } => {
+            session.arm_scene(title.clone(), *entrance, *edge, *over_ms)?;
+            Outcome::with(title.clone())
         }
         Step::Reload { timeout_ms } => Outcome::with(session.reload(*timeout_ms)?),
         Step::Click { selector } => {
@@ -649,6 +689,10 @@ fn verb_of(step: &Step) -> &'static str {
         Step::If { .. } => "unless",
         Step::Caption { .. } => "caption",
         Step::Highlight { .. } => "highlight",
+        Step::Scroll { .. } => "scroll",
+        Step::Zoom { .. } => "zoom",
+        Step::ZoomOut { .. } => "zoom",
+        Step::Scene { .. } => "scene",
         Step::Reload { .. } => "reload",
         Step::Click { .. } => "click",
         Step::Hover { .. } => "hover",
@@ -737,15 +781,21 @@ fn status_word(status: &Status, c: &Colour) -> String {
 /// A script that ends mid-recording still gets its video. Returns the
 /// failures to add, so a failed encode fails the run's exit code.
 fn finish_recording(session: &mut CdpSession, out: &mut impl Write, c: &Colour) -> usize {
+    let scene_failed = session
+        .play_scene_here()
+        .map_err(|e| {
+            let _ = writeln!(out, "{} scene {e}", c.red("err"));
+        })
+        .is_err();
     if !session.is_recording() {
-        return 0;
+        return usize::from(scene_failed);
     }
     match session.stop_recording() {
         Ok(done) => {
             let o = recording_outcome(done, c);
             let word = status_word(&o.status, c);
             let _ = writeln!(out, "{word} record {}", o.detail.unwrap_or_default());
-            0
+            usize::from(scene_failed)
         }
         Err(e) => {
             let _ = writeln!(out, "{} record {e}", c.red("err"));

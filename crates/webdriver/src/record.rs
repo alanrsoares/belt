@@ -36,6 +36,9 @@ pub struct Recorder {
     /// runs at `speed`. All kept, since a frame can arrive after a later change.
     segments: Vec<(f64, f64, f64)>,
     cues: Vec<Cue>,
+    /// Scene titles, in real time. When any exist they are the chapters,
+    /// and captions stay subtitles only.
+    chapters: Vec<(f64, String)>,
     /// First frame that could not be stored; `finish` reports it.
     error: Option<String>,
 }
@@ -64,6 +67,7 @@ impl Recorder {
             stamps: Vec::new(),
             segments: vec![(0.0, 0.0, 1.0)],
             cues: Vec::new(),
+            chapters: Vec::new(),
             error: None,
         })
     }
@@ -95,6 +99,15 @@ impl Recorder {
         let speed = self.speed();
         self.set_speed(from, f64::INFINITY);
         self.set_speed(to, speed);
+    }
+
+    /// A scene title. Once any scene is marked, chapters come from these
+    /// instead of from captions.
+    pub fn chapter(&mut self, at: f64, title: &str) {
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !title.is_empty() {
+            self.chapters.push((at, title));
+        }
     }
 
     /// Show `text` from real time `at` (empty: clear), until `until` or the
@@ -241,10 +254,22 @@ impl Recorder {
             maps.push(format!("{inputs}:s"));
             inputs += 1;
         }
-        let chapters = matches!(ext, "mp4" | "mov" | "mkv") && !cues.is_empty();
+        let t0 = self.stamps.first().copied().unwrap_or(0.0);
+        let video = |t: f64| (self.at(t) - t0).clamp(0.0, len);
+        let scene_chapters: Vec<(f64, String)> = self
+            .chapters
+            .iter()
+            .map(|(t, title)| (video(*t), title.clone()))
+            .collect();
+        let marks: Vec<(f64, String)> = if scene_chapters.is_empty() {
+            cues.iter().map(|(s, _, c)| (*s, c.text.clone())).collect()
+        } else {
+            scene_chapters
+        };
+        let chapters = matches!(ext, "mp4" | "mov" | "mkv") && !marks.is_empty();
         if chapters {
             let meta = self.dir.join("chapters.ffmeta");
-            fs::write(&meta, ffmetadata(&cues, len))
+            fs::write(&meta, ffmetadata(&marks, len))
                 .map_err(|e| format!("failed to write '{}': {e}", meta.display()))?;
             cmd.args(["-f", "ffmetadata", "-i"]).arg(&meta);
             cmd.args(["-map_chapters", &inputs.to_string()]);
@@ -340,13 +365,12 @@ fn vtt_time(t: f64) -> String {
     )
 }
 
-/// One chapter per caption, each running to the next one (or the end).
-fn ffmetadata(cues: &[(f64, f64, &Cue)], len: f64) -> String {
+/// One chapter per mark, each running to the next one (or the end).
+fn ffmetadata(marks: &[(f64, String)], len: f64) -> String {
     let mut s = String::from(";FFMETADATA1\n");
-    for (i, (start, _, c)) in cues.iter().enumerate() {
-        let end = cues.get(i + 1).map_or(len, |n| n.0);
-        let title: String = c
-            .text
+    for (i, (start, text)) in marks.iter().enumerate() {
+        let end = marks.get(i + 1).map_or(len, |n| n.0);
+        let title: String = text
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
@@ -554,14 +578,7 @@ mod tests {
 
     #[test]
     fn chapters_run_to_the_next_cue_and_escape_markup() {
-        let c = |t: &str| Cue {
-            start: 0.0,
-            end: None,
-            text: t.into(),
-            audio: None,
-        };
-        let (a, b) = (c("a=b;#"), c("next"));
-        let meta = ffmetadata(&[(0.0, 1.0, &a), (2.5, 3.0, &b)], 4.0);
+        let meta = ffmetadata(&[(0.0, "a=b;#".into()), (2.5, "next".into())], 4.0);
         assert!(
             meta.contains("START=0\nEND=2500\ntitle=a\\=b\\;\\#\n"),
             "{meta}"

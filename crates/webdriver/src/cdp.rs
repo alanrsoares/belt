@@ -1,6 +1,7 @@
 //! Zero-dependency Chrome DevTools Protocol (CDP) WebSocket client.
 
 use crate::base64;
+use crate::dsl::{reading_ms, Edge, Entrance};
 use crate::json::{self, JsonValue};
 use crate::locator;
 use crate::record::{now_secs, Finished, Recorder};
@@ -318,19 +319,60 @@ pub struct CdpSession {
     /// Current caption and when it expires (`None`: until replaced), so it
     /// can be shown again after a navigation wipes the page.
     caption: Option<(String, Option<Instant>)>,
+    /// Page scale. `1` means `body` has no camera transform.
+    camera: f64,
+    /// A scene entrance waiting for the next `goto` or `reload`.
+    scene: Option<ArmedScene>,
+    /// Scenes already played. The first one fades up from black.
+    scenes_shown: u32,
+}
+
+/// An armed `scene` verb.
+struct ArmedScene {
+    title: String,
+    entrance: Entrance,
+    edge: Edge,
+    over_ms: u64,
 }
 
 /// Fake pointer for recordings: headless Chrome draws none. It follows real
 /// (CDP-dispatched) mouse events, so nothing else needs to drive it.
+/// Overlay host on `documentElement`, so a zoom transform on `body` does not
+/// scale the cursor, the caption, or a highlight.
+const HUD_JS: &str = r#"const wdHud = () => {
+  let h = document.getElementById('__wd_hud');
+  if (!h) {
+    h = document.createElement('div');
+    h.id = '__wd_hud';
+    h.dataset.wdOverlay = '';
+    h.setAttribute('aria-hidden', 'true');
+    h.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483646';
+    document.documentElement.appendChild(h);
+  }
+  return h;
+};"#;
+
 const CURSOR_JS: &str = r#"(() => {
+  const wdHud = () => {
+    let h = document.getElementById('__wd_hud');
+    if (!h) {
+      h = document.createElement('div');
+      h.id = '__wd_hud';
+      h.dataset.wdOverlay = '';
+      h.setAttribute('aria-hidden', 'true');
+      h.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483646';
+      document.documentElement.appendChild(h);
+    }
+    return h;
+  };
   if (window.__wdCursor) { window.__wdCursor.off = false; return; }
   const d = document.createElement('div');
   window.__wdCursor = d;
   d.dataset.wdOverlay = '';
-  d.style.cssText = 'position:fixed;left:-50px;top:-50px;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(0,0,0,.35);border:2px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.5);pointer-events:none;z-index:2147483647;transition:transform .1s';
+  d.style.cssText = 'all:initial;box-sizing:content-box;position:fixed;left:-50px;top:-50px;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(0,0,0,.35);border:2px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.5);pointer-events:none;z-index:2147483647;transition:transform .1s';
   const at = (e) => {
     if (d.off) return;
-    if (!d.isConnected) (document.body || document.documentElement).appendChild(d);
+    if (!d.isConnected) wdHud().appendChild(d);
     d.style.left = e.clientX + 'px'; d.style.top = e.clientY + 'px';
   };
   addEventListener('mousemove', at, true);
@@ -387,6 +429,9 @@ impl CdpSession {
             mouse: None,
             pressed: false,
             caption: None,
+            camera: 1.0,
+            scene: None,
+            scenes_shown: 0,
         }
     }
 
@@ -631,14 +676,15 @@ impl CdpSession {
         let (x, y) = (min(xs), min(ys));
         let (w, h) = (max(xs) - x, max(ys) - y);
         self.evaluate_top(&format!(
-            r#"(() => {{
-  const r = document.createElement('div');
-  r.dataset.wdOverlay = '';
-  r.setAttribute('aria-hidden', 'true');
-  r.style.cssText = 'position:fixed;left:{x}px;top:{y}px;width:{w}px;height:{h}px;margin:-6px;padding:3px;border:3px solid #ffb400;border-radius:8px;box-shadow:0 0 0 4px rgba(255,180,0,.3);pointer-events:none;z-index:2147483646';
-  (document.body || document.documentElement).appendChild(r);
-  setTimeout(() => r.remove(), {ms});
-}})()"#
+            "(() => {{\n{hud}\n\
+  const r = document.createElement('div');\n\
+  r.dataset.wdOverlay = '';\n\
+  r.setAttribute('aria-hidden', 'true');\n\
+  r.style.cssText = 'all:initial;box-sizing:content-box;position:fixed;left:{x}px;top:{y}px;width:{w}px;height:{h}px;margin:-6px;padding:3px;border:3px solid #ffb400;border-radius:8px;box-shadow:0 0 0 4px rgba(255,180,0,.3);pointer-events:none;z-index:1';\n\
+  wdHud().appendChild(r);\n\
+  setTimeout(() => r.remove(), {ms});\n\
+}})()",
+            hud = HUD_JS,
         ))?;
         Ok(())
     }
@@ -647,22 +693,409 @@ impl CdpSession {
     fn show_caption(&mut self, text: &str, ms: u64) -> Result<(), String> {
         let text = JsonValue::String(text.to_string()).to_json_string();
         self.evaluate_top(&format!(
-            r#"(() => {{
-  let c = document.getElementById('__wd_caption');
-  if (!c) {{
-    c = document.createElement('div');
-    c.id = '__wd_caption';
-    c.dataset.wdOverlay = '';
-    c.setAttribute('aria-hidden', 'true');
-    c.style.cssText = 'position:fixed;left:50%;bottom:6%;transform:translateX(-50%);max-width:80vw;padding:.6em 1.1em;border-radius:.5em;background:rgba(0,0,0,.78);color:#fff;font:600 22px/1.35 system-ui,sans-serif;text-align:center;pointer-events:none;z-index:2147483647';
-    (document.body || document.documentElement).appendChild(c);
-  }}
-  c.textContent = {text};
-  c.hidden = !c.textContent;
-  clearTimeout(window.__wdCaptionTimer);
-  if ({ms} > 0) window.__wdCaptionTimer = setTimeout(() => {{ c.hidden = true; }}, {ms});
-}})()"#
+            "(() => {{\n{hud}\n\
+  let c = document.getElementById('__wd_caption');\n\
+  if (!c) {{\n\
+    c = document.createElement('div');\n\
+    c.id = '__wd_caption';\n\
+    c.dataset.wdOverlay = '';\n\
+    c.setAttribute('aria-hidden', 'true');\n\
+    c.style.cssText = 'all:initial;box-sizing:content-box;position:fixed;left:50%;bottom:6%;transform:translateX(-50%);max-width:80vw;padding:.6em 1.1em;border-radius:.5em;background:rgba(0,0,0,.78);color:#fff;font:600 22px/1.35 system-ui,sans-serif;text-align:center;pointer-events:none;z-index:2';\n\
+    wdHud().appendChild(c);\n\
+  }}\n\
+  c.textContent = {text};\n\
+  c.hidden = !c.textContent;\n\
+  clearTimeout(window.__wdCaptionTimer);\n\
+  if ({ms} > 0) window.__wdCaptionTimer = setTimeout(() => {{ c.hidden = true; }}, {ms});\n\
+}})()",
+            hud = HUD_JS,
         ))?;
+        Ok(())
+    }
+
+    /// Ease `spec` to the centre of every scrollport it sits in.
+    pub fn scroll_to(&mut self, spec: &str, over_ms: u64, timeout_ms: u64) -> Result<(), String> {
+        self.plan_scroll(spec, timeout_ms)?;
+        self.ease(over_ms, |s, t| s.apply_scroll(t))
+    }
+
+    /// Scroll `spec` into the centre, then ease the page scale. A zoom already
+    /// in progress eases back to 1 first, so the scroll happens on the real page.
+    pub fn zoom_to(
+        &mut self,
+        spec: &str,
+        scale: f64,
+        over_ms: u64,
+        timeout_ms: u64,
+    ) -> Result<(), String> {
+        if !scale.is_finite() || !(1.0..=4.0).contains(&scale) {
+            return Err("zoom scale must be from 1 to 4".to_string());
+        }
+        let down = self.camera > 1.0;
+        let parts: u64 = if down { 3 } else { 2 };
+        let each = over_ms / parts;
+        if down {
+            self.ease_scale(1.0, each)?;
+        }
+        self.scroll_to(spec, each, timeout_ms)?;
+        self.ease_scale(scale, each)
+    }
+
+    /// Ease the page back to scale 1 and drop the transform.
+    pub fn zoom_out(&mut self, over_ms: u64) -> Result<(), String> {
+        self.ease_scale(1.0, over_ms)
+    }
+
+    /// Remember a scene entrance. The next `goto` or `reload` plays it across
+    /// the load. A second `scene`, or any other step, plays it here.
+    pub fn arm_scene(
+        &mut self,
+        title: String,
+        entrance: Entrance,
+        edge: Edge,
+        over_ms: u64,
+    ) -> Result<(), String> {
+        if self.scene.is_some() {
+            self.play_scene_here()?;
+        }
+        self.scene = Some(ArmedScene {
+            title,
+            entrance,
+            edge,
+            over_ms,
+        });
+        Ok(())
+    }
+
+    /// Play an armed scene on this page. No second picture, so a wipe, slide
+    /// or dissolve dips through black. A no-op when nothing is armed.
+    pub fn play_scene_here(&mut self) -> Result<(), String> {
+        let Some(scene) = self.scene.take() else {
+            return Ok(());
+        };
+        let entrance = self.coerce(scene.entrance, false);
+        self.mark_chapter(&scene.title);
+        match entrance {
+            Entrance::Cut => Ok(()),
+            Entrance::Card => self.play_card(&scene.title, scene.over_ms),
+            _ => {
+                self.black_out(scene.over_ms / 2)?;
+                self.black_in(scene.over_ms / 2)
+            }
+        }
+    }
+
+    /// Play `scene` across `nav`. The load is cut out of a recording.
+    fn travel(
+        &mut self,
+        scene: ArmedScene,
+        nav: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let entrance = self.coerce(scene.entrance, true);
+        self.mark_chapter(&scene.title);
+        let over = scene.over_ms;
+        match entrance {
+            Entrance::Cut => {
+                let from = now_secs();
+                nav(self)?;
+                self.cut_recording(from);
+                Ok(())
+            }
+            Entrance::Fade => {
+                self.black_out(over / 2)?;
+                let from = now_secs();
+                nav(self)?;
+                self.cover(1.0, None)?;
+                self.cut_recording(from);
+                self.black_in(over / 2)
+            }
+            Entrance::Dissolve => {
+                let png = self.capture_screenshot(false, None)?;
+                let from = now_secs();
+                nav(self)?;
+                self.show_still(&png)?;
+                self.cut_recording(from);
+                self.fade_still(over)
+            }
+            Entrance::Wipe => {
+                let png = self.capture_screenshot(false, None)?;
+                let edge = scene.edge;
+                let from = now_secs();
+                nav(self)?;
+                self.show_still(&png)?;
+                self.cut_recording(from);
+                self.wipe_still(edge, over)
+            }
+            Entrance::Slide => {
+                let png = self.capture_screenshot(false, None)?;
+                let edge = scene.edge;
+                let from = now_secs();
+                nav(self)?;
+                self.show_still(&png)?;
+                self.cut_recording(from);
+                self.slide_still(edge, over)
+            }
+            Entrance::Card => {
+                self.black_out(over / 2)?;
+                let from = now_secs();
+                nav(self)?;
+                self.cover(1.0, Some(&scene.title))?;
+                self.cut_recording(from);
+                self.hold_card(&scene.title, over)?;
+                self.black_in(if over == 0 { 0 } else { over.min(400) })
+            }
+        }
+    }
+
+    /// The first scene, and any scene that stays on this page, has no outgoing
+    /// picture: a wipe, slide or dissolve becomes a fade.
+    fn coerce(&mut self, entrance: Entrance, crossed: bool) -> Entrance {
+        let plain = self.scenes_shown == 0 || !crossed;
+        self.scenes_shown += 1;
+        if plain {
+            match entrance {
+                Entrance::Dissolve | Entrance::Wipe | Entrance::Slide => Entrance::Fade,
+                other => other,
+            }
+        } else {
+            entrance
+        }
+    }
+
+    fn mark_chapter(&mut self, title: &str) {
+        if let Some(r) = self.recording.as_mut() {
+            r.recorder.chapter(now_secs(), title);
+        }
+    }
+
+    fn ease_scale(&mut self, to: f64, over_ms: u64) -> Result<(), String> {
+        let from = self.camera;
+        self.ease(over_ms, |s, t| s.apply_scale(from + (to - from) * t))
+    }
+
+    /// `over_ms == 0` jumps to the end. Otherwise smoothstep, one screencast
+    /// beat per step. The page's own smooth scroll is not involved.
+    fn ease(
+        &mut self,
+        over_ms: u64,
+        mut apply: impl FnMut(&mut Self, f64) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let steps = if over_ms == 0 { 1 } else { GLIDE_STEPS };
+        for i in 1..=steps {
+            let t = f64::from(i) / f64::from(steps);
+            let e = t * t * (3.0 - 2.0 * t);
+            apply(self, e)?;
+            if over_ms > 0 {
+                let slice = over_ms / u64::from(steps);
+                if slice > 0 {
+                    self.idle(slice)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn plan_scroll(&mut self, spec: &str, timeout_ms: u64) -> Result<(), String> {
+        let object_id = self.resolve(spec, timeout_ms)?;
+        let planned = self.call_on(
+            &object_id,
+            r#"function() {
+              const doc = this.ownerDocument;
+              const scrolling = doc.scrollingElement || doc.documentElement;
+              const ports = [];
+              for (let n = this.parentElement; n; n = n.parentElement) {
+                if (n === scrolling) { ports.push(n); continue; }
+                const s = getComputedStyle(n);
+                if (/(auto|scroll|overlay)/.test(s.overflowX + s.overflowY)) ports.push(n);
+              }
+              if (!ports.includes(scrolling)) ports.push(scrolling);
+              const read = () => ports.map(n => [n.scrollLeft, n.scrollTop]);
+              const start = read();
+              this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+              const end = read();
+              ports.forEach((n, i) => { n.scrollLeft = start[i][0]; n.scrollTop = start[i][1]; });
+              doc.__wdScroll = { ports, start, end };
+            }"#,
+        );
+        self.release(&object_id);
+        planned.map(|_| ())
+    }
+
+    fn apply_scroll(&mut self, t: f64) -> Result<(), String> {
+        self.evaluate(&format!(
+            "(() => {{ const s = document.__wdScroll; if (!s) return; \
+              s.ports.forEach((n, i) => {{ if (!n.isConnected) return; \
+                n.scrollLeft = s.start[i][0] + (s.end[i][0] - s.start[i][0]) * {t}; \
+                n.scrollTop = s.start[i][1] + (s.end[i][1] - s.start[i][1]) * {t}; \
+              }}); }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn apply_scale(&mut self, scale: f64) -> Result<(), String> {
+        self.camera = if (scale - 1.0).abs() < 0.000_1 {
+            1.0
+        } else {
+            scale
+        };
+        let css = if self.camera == 1.0 {
+            "null".to_string()
+        } else {
+            JsonValue::String(format!("scale({scale})")).to_json_string()
+        };
+        self.evaluate(&format!(
+            "(() => {{ const body = document.body; if (!body) return; \
+              if ({css} == null) {{ \
+                body.style.removeProperty('transform'); \
+                body.style.removeProperty('transform-origin'); \
+                return; \
+              }} \
+              const x = window.scrollX + innerWidth / 2; \
+              const y = window.scrollY + innerHeight / 2; \
+              body.style.transition = 'none'; \
+              body.style.transformOrigin = x + 'px ' + y + 'px'; \
+              body.style.transform = {css}; }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn play_card(&mut self, title: &str, over_ms: u64) -> Result<(), String> {
+        self.cover(1.0, Some(title))?;
+        self.hold_card(title, over_ms)?;
+        self.black_in(if over_ms == 0 { 0 } else { over_ms.min(400) })
+    }
+
+    fn hold_card(&mut self, title: &str, over_ms: u64) -> Result<(), String> {
+        if over_ms == 0 {
+            return Ok(());
+        }
+        let ms = reading_ms(title).max(over_ms);
+        if self.is_recording() {
+            self.hold(ms)
+        } else {
+            self.idle(ms)
+        }
+    }
+
+    fn black_out(&mut self, over_ms: u64) -> Result<(), String> {
+        self.cover(0.0, None)?;
+        self.ease(over_ms, |s, t| s.cover(t, None))
+    }
+
+    fn black_in(&mut self, over_ms: u64) -> Result<(), String> {
+        self.ease(over_ms, |s, t| s.cover(1.0 - t, None))?;
+        self.clear_overlay()
+    }
+
+    fn fade_still(&mut self, over_ms: u64) -> Result<(), String> {
+        self.ease(over_ms, |s, t| s.overlay_opacity(1.0 - t))?;
+        self.clear_overlay()
+    }
+
+    fn wipe_still(&mut self, edge: Edge, over_ms: u64) -> Result<(), String> {
+        self.ease(over_ms, |s, t| s.overlay_clip(edge, t))?;
+        self.clear_overlay()
+    }
+
+    fn slide_still(&mut self, edge: Edge, over_ms: u64) -> Result<(), String> {
+        self.ease(over_ms, |s, t| s.overlay_shift(edge, t))?;
+        self.clear_overlay()
+    }
+
+    fn show_still(&mut self, png: &[u8]) -> Result<(), String> {
+        let src = JsonValue::String(format!("data:image/png;base64,{}", base64::encode(png)))
+            .to_json_string();
+        self.evaluate_top(&format!(
+            "(() => {{ \
+              let n = document.getElementById('__wd_scene'); \
+              if (!n) {{ \
+                n = document.createElement('div'); \
+                n.id = '__wd_scene'; \
+                n.dataset.wdOverlay = ''; \
+                n.setAttribute('aria-hidden', 'true'); \
+                document.documentElement.appendChild(n); \
+              }} \
+              n.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483640;pointer-events:none;background:#000;opacity:1'; \
+              n.replaceChildren(); \
+              const img = document.createElement('img'); \
+              img.dataset.wdOverlay = ''; \
+              img.alt = ''; \
+              img.src = {src}; \
+              img.style.cssText = 'all:initial;position:absolute;inset:0;width:100%;height:100%;object-fit:fill'; \
+              n.appendChild(img); \
+            }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn cover(&mut self, opacity: f64, title: Option<&str>) -> Result<(), String> {
+        let title = match title {
+            Some(t) => JsonValue::String(t.to_string()).to_json_string(),
+            None => "null".to_string(),
+        };
+        self.evaluate_top(&format!(
+            "(() => {{ \
+              let n = document.getElementById('__wd_scene'); \
+              if (!n) {{ \
+                n = document.createElement('div'); \
+                n.id = '__wd_scene'; \
+                n.dataset.wdOverlay = ''; \
+                n.setAttribute('aria-hidden', 'true'); \
+                document.documentElement.appendChild(n); \
+              }} \
+              n.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483640;pointer-events:none;background:#000;opacity:{opacity}'; \
+              n.replaceChildren(); \
+              if ({title} != null) {{ \
+                const p = document.createElement('div'); \
+                p.dataset.wdOverlay = ''; \
+                p.textContent = {title}; \
+                p.style.cssText = 'all:initial;box-sizing:content-box;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font:600 48px/1.2 system-ui,sans-serif;text-align:center;max-width:70vw'; \
+                n.appendChild(p); \
+              }} \
+            }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn overlay_opacity(&mut self, opacity: f64) -> Result<(), String> {
+        self.evaluate_top(&format!(
+            "(() => {{ const n = document.getElementById('__wd_scene'); if (n) n.style.opacity = '{opacity}'; }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn overlay_clip(&mut self, edge: Edge, t: f64) -> Result<(), String> {
+        let p = t * 100.0;
+        let clip = match edge {
+            Edge::Left => format!("inset(0 {p}% 0 0)"),
+            Edge::Right => format!("inset(0 0 0 {p}%)"),
+            Edge::Up => format!("inset(0 0 {p}% 0)"),
+            Edge::Down => format!("inset({p}% 0 0 0)"),
+        };
+        self.evaluate_top(&format!(
+            "(() => {{ const n = document.getElementById('__wd_scene'); if (n) n.style.clipPath = '{clip}'; }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn overlay_shift(&mut self, edge: Edge, t: f64) -> Result<(), String> {
+        let p = t * 100.0;
+        let shift = match edge {
+            Edge::Left => format!("translateX(-{p}%)"),
+            Edge::Right => format!("translateX({p}%)"),
+            Edge::Up => format!("translateY(-{p}%)"),
+            Edge::Down => format!("translateY({p}%)"),
+        };
+        self.evaluate_top(&format!(
+            "(() => {{ const n = document.getElementById('__wd_scene'); if (n) n.style.transform = '{shift}'; }})()"
+        ))?;
+        Ok(())
+    }
+
+    fn clear_overlay(&mut self) -> Result<(), String> {
+        self.evaluate_top(
+            "(() => { const n = document.getElementById('__wd_scene'); if (n) n.remove(); })()",
+        )?;
         Ok(())
     }
 
@@ -889,11 +1322,21 @@ impl CdpSession {
     }
 
     pub fn navigate(&mut self, url: &str, timeout_ms: u64) -> Result<(), String> {
+        if let Some(scene) = self.scene.take() {
+            let url = url.to_string();
+            return self.travel(scene, move |s| s.navigate_raw(&url, timeout_ms));
+        }
+        self.navigate_raw(url, timeout_ms)
+    }
+
+    fn navigate_raw(&mut self, url: &str, timeout_ms: u64) -> Result<(), String> {
         let mut params = HashMap::new();
         params.insert("url".to_string(), JsonValue::String(url.to_string()));
         self.call("Page.navigate", JsonValue::Object(params))?;
 
         self.await_ready(timeout_ms);
+        // The new document has no camera transform.
+        self.camera = 1.0;
         self.restore_overlays()
     }
 
@@ -1191,7 +1634,7 @@ impl CdpSession {
     fn quad_of(&mut self, object_id: &str) -> Result<[f64; 8], String> {
         self.call_on(
             object_id,
-            r#"function() { this.scrollIntoView({ block: "center", inline: "center" }); }"#,
+            r#"function() { this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); }"#,
         )?;
 
         let mut params = HashMap::new();
@@ -1370,10 +1813,19 @@ impl CdpSession {
     }
 
     pub fn reload(&mut self, timeout_ms: u64) -> Result<String, String> {
+        if let Some(scene) = self.scene.take() {
+            self.travel(scene, |s| s.reload_raw(timeout_ms))?;
+            return self.current_url();
+        }
+        self.reload_raw(timeout_ms)?;
+        self.current_url()
+    }
+
+    fn reload_raw(&mut self, timeout_ms: u64) -> Result<(), String> {
         self.call("Page.reload", JsonValue::Object(HashMap::new()))?;
         self.await_ready(timeout_ms);
-        self.restore_overlays()?;
-        self.current_url()
+        self.camera = 1.0;
+        self.restore_overlays()
     }
 
     pub fn current_url(&mut self) -> Result<String, String> {
@@ -1683,7 +2135,7 @@ impl CdpSession {
             let clip_val = self.call_on(
                 &object_id,
                 r#"function() {
-                    this.scrollIntoView({ block: "center", inline: "center" });
+                    this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
                     const r = this.getBoundingClientRect();
                     return { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height };
                 }"#,
