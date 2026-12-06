@@ -56,10 +56,25 @@ The step DSL lets you script a session in one invocation:
 ```sh
 belt webdriver http://localhost:3000 \
   click 'role=button:Save' \
-  fill 'label=Email' 'me@example.com' \
+  fill 'role=textbox:Email' 'me@example.com' \
   press Enter \
   settle
 ```
+
+Pointer steps accept two options:
+
+| Flag            | Meaning                                                |
+| :-------------- | :----------------------------------------------------- |
+| `--steps <n>`   | Number of `pointermove` steps for `mouse-move`/`drag`. |
+| `--over <dur>`  | Duration to spread the movement over (default 300ms).  |
+
+Verb-specific options:
+
+| Flag                            | Meaning                                                       |
+| :------------------------------ | :------------------------------------------------------------ |
+| `--all`                         | With `snapshot`: print the full accessibility tree.           |
+| `--errors`, `--full`, `--clear` | With `console`: show buffered errors, everything, or clear.   |
+| `--full-page`, `--selector`     | With `screenshot`: capture the whole page or one element.     |
 
 ## Agent skills
 

@@ -42,7 +42,7 @@ belt fanout affected --since HEAD~1 --json
 | `--bail`             | Abort remaining tasks on first failure.                              |
 | `--compact`          | CI report, but silent until a task fails.                            |
 | `--dry-run, --list`  | Print the resolved task list and exit.                               |
-| `--topological`      | Enforce topological package dependency order (`^build`).             |
+| `--topological, --deps` | Enforce topological package dependency order (`^build`).          |
 | `--json`             | With `affected`: print a JSON array of `{name, dir}`.                |
 | `--color`            | Force ANSI color output.                                             |
 | `--no-color`         | Disable ANSI color output.                                           |

@@ -30,16 +30,18 @@ a kept-alive `webdriver --repl` session.
 claude mcp add belt -- belt mcp
 ```
 
-Set `BELT_MCP_ONESHOT=1` or pass `--session` for one-shot browser calls
-instead of the kept-alive REPL.
+Typed `browser_*` tools always use the kept-alive REPL. Generic `webdriver`
+calls do too, unless you set `BELT_MCP_ONESHOT=1` or lead the argument list
+with a flag such as `--session <name>`, which runs that call one-shot.
 
 ## `belt update`
 
 Self-upgrades the dispatcher and every `belt-*` binary it can find. It picks
 the upgrade path from how belt was installed: Homebrew (`brew upgrade`),
 cargo (`cargo install`), or a plain download-and-swap of the newest GitHub
-release assets, verifying the `.sha256` sidecar when the release carries one
-(verification is skipped only when no SHA-256 tool is available).
+release assets, verifying the `.sha256` sidecar when the release carries one.
+Verification is best effort: it is skipped when there is no sidecar or when no
+working SHA-256 tool is available.
 
 - `--check` reports outdated tools without touching anything and exits `1`
   when an update is available.
