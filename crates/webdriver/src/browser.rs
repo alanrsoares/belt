@@ -49,6 +49,19 @@ fn is_gpu_failure(line: &str) -> bool {
     line.contains("Exiting GPU process") || line.contains("gl_factory")
 }
 
+/// Keep a pre-DevTools stderr line for the launch error, and a GPU failure
+/// for the later warning. A line is noted once; the post-DevTools reader
+/// only sees what follows.
+fn remember_launch_line(line: String, tail: &mut Vec<String>, notes: &mut Vec<String>) {
+    if is_gpu_failure(&line) {
+        notes.push(line.clone());
+    }
+    if tail.len() >= 10 {
+        tail.remove(0);
+    }
+    tail.push(line);
+}
+
 impl BrowserInstance {
     pub fn launch(
         custom_browser: Option<&str>,
@@ -156,10 +169,8 @@ impl BrowserInstance {
                         break;
                     }
                     let mut tail = tail.lock().unwrap_or_else(|e| e.into_inner());
-                    if tail.len() >= 10 {
-                        tail.remove(0);
-                    }
-                    tail.push(line);
+                    let mut notes = notes.lock().unwrap_or_else(|e| e.into_inner());
+                    remember_launch_line(line, &mut tail, &mut notes);
                 }
 
                 if found {
@@ -573,7 +584,7 @@ pub fn find_browser(custom: Option<&str>) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod launch_flags {
-    use super::{base_args, is_gpu_failure};
+    use super::{base_args, is_gpu_failure, remember_launch_line};
 
     #[test]
     fn webgl_omits_disable_gpu() {
@@ -593,6 +604,21 @@ mod launch_flags {
             "Exiting GPU process due to errors during initialization"
         ));
         assert!(!is_gpu_failure("DevTools listening on ws://127.0.0.1:9"));
+    }
+
+    #[test]
+    fn a_gpu_line_before_devtools_is_kept_once() {
+        let mut tail = Vec::new();
+        let mut notes = Vec::new();
+        remember_launch_line("ERROR gl_factory refused".into(), &mut tail, &mut notes);
+        remember_launch_line("ordinary".into(), &mut tail, &mut notes);
+        assert_eq!(notes, vec!["ERROR gl_factory refused".to_string()]);
+        assert_eq!(tail.len(), 2);
+        for _ in 0..12 {
+            remember_launch_line("more".into(), &mut tail, &mut notes);
+        }
+        assert_eq!(tail.len(), 10);
+        assert_eq!(notes.len(), 1);
     }
 }
 

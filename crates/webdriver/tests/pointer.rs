@@ -89,4 +89,16 @@ fn drag_is_a_trusted_press_move_and_release() {
     assert_eq!(kind(&again[0]), "down", "{again:?}");
     assert!(again.iter().any(|ev| kind(ev) == "move"), "{again:?}");
     assert_eq!(kind(again.last().unwrap()), "up", "{again:?}");
+
+    cdp.evaluate("window.__p=[]").unwrap();
+    cdp.mouse_down(PointerAt::Xy(20.0, 20.0), 2_000).unwrap();
+    cdp.evaluate("window.__p=[]").unwrap();
+    cdp.hover("#b", 2_000).unwrap();
+    let held = events(&mut cdp);
+    assert!(
+        held.iter()
+            .any(|ev| kind(ev) == "move" && ev[3].as_f64() == Some(1.0)),
+        "{held:?}"
+    );
+    cdp.mouse_up().unwrap();
 }

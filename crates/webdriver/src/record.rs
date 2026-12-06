@@ -173,14 +173,31 @@ impl Recorder {
         }
     }
 
-    /// Each frame on the video clock, after every speed change and cut.
-    fn video_stamps(&self) -> Vec<f64> {
-        self.stamps.iter().map(|t| self.at(*t)).collect()
+    /// A frame whose real time sits inside a cut. The resumed segment starts
+    /// at the cut's end, so a frame there is kept.
+    fn inside_cut(&self, t: f64) -> bool {
+        let idx = self.segments.iter().rposition(|s| s.0 <= t).unwrap_or(0);
+        self.segments[idx].2.is_infinite()
     }
 
-    /// Video time of the first frame. Cue and chapter times are relative to it.
+    /// Kept frames as `(file index, video time)`. A frame captured inside a
+    /// cut is left out, so the picture from that span never plays.
+    fn kept_frames(&self) -> Vec<(usize, f64)> {
+        self.stamps
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !self.inside_cut(**t))
+            .map(|(i, t)| (i, self.at(*t)))
+            .collect()
+    }
+
+    /// Video time of the first kept frame. Cue and chapter times are relative to it.
     fn origin(&self) -> f64 {
-        self.stamps.first().map(|t| self.at(*t)).unwrap_or(0.0)
+        self.stamps
+            .iter()
+            .find(|t| !self.inside_cut(**t))
+            .map(|t| self.at(*t))
+            .unwrap_or(0.0)
     }
 
     /// Drop a recording that never started.
@@ -213,11 +230,16 @@ impl Recorder {
         }
         let list = self.dir.join("frames.ffconcat");
         let now = now_secs();
-        let stamps = self.video_stamps();
+        let frames = self.kept_frames();
+        if frames.is_empty() {
+            let _ = fs::remove_dir_all(&self.dir);
+            return Err("recording captured no frames".to_string());
+        }
+        let times: Vec<f64> = frames.iter().map(|(_, t)| *t).collect();
         let end = self.at(now);
-        fs::write(&list, concat_list(&stamps, end))
+        fs::write(&list, concat_list(&frames, end))
             .map_err(|e| format!("failed to write '{}': {e}", list.display()))?;
-        let len = grid_len(&stamps, end);
+        let len = grid_len(&times, end);
 
         let cues = self.timed_cues(now, len);
         let vtt = Path::new(&self.out).with_extension("vtt");
@@ -481,24 +503,25 @@ fn grid_len(stamps: &[f64], end: f64) -> f64 {
 /// Each frame shows until the next one, the last until `end`. Times snap to
 /// the FPS grid from absolute time (no drift), and a frame that owns no tick
 /// is dropped. The trailing repeat makes ffmpeg show the last frame at all.
-fn concat_list(stamps: &[f64], end: f64) -> String {
-    let tick = ticker(stamps, end);
+fn concat_list(frames: &[(usize, f64)], end: f64) -> String {
+    let stamps: Vec<f64> = frames.iter().map(|(_, t)| *t).collect();
+    let tick = ticker(&stamps, end);
     let mut s = String::from("ffconcat version 1.0\n");
     let mut last = None;
-    for (i, t) in stamps.iter().enumerate() {
-        let next = stamps.get(i + 1).copied().unwrap_or(end);
+    for (n, (file, t)) in frames.iter().enumerate() {
+        let next = frames.get(n + 1).map(|(_, t)| *t).unwrap_or(end);
         let mut ticks = tick(next) - tick(*t);
-        if i + 1 == stamps.len() {
+        if n + 1 == frames.len() {
             // No later frame replaces the last one, so it always gets a tick.
             ticks = ticks.max(1);
         }
         if ticks > 0 {
             s.push_str(&format!(
                 "file '{}'\nduration {:.2}\n",
-                frame_name(i),
+                frame_name(*file),
                 ticks as f64 / FPS
             ));
-            last = Some(i);
+            last = Some(*file);
         }
     }
     if let Some(i) = last {
@@ -510,6 +533,14 @@ fn concat_list(stamps: &[f64], end: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn indexed(stamps: &[f64]) -> Vec<(usize, f64)> {
+        stamps.iter().copied().enumerate().collect()
+    }
+
+    fn video(rec: &Recorder) -> Vec<f64> {
+        rec.kept_frames().into_iter().map(|(_, t)| t).collect()
+    }
 
     #[test]
     fn finish_reports_a_frame_that_failed_to_store() {
@@ -526,7 +557,7 @@ mod tests {
     #[test]
     fn concat_list_times_each_frame_until_the_next() {
         // 10.0 and 10.01 share tick 0; the later frame wins. Sum = end - start.
-        let list = concat_list(&[10.0, 10.01, 10.5, 12.0], 13.25);
+        let list = concat_list(&indexed(&[10.0, 10.01, 10.5, 12.0]), 13.25);
         assert_eq!(
             list,
             "ffconcat version 1.0\n\
@@ -539,7 +570,7 @@ mod tests {
 
     #[test]
     fn last_frame_survives_a_stop_right_after_it() {
-        let list = concat_list(&[10.0, 11.0], 11.01);
+        let list = concat_list(&indexed(&[10.0, 11.0]), 11.01);
         assert!(list.ends_with("file '000001.jpg'\nduration 0.04\nfile '000001.jpg'\n"));
         assert_eq!(grid_len(&[10.0, 11.0], 11.01), 1.04);
     }
@@ -554,7 +585,7 @@ mod tests {
         rec.add(12.0, Ok(vec![0xff]));
         rec.add(16.0, Ok(vec![0xff]));
         // 2s at 1x, then 8s at 4x: the video is 4s, not 10s.
-        assert_eq!(rec.video_stamps(), vec![10.0, 11.0, 12.0, 13.0]);
+        assert_eq!(video(&rec), vec![10.0, 11.0, 12.0, 13.0]);
         assert_eq!(rec.at(20.0), 14.0);
         rec.discard();
     }
@@ -568,7 +599,7 @@ mod tests {
         // Captured at 11.0 (1x), delivered after the change to 0.5x.
         rec.add(11.0, Ok(vec![0xff]));
         rec.add(13.0, Ok(vec![0xff]));
-        assert_eq!(rec.video_stamps(), vec![10.0, 11.0, 14.0]);
+        assert_eq!(video(&rec), vec![10.0, 11.0, 14.0]);
         rec.discard();
     }
 
@@ -637,9 +668,13 @@ mod tests {
     fn a_drop_omits_its_span_and_a_caption_inside_it() {
         let out = std::env::temp_dir().join(format!("wd-rec-drop-{}", std::process::id()));
         let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
+        rec.add(0.0, Ok(vec![1]));
         rec.begin_drop(5.0);
+        rec.add(6.0, Ok(vec![2]));
+        rec.add(7.0, Ok(vec![3]));
         rec.cue(6.0, "hidden", Some(7.0), None);
         rec.end_drop(8.0);
+        rec.add(9.0, Ok(vec![4]));
         rec.cue(8.0, "kept", None, None);
         assert_eq!(rec.at(6.0), rec.at(5.0));
         assert_eq!(rec.at(9.0), rec.at(8.0) + 1.0);
@@ -649,6 +684,16 @@ mod tests {
             .map(|(_, _, c)| c.text.as_str())
             .collect();
         assert_eq!(texts, vec!["kept"]);
+        let frames = rec.kept_frames();
+        assert_eq!(
+            frames.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            vec![0, 3]
+        );
+        let list = concat_list(&frames, rec.at(10.0));
+        assert!(list.contains("000000.jpg"), "{list}");
+        assert!(!list.contains("000001.jpg"), "{list}");
+        assert!(!list.contains("000002.jpg"), "{list}");
+        assert!(list.contains("000003.jpg"), "{list}");
         rec.discard();
     }
 
@@ -656,15 +701,17 @@ mod tests {
     fn a_cut_remaps_frames_that_arrived_during_it() {
         let out = std::env::temp_dir().join(format!("wd-rec-cut-frames-{}", std::process::id()));
         let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
+        rec.add(0.5, Ok(vec![0]));
         rec.add(1.0, Ok(vec![1]));
         rec.add(2.0, Ok(vec![2]));
         rec.add(3.0, Ok(vec![3]));
         rec.cut(1.0, 4.0);
         rec.add(4.1, Ok(vec![4]));
-        let video = rec.video_stamps();
+        let video = video(&rec);
         assert!(video.windows(2).all(|w| w[1] >= w[0]), "{video:?}");
-        assert_eq!(&video[..3], &[1.0, 1.0, 1.0]);
-        assert!((video[3] - 1.1).abs() < 1e-9, "{video:?}");
+        assert_eq!(video.len(), 2, "{video:?}");
+        assert_eq!(video[0], 0.5);
+        assert!((video[1] - 1.1).abs() < 1e-9, "{video:?}");
         rec.discard();
     }
 

@@ -801,13 +801,15 @@ impl CdpSession {
             return Err("zoom scale must be from 1 to 4".to_string());
         }
         let down = self.camera > 1.0;
-        let parts: u64 = if down { 3 } else { 2 };
-        let each = over_ms / parts;
+        let parts: u32 = if down { 3 } else { 2 };
+        let mut phase = 1;
         if down {
-            self.ease_scale(1.0, each)?;
+            self.ease_scale(1.0, sample_wait(over_ms, parts, phase))?;
+            phase += 1;
         }
-        self.scroll_to(spec, each, timeout_ms)?;
-        self.ease_scale(scale, each)
+        self.scroll_to(spec, sample_wait(over_ms, parts, phase), timeout_ms)?;
+        phase += 1;
+        self.ease_scale(scale, sample_wait(over_ms, parts, phase))
     }
 
     /// Ease the page back to scale 1 and drop the transform.
@@ -847,10 +849,7 @@ impl CdpSession {
         match entrance {
             Entrance::Cut => Ok(()),
             Entrance::Card => self.play_card(&scene.title, scene.over_ms),
-            _ => {
-                self.black_out(scene.over_ms / 2)?;
-                self.black_in(scene.over_ms / 2)
-            }
+            _ => self.fade_here(scene.over_ms),
         }
     }
 
@@ -871,7 +870,10 @@ impl CdpSession {
                 Ok(())
             }
             Entrance::Fade => {
-                self.black_out(over / 2)?;
+                let opening = self.scenes_shown == 1;
+                if !opening {
+                    self.black_out(over / 2)?;
+                }
                 let from = now_secs();
                 if let Err(e) = nav(self) {
                     let _ = self.clear_overlay();
@@ -879,7 +881,7 @@ impl CdpSession {
                 }
                 self.cover(1.0, None)?;
                 self.cut_recording(from);
-                self.black_in(over / 2)
+                self.black_in(if opening { over } else { over / 2 })
             }
             Entrance::Dissolve => {
                 let png = self.capture_screenshot(false, None)?;
@@ -961,7 +963,7 @@ impl CdpSession {
             let e = t * t * (3.0 - 2.0 * t);
             apply(self, e)?;
             if over_ms > 0 {
-                let slice = over_ms / u64::from(steps);
+                let slice = sample_wait(over_ms, steps, i);
                 if slice > 0 {
                     self.idle(slice)?;
                 }
@@ -1071,6 +1073,18 @@ impl CdpSession {
             self.hold(ms)
         } else {
             self.idle(ms)
+        }
+    }
+
+    /// The first scene is already covered, then revealed over the whole
+    /// duration. A later same-page scene dips through black.
+    fn fade_here(&mut self, over_ms: u64) -> Result<(), String> {
+        if self.scenes_shown == 1 {
+            self.cover(1.0, None)?;
+            self.black_in(over_ms)
+        } else {
+            self.black_out(over_ms / 2)?;
+            self.black_in(over_ms / 2)
         }
     }
 
@@ -1774,18 +1788,24 @@ impl CdpSession {
     /// While recording, moves glide from the last position, so a viewer can
     /// follow the pointer.
     fn mouse_event(&mut self, kind: &str, x: f64, y: f64, clicks: f64) -> Result<(), String> {
+        // Hover and the recording glide share this path. A button already
+        // down has to stay down, or the page sees the press end early.
+        let held = (kind == "mouseMoved" && self.pressed).then_some(1.0);
         if self.is_recording() && kind == "mouseMoved" {
             // The first move has no origin to glide from; it just lands.
             let (x0, y0) = self.mouse.unwrap_or((x, y));
             for i in 1..GLIDE_STEPS {
                 let t = f64::from(i) / f64::from(GLIDE_STEPS);
                 let e = t * t * (3.0 - 2.0 * t); // smoothstep
-                self.dispatch_mouse(kind, x0 + (x - x0) * e, y0 + (y - y0) * e, 0.0)?;
+                self.dispatch_mouse_at(kind, x0 + (x - x0) * e, y0 + (y - y0) * e, 0.0, held)?;
                 self.idle(GLIDE_STEP_MS)?;
             }
         }
         self.mouse = Some((x, y));
-        self.dispatch_mouse(kind, x, y, clicks)
+        match held {
+            Some(buttons) => self.dispatch_mouse_at(kind, x, y, clicks, Some(buttons)),
+            None => self.dispatch_mouse(kind, x, y, clicks),
+        }
     }
 
     fn dispatch_mouse(&mut self, kind: &str, x: f64, y: f64, clicks: f64) -> Result<(), String> {
@@ -2577,6 +2597,9 @@ mod tests {
         assert_eq!(sum(300, 500), 300);
         assert_eq!(sum(0, 500), 0);
         assert_eq!(sum(100, 3), 100);
+        assert_eq!(sum(100, 2), 100);
+        assert_eq!(sum(19, 20), 19);
+        assert_eq!(sum(99, 20), 99);
         assert_eq!(sum(10, 1), 10);
         assert_eq!(sample_wait(300, 500, 1), 1);
         assert_eq!(sample_wait(300, 500, 300), 1);

@@ -272,7 +272,9 @@ fn execute_steps(
             }
         }
     }
-    session.play_scene_here()?;
+    // Still armed: the next command plays it, or `finish_recording` when the
+    // run actually ends. Playing it here would spend a `--repl` scene on
+    // about:blank before stdin is read.
     Ok(Flow::Continue)
 }
 
