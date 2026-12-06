@@ -1,0 +1,83 @@
+---
+title: webdriver
+description: Browser automation, persistent sessions, screenshots, and --repl.
+---
+
+`webdriver` is a fast, zero-dependency browser automation CLI and screenshot
+engine. It drives Chrome/Chromium over the DevTools Protocol, supports
+persistent sessions (`--session`), a line-driven REPL mode (`--repl`),
+screenshots, PDF export, DOM dumps, and a small step DSL for scripts.
+
+## Usage
+
+```
+belt-webdriver [OPTIONS] <URL> [STEPS...]
+```
+
+Also available as `belt webdriver`.
+
+### Examples
+
+```sh
+belt webdriver --session app http://localhost:3000 click 'role=button:Save'
+belt webdriver http://example.com screenshot out.png
+belt webdriver --repl --keep-going --end-marker '@@done@@'
+```
+
+## Options
+
+| Flag                          | Meaning                                                          |
+| :---------------------------- | :--------------------------------------------------------------- |
+| `-b, --browser <path>`        | Custom browser binary path.                                       |
+| `--browser-arg <flag>`        | Extra flag handed to the browser binary verbatim.                 |
+| `--webgl`                     | Omit `--disable-gpu` so the page can create a WebGL context.      |
+| `-s, --session <name>`        | Use a persistent named session.                                   |
+| `--user-data-dir, --profile`  | Use a specific user data directory.                               |
+| `-t, --timeout <dur>`         | Default timeout per step (e.g. `60s`, `500ms`).                   |
+| `--headed, --no-headless`     | Show the browser window.                                          |
+| `--list-sessions, sessions`   | List stored sessions.                                             |
+| `--clear-session <name>`      | Clear a stored session.                                           |
+| `--repl`                      | Read one command per line from stdin and stream results back.     |
+| `--keep-going`                | Continue after a failed step instead of aborting the batch.       |
+| `--end-marker <line>`         | In `--repl`, print this line after each command's output.         |
+| `-f, --file <path>`           | Read steps from a script file instead of CLI verbs.               |
+| `--var <name=value>`          | Fill `{{name}}` in a `--file` script template.                    |
+| `--narrate`                   | Speak captions while recording.                                   |
+| `--tts <backend>`             | Narrate with say, espeak, yappr or elevenlabs.                    |
+| `-q, --quiet`                 | Print only steps that carry a payload.                            |
+| `-v, --verbose`               | Print step numbers and timings.                                   |
+| `-h, --help`                  | Print help.                                                       |
+| `-V, --version`               | Print version.                                                    |
+
+## Steps
+
+The step DSL lets you script a session in one invocation:
+
+```sh
+belt webdriver http://localhost:3000 \
+  click 'role=button:Save' \
+  fill 'role=textbox:Email' 'me@example.com' \
+  press Enter \
+  settle
+```
+
+Pointer steps accept two options:
+
+| Flag            | Meaning                                                |
+| :-------------- | :----------------------------------------------------- |
+| `--steps <n>`   | Number of `pointermove` steps for `mouse-move`/`drag`. |
+| `--over <dur>`  | Duration to spread the movement over (default 300ms).  |
+
+Verb-specific options:
+
+| Flag                            | Meaning                                                       |
+| :------------------------------ | :------------------------------------------------------------ |
+| `--all`                         | With `snapshot`: print the full accessibility tree.           |
+| `--errors`, `--full`, `--clear` | With `console`: show buffered errors, everything, or clear.   |
+| `--full-page`, `--selector`     | With `screenshot`: capture the whole page or one element.     |
+
+## Agent skills
+
+```sh
+npx skills add alanrsoares/belt -s webdriver
+```

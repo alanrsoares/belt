@@ -5,6 +5,11 @@
 <h1 align="center">belt</h1>
 
 <p align="center">
+  <a href="https://alanrsoares.github.io/belt/">Docs</a> ·
+  <a href="https://github.com/alanrsoares/belt/releases">Releases</a>
+</p>
+
+<p align="center">
   Fast, zero-dependency Rust binaries for day-to-day developer workflows.
 </p>
 
@@ -75,7 +80,9 @@ npx skills add alanrsoares/belt -s webdriver
 
 ### MCP server (`belt mcp`)
 
-Exposes every belt binary (`{ "args": ["..."] }`, no shell, `portkill` marked `destructiveHint: true`) plus typed `browser_*` tools (`browser_open`, `browser_snapshot`, `browser_find`, `browser_text`, `browser_click`, `browser_fill`, `browser_press`, `browser_settle`, `browser_dialog`, `browser_url`) backed by a kept-alive `webdriver --repl` session (set `BELT_MCP_ONESHOT=1` or pass `--session` for one-shot).
+Exposes every belt binary (`{ "args": ["..."] }`, no shell, `portkill` marked `destructiveHint: true`) plus typed `browser_*` tools (`browser_open`, `browser_snapshot`, `browser_find`, `browser_text`, `browser_click`, `browser_fill`, `browser_press`, `browser_settle`, `browser_dialog`, `browser_url`) backed by a kept-alive `webdriver --repl` session. Typed `browser_*` tools always use the
+REPL; `BELT_MCP_ONESHOT=1`, or leading a generic `webdriver` call with a flag
+such as `--session <name>`, runs it one-shot.
 
 ```sh
 claude mcp add belt -- belt mcp
@@ -88,8 +95,9 @@ claude mcp add belt -- belt mcp
 Self-upgrades the dispatcher and every `belt-*` binary it can find. It picks
 the upgrade path from how belt was installed: Homebrew (`brew upgrade`),
 cargo (`cargo install`), or a plain download-and-swap of the newest GitHub
-release assets, verifying the `.sha256` sidecar when the release carries one
-(verification is skipped only when no SHA-256 tool is available).
+release assets, verifying the `.sha256` sidecar when the release carries one.
+Verification is best effort: it is skipped when there is no sidecar or when no
+working SHA-256 tool is available.
 `--check` reports outdated tools without touching anything and exits `1` when
 an update is available. `BELT_API_URL` overrides the release endpoint, like
 `install.sh`; `GITHUB_TOKEN` lifts anonymous API rate limits.
@@ -120,6 +128,8 @@ Tasks schedule longest-first (`test*` = 3, `*dashboard*`/`*ui*` = 2, `*:typechec
 
 ```
 belt/
+├── apps/
+│   └── docs/           # Astro Starlight docs site (GitHub Pages)
 ├── crates/
 │   ├── local-common/   # shared paths, terminal, cli, json, base64, process
 │   └── <tool>/         # one binary crate per tool

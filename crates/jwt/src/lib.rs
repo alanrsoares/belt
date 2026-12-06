@@ -1,6 +1,6 @@
 //! `jwt` — fast, zero-dependency JWT decoder and claim inspector.
 
-mod cli;
+pub mod cli;
 mod token;
 
 use std::io::{self, Read, Write};

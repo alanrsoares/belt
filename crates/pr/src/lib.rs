@@ -1,7 +1,7 @@
 //! `pr` — terminal-friendly, visually compelling GitHub pull request overview.
 
 mod attach;
-mod cli;
+pub mod cli;
 mod gh;
 mod model;
 mod render;
