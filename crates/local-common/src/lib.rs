@@ -3,9 +3,10 @@
 //! Deliberately dependency-free (standard library only) so every tool that
 //! re-uses it builds and tests with no network access.
 //!
-//! Six modules live here:
+//! Seven modules live here:
 //! * [`base64`]  — standard and URL-safe base64 encoding/decoding.
 //! * [`cli`]     — lightweight argument cursor, flag splitting, and typo suggestions.
+//! * [`drift`]   — flag extractors shared by the docs-site drift tests.
 //! * [`json`]    — minimal zero-dependency JSON parser and serializer.
 //! * [`paths`]   — consistent per-tool configuration and data locations.
 //! * [`process`] — process-group spawn/cleanup helpers for subprocesses that
@@ -19,6 +20,7 @@
 
 pub mod base64;
 pub mod cli;
+pub mod drift;
 pub mod json;
 pub mod paths;
 pub mod process;

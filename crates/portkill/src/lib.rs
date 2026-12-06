@@ -1,6 +1,6 @@
 //! `portkill` — fast, zero-dependency port inspector and process killer.
 
-mod cli;
+pub mod cli;
 mod lsof;
 mod netstat;
 mod socket;
