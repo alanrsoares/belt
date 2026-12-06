@@ -6,7 +6,7 @@ use belt::{find_tool, handle, resolve_bin, TOOLS};
 fn usage() -> String {
     let names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
     format!(
-        "belt {}\n\nUsage:\n  belt <tool> [args...]   run a belt tool\n  belt mcp                serve all tools as a stdio MCP server\n\nTools: {}",
+        "belt {}\n\nUsage:\n  belt <tool> [args...]   run a belt tool\n  belt mcp                serve all tools as a stdio MCP server\n  belt update [--check]   self-upgrade belt and its installed tools\n\nTools: {}",
         env!("CARGO_PKG_VERSION"),
         names.join(", ")
     )
@@ -43,6 +43,7 @@ fn main() -> ExitCode {
             println!("belt {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        Some("update") => belt::update::run(&args.collect::<Vec<_>>()),
         Some(name) => {
             let Some(tool) = find_tool(name) else {
                 eprintln!("belt: unknown tool '{name}'\n\n{}", usage());
