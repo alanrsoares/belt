@@ -22,28 +22,31 @@ All tool binaries install as `belt-<tool>` to avoid `PATH` clashes, and
 `belt <tool>` dispatches to them.
 
 <CardGrid>
-  <Card title="belt" icon="puzzle" link="/tools/belt/">
+  <Card title="belt" icon="puzzle">
     Dispatcher for every belt tool plus a stdio MCP server. `belt jwt <TOKEN>`,
-    `belt mcp`, `belt update`.
+    `belt mcp`, `belt update`. [Full docs →](tools/belt/)
   </Card>
-  <Card title="portkill" icon="terminal" link="/tools/portkill/">
+  <Card title="portkill" icon="terminal">
     Sub-millisecond port inspector and process killer. `belt portkill 3000 8080`,
-    `belt portkill -f node`.
+    `belt portkill -f node`. [Full docs →](tools/portkill/)
   </Card>
-  <Card title="jwt" icon="key" link="/tools/jwt/">
+  <Card title="jwt" icon="key">
     JWT decoder, claim extractor, and timestamp humanizer.
     `pbpaste | belt jwt`, `belt jwt -c exp,sub <TOKEN>`.
+    [Full docs →](tools/jwt/)
   </Card>
-  <Card title="fanout" icon="rocket" link="/tools/fanout/">
+  <Card title="fanout" icon="rocket">
     Concurrent task and quality-gate runner with DAG, git diff filter, and TUI.
-    `belt fanout lint typecheck test --bail`.
+    `belt fanout lint typecheck test --bail`. [Full docs →](tools/fanout/)
   </Card>
-  <Card title="webdriver" icon="desktop" link="/tools/webdriver/">
+  <Card title="webdriver" icon="desktop">
     Browser automation, persistent sessions, screenshots, and `--repl`.
     `belt webdriver --session app http://localhost:3000 click 'role=button:Save'`.
+    [Full docs →](tools/webdriver/)
   </Card>
-  <Card title="pr" icon="git-pull-request" link="/tools/pr/">
+  <Card title="pr" icon="git-pull-request">
     Terminal GitHub PR overview and media uploader. `belt pr`, `belt pr 142 --checks --files`.
+    [Full docs →](tools/pr/)
   </Card>
 </CardGrid>
 
