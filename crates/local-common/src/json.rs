@@ -381,7 +381,10 @@ fn parse_string(bytes: &[u8], idx: &mut usize) -> Result<String, String> {
                 let start = *idx - 1;
                 let end = (start + utf8_len(b)).min(bytes.len());
                 match std::str::from_utf8(&bytes[start..end]) {
-                    Ok(s) => out.push_str(s),
+                    Ok(s) => {
+                        out.push_str(s);
+                        *idx = end;
+                    }
                     Err(_) => return Err(format!("invalid UTF-8 in string at index {start}")),
                 }
             }
@@ -550,6 +553,12 @@ mod tests {
             parse(json).unwrap(),
             JsonValue::String("line1\nline2\t\"quoted\"\\slash".into())
         );
+    }
+
+    #[test]
+    fn parses_multibyte_strings() {
+        let json = "\"é ⚠ 🦀 x\"";
+        assert_eq!(parse(json).unwrap(), JsonValue::String("é ⚠ 🦀 x".into()));
     }
 
     #[test]
