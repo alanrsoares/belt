@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/alanrsoares/belt/compare/pr-v0.1.1...pr-v0.2.0) (2026-12-07)
+
+
+### Features
+
+* **docs:** add starlight docs site ([#50](https://github.com/alanrsoares/belt/issues/50)) ([a3666f3](https://github.com/alanrsoares/belt/commit/a3666f359b9fc8b7be986439111fb722628de21f))
+* **docs:** migrate docs to zola and tighten perf ([#51](https://github.com/alanrsoares/belt/issues/51)) ([8db1ccf](https://github.com/alanrsoares/belt/commit/8db1ccfef684ea21f62f1b7e0317cd96b32d9177))
+
 ## [0.1.1](https://github.com/alanrsoares/belt/compare/pr-v0.1.0...pr-v0.1.1) (2026-12-01)
 
 ## 0.1.0 (2026-11-30)
