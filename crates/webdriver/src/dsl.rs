@@ -1531,20 +1531,47 @@ fn is_verb(s: &str) -> bool {
 }
 
 /// Run-level options; after the first verb they are read as step arguments.
-const RUN_FLAGS: &[&str] = &[
+/// Every flag `cli::parse_args` matches; a test there keeps the two in step.
+pub(crate) const RUN_FLAGS: &[&str] = &[
+    "-h",
+    "--help",
+    "-V",
+    "--version",
+    "--list-sessions",
+    "--clear-session",
+    "-b",
+    "--browser",
+    "--browser-arg",
+    "--webgl",
     "-s",
     "--session",
+    "--user-data-dir",
+    "--profile",
     "-t",
     "--timeout",
+    "--headed",
+    "--no-headless",
+    "--headless",
     "-q",
     "--quiet",
+    "--keep-going",
+    "--no-fail-fast",
+    "--end-marker",
+    "--narrate",
+    "--tts",
+    "--tts-refresh",
+    "--dry-run",
+    "--retake",
+    "--retakes",
+    "--frames",
+    "--init-script",
     "-v",
     "--verbose",
-    "--headed",
-    "--keep-going",
-    "--tts",
-    "--narrate",
-    "--dry-run",
+    "--file",
+    "-f",
+    "--var",
+    "--repl",
+    "--stdin",
 ];
 
 /// Why `tok` cannot start a step: a run option out of place, a verb typo, or

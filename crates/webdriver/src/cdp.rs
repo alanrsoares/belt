@@ -2470,7 +2470,8 @@ impl CdpSession {
     }
 
     /// Retry `check` every 50ms until it passes or `timeout_ms` runs out; the
-    /// error is the last failure's reason.
+    /// error is the last failure's reason. A failed lookup (`Err`) is retried
+    /// too, as in `resolve_with`: a frame that is navigating has no context yet.
     fn poll(
         &mut self,
         timeout_ms: u64,
@@ -2478,9 +2479,9 @@ impl CdpSession {
     ) -> Result<(), String> {
         let start = Instant::now();
         loop {
-            let reason = match check(self)? {
-                Ok(()) => return Ok(()),
-                Err(reason) => reason,
+            let reason = match check(self) {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(reason)) | Err(reason) => reason,
             };
             if start.elapsed() >= Duration::from_millis(timeout_ms) {
                 return Err(format!("{reason} after {timeout_ms}ms"));
@@ -2523,6 +2524,10 @@ impl CdpSession {
     pub fn expect_text(&mut self, spec: &str, want: &str, timeout_ms: u64) -> Result<(), String> {
         let collapse = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         let want = collapse(want);
+        // `contains("")` always passes, so an empty value would assert nothing.
+        if want.is_empty() {
+            return Err("expect-text needs non-empty text to look for".into());
+        }
         self.poll(timeout_ms, |s| {
             let object_id = match s.probe(spec, true)? {
                 Ok(id) => id,
@@ -2560,7 +2565,7 @@ impl CdpSession {
             return Err("expect-count needs a locator that can match many; ref= names one".into());
         }
         let js = locator::with_prelude(&format!(
-            "window.__wd.findAll(\"{}\").filter(window.__wd.visible).length",
+            "window.__wd.findAll(\"{}\", true).filter(window.__wd.visible).length",
             json::escape_str(spec)
         ));
         self.poll(timeout_ms, |s| {
@@ -2596,10 +2601,11 @@ impl CdpSession {
                   const opts = Array.from(sel.options);
                   const opt = opts.find((o) => o.value === want) || opts.find((o) => norm(o.label) === norm(want));
                   if (!opt) return {{ error: 'has no option ' + JSON.stringify(want) + '; it has: ' + opts.map((o) => norm(o.label)).join(', ') }};
-                  if (opt.disabled || sel.disabled) return {{ error: 'option ' + JSON.stringify(norm(opt.label)) + ' is disabled' }};
+                  // `:disabled` also covers a disabled <optgroup> or <fieldset>.
+                  if (opt.matches(':disabled') || sel.matches(':disabled')) return {{ error: 'option ' + JSON.stringify(norm(opt.label)) + ' is disabled' }};
                   sel.focus();
-                  // The prototype's setter, so React's value tracker sees a change.
-                  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(sel, opt.value);
+                  // By index: two options may share a value.
+                  sel.selectedIndex = opt.index;
                   sel.dispatchEvent(new Event('input', {{ bubbles: true }}));
                   sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
                   return {{ label: norm(opt.label) }};
@@ -2637,9 +2643,19 @@ impl CdpSession {
                 return Ok(());
             }
             self.click_object(&object_id)?;
-            // A custom switch may render its new state a beat later.
+            // A custom switch may render its new state a beat later, or
+            // replace its node: read the control the locator finds now.
             self.poll(CHECK_SETTLE_MS, |s| {
-                Ok(if s.call_on(&object_id, STATE)?.as_bool() == Some(on) {
+                let now = if spec.starts_with("ref=") {
+                    None
+                } else {
+                    s.probe(spec, true)?.ok()
+                };
+                let state = s.call_on(now.as_deref().unwrap_or(&object_id), STATE);
+                if let Some(id) = &now {
+                    s.release(id);
+                }
+                Ok(if state?.as_bool() == Some(on) {
                     Ok(())
                 } else {
                     Err(format!("'{spec}' did not change state on click"))
@@ -3072,10 +3088,8 @@ fn throw_if_exception(resp: &JsonValue) -> Result<(), String> {
     Ok(())
 }
 
-/// Roles worth listing by default: the things an agent can act on, plus the
-/// landmarks it needs to know where it is.
 /// Up to three nodes ranked by how many of the locator's words (3+ chars,
-/// any case) their name contains, then by the locator's role. Words come
+/// any case) their name shares as whole words, then by the locator's role. Words come
 /// first: the wrong role with the right name is the usual miss (a
 /// `combobox` taken for a `button`). Only the last `>>` part counts.
 fn suggest<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
@@ -3103,7 +3117,8 @@ fn suggest<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
         .iter()
         .filter_map(|n| {
             let name = n.name.to_lowercase();
-            let hits = words.iter().filter(|w| name.contains(*w)).count();
+            let name_words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).collect();
+            let hits = words.iter().filter(|w| name_words.contains(w)).count();
             let same_role = role.as_deref() == Some(n.role.as_str());
             (hits > 0).then_some(((hits, same_role), n))
         })
@@ -3251,6 +3266,9 @@ mod tests {
         assert_eq!(refs("role=button:Save changes now"), ["e3", "e2"]);
         // Same words, so the locator's role breaks the tie.
         assert_eq!(refs("role=link:save"), ["e2", "e3"]);
+        // Whole words only: "all" is not a word of "Install".
+        let install = [node("e6", "button", "Install")];
+        assert!(suggest("role=button:Save all", &install).is_empty());
         let combo = [
             node("e4", "button", "Version"),
             node("e5", "combobox", "PRODUCT_VERSION: Not set"),

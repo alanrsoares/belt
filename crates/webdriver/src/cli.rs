@@ -465,6 +465,26 @@ pub fn print_version(out: &mut impl Write) {
 mod tests {
     use super::*;
 
+    /// A flag missing from `dsl::RUN_FLAGS` gets a quoting hint, not
+    /// "put it before the URL", when it lands after a verb.
+    #[test]
+    fn run_flags_list_every_parsed_flag() {
+        let src = include_str!("cli.rs");
+        let parser = &src[..src.find("mod tests").unwrap()];
+        let arms = parser
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with('"') && l.contains("=>"));
+        for arm in arms {
+            let pattern = &arm[..arm.find("=>").unwrap()];
+            for flag in pattern.split('|').map(|f| f.trim().trim_matches('"')) {
+                if flag.len() > 1 && flag.starts_with('-') {
+                    assert!(dsl::RUN_FLAGS.contains(&flag), "{flag} is not in RUN_FLAGS");
+                }
+            }
+        }
+    }
+
     #[test]
     fn parse_cli_full_flow() {
         let args = vec![

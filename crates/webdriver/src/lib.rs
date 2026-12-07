@@ -131,10 +131,7 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
     if let Some(tts) = &opts.tts {
         let mut texts = Vec::new();
         caption_texts(&opts.steps, &mut texts);
-        if opts.tts_refresh {
-            tts.forget(&texts)?;
-        }
-        tts.warm(&texts)?;
+        tts.warm(&texts, opts.tts_refresh)?;
     }
 
     // Checked before launch: a bad --retake or a takes script in --repl
@@ -474,7 +471,7 @@ fn run_step(
             let clip = match &opts.tts {
                 Some(tts) if session.is_recording() && !text.is_empty() => {
                     let from = record::now_secs();
-                    let clip = tts.synth(say.as_deref().unwrap_or(text));
+                    let clip = tts.synth(say.as_deref().unwrap_or(text), opts.tts_refresh);
                     // Cut even on failure: --keep-going records on.
                     session.cut_recording(from);
                     Some(clip?)

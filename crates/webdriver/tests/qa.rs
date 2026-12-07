@@ -22,6 +22,22 @@ fn launch() -> Option<(BrowserInstance, CdpSession)> {
     Some(BrowserInstance::launch(None, true, None, &[]).unwrap())
 }
 
+/// `http://127.0.0.1:<port>/`, answering every request with an empty page.
+fn serve_blank() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut sock in listener.incoming().flatten() {
+            let _ = sock.read(&mut [0u8; 1024]);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    url
+}
+
 fn eval(cdp: &mut CdpSession, js: &str) -> String {
     cdp.evaluate(js).unwrap().to_json_string()
 }
@@ -44,6 +60,18 @@ fn expectations_wait_and_explain_a_miss() {
     let miss = cdp.expect_count("li", 3, 200).unwrap_err();
     assert!(miss.contains("found 2"), "{miss}");
     assert!(cdp.expect_count("ref=e1", 1, 200).is_err());
+    // A hidden inner copy of the text does not hide the visible button.
+    eval(
+        &mut cdp,
+        "document.body.insertAdjacentHTML('beforeend', '<button>Publish<span hidden>Publish</span></button>')",
+    );
+    cdp.expect_count("text=Publish", 1, 1_000).unwrap();
+    // An empty value would match any text.
+    let empty = cdp.expect_text("#status", " ", 200).unwrap_err();
+    assert!(empty.contains("non-empty"), "{empty}");
+    // A lookup that fails is retried until the timeout, as a click's is.
+    let bad = cdp.expect_count("sel=[[", 0, 200).unwrap_err();
+    assert!(bad.contains("after 200ms"), "{bad}");
 
     // Text that turns up later passes once it does.
     eval(
@@ -70,6 +98,21 @@ fn select_and_check_act_like_a_person() {
     let miss = cdp.select_option("#size", "Huge", 1_000).unwrap_err();
     assert!(miss.contains("it has: Small, Large"), "{miss}");
     assert!(cdp.select_option("#status", "x", 1_000).is_err());
+    eval(
+        &mut cdp,
+        "document.body.insertAdjacentHTML('beforeend', '<select id=dup><option value=x>First</option><option value=x>Second</option></select><select id=grp><option>Open</option><optgroup disabled label=G><option>Shut</option></optgroup></select>')",
+    );
+    // Two options share a value: the one asked for is the one chosen.
+    assert_eq!(
+        cdp.select_option("#dup", "Second", 1_000).unwrap(),
+        "Second"
+    );
+    assert_eq!(
+        eval(&mut cdp, "document.getElementById('dup').selectedIndex"),
+        "1"
+    );
+    let shut = cdp.select_option("#grp", "Shut", 1_000).unwrap_err();
+    assert!(shut.contains("is disabled"), "{shut}");
 
     cdp.set_checked("text=Gift wrap", true, 1_000).unwrap();
     assert_eq!(
@@ -96,6 +139,13 @@ fn select_and_check_act_like_a_person() {
         ),
         "\"true\""
     );
+    // A switch that replaces its own node on click.
+    eval(
+        &mut cdp,
+        "document.body.insertAdjacentHTML('beforeend', '<div role=switch aria-checked=false id=re>Wifi</div>'); \
+         document.getElementById('re').onclick = function () { const n = this.cloneNode(true); n.setAttribute('aria-checked', 'true'); this.replaceWith(n); }; 1",
+    );
+    cdp.set_checked("#re", true, 1_000).unwrap();
     let stuck = cdp.set_checked("#stuck", true, 1_000).unwrap_err();
     assert!(stuck.contains("did not change state"), "{stuck}");
     assert!(cdp.set_checked("#status", true, 1_000).is_err());
@@ -150,8 +200,9 @@ fn emulate_and_init_scripts_reach_the_page() {
     cdp.emulate(&Emulation::Touch(true)).unwrap();
     assert_eq!(eval(&mut cdp, "navigator.maxTouchPoints"), "5");
 
-    // Geolocation needs a secure origin; about:blank's opaque one has none.
-    cdp.navigate("https://example.com", 10_000).unwrap();
+    // Geolocation needs a secure origin; about:blank's opaque one has none,
+    // but loopback http counts. Local, so the test runs offline.
+    cdp.navigate(&serve_blank(), 10_000).unwrap();
     assert_eq!(eval(&mut cdp, "window.__init"), "1");
     cdp.emulate(&Emulation::Geolocation {
         latitude: -36.85,

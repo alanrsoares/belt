@@ -215,11 +215,7 @@ impl Recorder {
 
     /// Video time of the first kept frame. Cue and chapter times are relative to it.
     fn origin(&self) -> f64 {
-        self.stamps
-            .iter()
-            .find(|t| !self.inside_cut(**t))
-            .map(|t| self.at(*t))
-            .unwrap_or(0.0)
+        self.kept_frames().first().map_or(0.0, |(_, t)| *t)
     }
 
     /// Drop a recording that never started.
@@ -1065,6 +1061,22 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![0, 3, 4]
         );
+        rec.discard();
+    }
+
+    #[test]
+    fn cues_start_from_a_kept_frame_inside_a_cut() {
+        let out = std::env::temp_dir().join(format!("wd-rec-cut-origin-{}", std::process::id()));
+        let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
+        rec.add(2.0, Ok(vec![2]));
+        rec.add(3.0, Ok(vec![3]));
+        rec.cut(1.0, 4.0);
+        rec.add(5.0, Ok(vec![5]));
+        rec.cue(5.0, "late", Some(6.0), None);
+        // Frame 3 opens the video at 1; the cue plays one second after it.
+        assert_eq!(rec.origin(), 1.0);
+        let cues = rec.timed_cues(6.0, 2.0);
+        assert_eq!((cues[0].0, cues[0].1), (1.0, 2.0));
         rec.discard();
     }
 
