@@ -354,10 +354,11 @@ fn is_asset_name(name: &str) -> bool {
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| SUPPORTED_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
-    name.strip_prefix("pr-")
-        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
-        && ext_ok
-        && !name.contains('/')
+    let prefix_ok = name.strip_prefix("pr-").is_some_and(|rest| {
+        let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        digits > 0 && rest.as_bytes().get(digits) == Some(&b'-')
+    });
+    prefix_ok && ext_ok && !name.contains('/')
 }
 
 const UNCLOSED_FENCE: &str = "PR body has an unclosed code fence; fix it or use `--comment`";
@@ -902,6 +903,7 @@ mod tests {
         assert!(!is_asset_name("README.md"));
         assert!(!is_asset_name("src/pr-7-x.png"));
         assert!(!is_asset_name("pr-x-shot.png"));
+        assert!(!is_asset_name("pr-7x.png"));
         assert!(!is_asset_name("pr-7-notes.txt"));
     }
 
