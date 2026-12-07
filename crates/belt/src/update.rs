@@ -241,11 +241,23 @@ pub fn version_from_output(text: &str) -> Option<String> {
 }
 
 fn local_version(bin: &Path) -> Option<String> {
-    let out = Command::new(bin).arg("--version").output().ok()?;
-    if !out.status.success() {
-        return None;
+    // On Linux, exec'ing a freshly written binary can briefly fail with ETXTBSY
+    // if another thread forked while the write fd was still open.
+    for attempt in 0..5 {
+        match Command::new(bin).arg("--version").output() {
+            Ok(out) => {
+                if !out.status.success() {
+                    return None;
+                }
+                return version_from_output(&String::from_utf8_lossy(&out.stdout));
+            }
+            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && attempt < 4 => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => return None,
+        }
     }
-    version_from_output(&String::from_utf8_lossy(&out.stdout))
+    None
 }
 
 // --- GitHub ------------------------------------------------------------------
