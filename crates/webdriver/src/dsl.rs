@@ -1311,7 +1311,10 @@ fn parse_marked(
                 let arg = |i: usize| tokens.get(i).filter(|_| !verb_at(i)).cloned();
                 let op = match tokens.get(idx).map(String::as_str) {
                     Some("set") => {
-                        let (Some(key), Some(value)) = (arg(idx + 1), arg(idx + 2)) else {
+                        // Both required, so a verb name here is a key or value.
+                        let (Some(key), Some(value)) =
+                            (tokens.get(idx + 1).cloned(), tokens.get(idx + 2).cloned())
+                        else {
                             return Err("'storage set' requires <key> <value>".to_string());
                         };
                         idx += 3;
@@ -2016,6 +2019,14 @@ mod tests {
             ]
         );
         assert!(parse_script("storage set k", 1000).is_err());
+        // Verb names are plain words where an argument is required.
+        assert_eq!(
+            parse_script("storage set mode text", 1000).unwrap(),
+            [Step::Storage(StorageOp::Set {
+                key: "mode".into(),
+                value: "text".into()
+            })]
+        );
     }
 
     #[test]

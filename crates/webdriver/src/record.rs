@@ -516,6 +516,11 @@ pub struct Part {
 /// very start moves back to the start of the bridge into it, as a live
 /// scene's chapter starts with its transition.
 pub fn join(out: &str, root: &Path, parts: &[Part], crf: Option<u8>) -> Result<Finished, String> {
+    encode(out, root, &lay_out(root, parts), crf)
+}
+
+/// `parts` as one take on one clock, for [`join`].
+fn lay_out(root: &Path, parts: &[Part]) -> Take {
     let mut all = Take {
         dir: root.to_path_buf(),
         entries: Vec::new(),
@@ -535,9 +540,10 @@ pub fn join(out: &str, root: &Path, parts: &[Part], crf: Option<u8>) -> Result<F
                 ..c
             });
         }
-        for (t, title) in take.chapters {
+        for (k, (t, title)) in take.chapters.into_iter().enumerate() {
+            // Only the opening chapter: a second one keeps its own offset.
             let moved = match bridge_at {
-                Some(b) if t < 1.0 / FPS => b,
+                Some(b) if k == 0 && t < 1.0 / FPS => b,
                 _ => t + at,
             };
             all.chapters.push((moved, title));
@@ -545,7 +551,7 @@ pub fn join(out: &str, root: &Path, parts: &[Part], crf: Option<u8>) -> Result<F
         bridge_at = part.bridge.then_some(at);
         all.len += take.len;
     }
-    encode(out, root, &all, crf)
+    all
 }
 
 /// 64-bit FNV-1a: stable across builds, so a cache key survives upgrades.
@@ -560,7 +566,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// no ffmpeg or no video extension, the frames stay and `path` is `work`.
 fn encode(out: &str, work: &Path, take: &Take, crf: Option<u8>) -> Result<Finished, String> {
     let list = work.join("frames.ffconcat");
-    fs::write(&list, ffconcat(&take.entries))
+    fs::write(&list, ffconcat(&relative_to(work, &take.entries)?))
         .map_err(|e| format!("failed to write '{}': {e}", list.display()))?;
     let len = take.len;
     let cues: Vec<(f64, f64, &TakeCue)> = take.cues.iter().map(|c| (c.start, c.end, c)).collect();
@@ -834,6 +840,28 @@ fn concat_entries(frames: &[(usize, f64)], end: f64) -> Vec<(usize, f64)> {
     out
 }
 
+/// `entries` relative to `work`, where the list goes, when they sit in it:
+/// a directive is one line, and an absolute path takes in the working
+/// directory, line breaks and all.
+fn relative_to(work: &Path, entries: &[(String, f64)]) -> Result<Vec<(String, f64)>, String> {
+    let entries: Vec<(String, f64)> = entries
+        .iter()
+        .map(|(f, d)| {
+            let rel = Path::new(f).strip_prefix(work).ok();
+            (
+                rel.map_or_else(|| f.clone(), |r| r.display().to_string()),
+                *d,
+            )
+        })
+        .collect();
+    match entries.iter().find(|(f, _)| f.contains(['\n', '\r'])) {
+        Some((f, _)) => Err(format!(
+            "frame path {f:?} has a line break, which ffmpeg's concat list cannot hold"
+        )),
+        None => Ok(entries),
+    }
+}
+
 /// An ffconcat list. The trailing repeat makes ffmpeg show the last frame
 /// at all. Paths may be absolute; a `'` is escaped as ffconcat wants.
 fn ffconcat(entries: &[(String, f64)]) -> String {
@@ -1090,6 +1118,44 @@ mod tests {
         assert_eq!(rec.at(11.0), 4.0);
         assert_eq!(rec.speed(), 2.0);
         rec.discard();
+    }
+
+    #[test]
+    fn a_joined_list_names_frames_relative_to_its_folder() {
+        let root = Path::new("/tmp/a\nb/out.takes");
+        let entries = [(root.join("01-x/000000.jpg").display().to_string(), 0.5)];
+        assert_eq!(
+            relative_to(root, &entries).unwrap(),
+            [("01-x/000000.jpg".to_string(), 0.5)]
+        );
+        assert!(relative_to(Path::new("/elsewhere"), &entries).is_err());
+    }
+
+    #[test]
+    fn only_the_opening_chapter_moves_to_the_bridge() {
+        let take = |chapters: Vec<(f64, String)>| Take {
+            dir: PathBuf::from("/r"),
+            entries: Vec::new(),
+            len: 1.0,
+            cues: Vec::new(),
+            chapters,
+        };
+        let parts = [
+            Part {
+                take: take(Vec::new()),
+                bridge: false,
+            },
+            Part {
+                take: take(Vec::new()),
+                bridge: true,
+            },
+            Part {
+                take: take(vec![(0.0, "open".into()), (0.02, "next".into())]),
+                bridge: false,
+            },
+        ];
+        let all = lay_out(Path::new("/r"), &parts);
+        assert_eq!(all.chapters, [(1.0, "open".into()), (2.02, "next".into())]);
     }
 
     #[test]

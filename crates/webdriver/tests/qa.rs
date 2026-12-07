@@ -3,7 +3,7 @@
 
 use webdriver::browser::{find_browser, BrowserInstance};
 use webdriver::cdp::CdpSession;
-use webdriver::dsl::Emulation;
+use webdriver::dsl::{Emulation, StorageOp};
 
 const PAGE: &str = "data:text/html,<main>\
 <p id='status'>Saved  3%0A  items</p><ul><li>a</li><li>b</li><li hidden>c</li></ul>\
@@ -255,4 +255,23 @@ fn expect_attr_waits_and_quotes_the_value() {
         .expect_attr("role=button:Relations", "data-x", "1", 100)
         .unwrap_err();
     assert!(none.contains("no data-x attribute"), "{none}");
+}
+
+#[test]
+fn storage_survives_a_failed_navigation_and_applies_once() {
+    let Some((_b, mut cdp)) = launch() else {
+        return;
+    };
+    cdp.queue_storage(&StorageOp::Set {
+        key: "k".into(),
+        value: "v".into(),
+    });
+    assert!(cdp.navigate("not a url", 2_000).is_err());
+    let page = serve_blank();
+    cdp.navigate(&page, 10_000).unwrap();
+    assert_eq!(eval(&mut cdp, "localStorage.getItem('k')"), "\"v\"");
+    // The seed is gone: a reload keeps what the page wrote.
+    eval(&mut cdp, "localStorage.setItem('k', 'page')");
+    cdp.reload(10_000).unwrap();
+    assert_eq!(eval(&mut cdp, "localStorage.getItem('k')"), "\"page\"");
 }

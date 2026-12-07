@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub struct WebSocketClient {
     stream: TcpStream,
@@ -351,6 +351,13 @@ pub struct Baseline {
     emulations: Vec<Emulation>,
 }
 
+/// Queued storage changes installed for the next document: the init
+/// script's id, and the mark the document sets once it has run them.
+struct Seed {
+    id: String,
+    mark: String,
+}
+
 /// An armed `scene` verb.
 struct ArmedScene {
     title: String,
@@ -592,7 +599,12 @@ impl CdpSession {
         {
             self.idle(10)?;
         }
-        Ok(())
+        match &self.recording {
+            Some(r) if r.recorder.frame_count() == 0 => Err(format!(
+                "no frame within {timeout_ms}ms, so the take has no opening screen"
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// End a take's recording and seal it, without encoding.
@@ -1568,10 +1580,7 @@ impl CdpSession {
             self.disarm_storage(storage);
             return Err(e);
         }
-
-        self.await_ready(timeout_ms);
-        // After the load: a reload can answer before its document exists.
-        self.disarm_storage(storage);
+        self.land(storage, timeout_ms);
         // The new document has no camera transform.
         self.camera = 1.0;
         self.zoom_origin = None;
@@ -2111,9 +2120,7 @@ impl CdpSession {
             self.disarm_storage(storage);
             return Err(e);
         }
-        self.await_ready(timeout_ms);
-        // After the load: a reload can answer before its document exists.
-        self.disarm_storage(storage);
+        self.land(storage, timeout_ms);
         self.camera = 1.0;
         self.zoom_origin = None;
         self.restore_overlays()
@@ -2415,8 +2422,6 @@ impl CdpSession {
         result
     }
 
-    /// Run `source` in every new document, before the page's own scripts.
-    /// Returns the script's id.
     /// Queue a `localStorage` change for the next `goto` or `reload`.
     pub fn queue_storage(&mut self, op: &StorageOp) {
         let q = |s: &str| JsonValue::String(s.to_string()).to_json_string();
@@ -2431,21 +2436,49 @@ impl CdpSession {
     }
 
     /// Install the queued storage changes for the document about to load,
-    /// top frame only, before its scripts. Returns the script to remove.
-    fn arm_storage(&mut self) -> Result<Option<String>, String> {
+    /// top frame only, before its scripts. The queue stays until the
+    /// navigation is sent, so a failed one keeps it for the next.
+    fn arm_storage(&mut self) -> Result<Option<Seed>, String> {
         if self.pending_storage.is_empty() {
             return Ok(None);
         }
-        let body = std::mem::take(&mut self.pending_storage).join(" ");
+        // Unique per seed, even against a document an earlier run seeded.
+        let mark = format!(
+            "{:x}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let body = self.pending_storage.join(" ");
         let id = self.add_init_script(&format!(
-            "if (window.top === window) {{ try {{ {body} }} catch (e) {{ console.error('storage: ' + e); }} }}"
+            "if (window.top === window) {{ window.__wdSeed = '{mark}'; try {{ {body} }} catch (e) {{ console.error('storage: ' + e); }} }}"
         ))?;
-        Ok(Some(id))
+        Ok(Some(Seed { id, mark }))
+    }
+
+    /// Wait for the document a navigation loads, then drop its storage seed.
+    /// `readyState` alone can answer from the old document of a reload, so
+    /// a seed waits until the new document says it ran it.
+    fn land(&mut self, seed: Option<Seed>, timeout_ms: u64) {
+        if let Some(seed) = &seed {
+            self.pending_storage.clear();
+            let start = Instant::now();
+            let seeded = |s: &mut Self| {
+                s.evaluate("window.__wdSeed")
+                    .is_ok_and(|v| v.as_str() == Some(seed.mark.as_str()))
+            };
+            while start.elapsed() < Duration::from_millis(timeout_ms) && !seeded(self) {
+                let _ = self.idle(50);
+            }
+        }
+        self.await_ready(timeout_ms);
+        self.disarm_storage(seed);
     }
 
     /// The changes apply once: a later navigation keeps what the page wrote.
-    fn disarm_storage(&mut self, id: Option<String>) {
-        if let Some(id) = id {
+    fn disarm_storage(&mut self, seed: Option<Seed>) {
+        if let Some(Seed { id, .. }) = seed {
             let mut p = HashMap::new();
             p.insert("identifier".to_string(), JsonValue::String(id));
             let _ = self.call(
@@ -2455,6 +2488,8 @@ impl CdpSession {
         }
     }
 
+    /// Run `source` in every new document, before the page's own scripts.
+    /// Returns the script's id.
     pub fn add_init_script(&mut self, source: &str) -> Result<String, String> {
         let mut params = HashMap::new();
         params.insert("source".to_string(), JsonValue::String(source.to_string()));

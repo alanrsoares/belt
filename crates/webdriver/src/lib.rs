@@ -1031,6 +1031,10 @@ fn save_viewport(session: &str, width: u32, height: u32) -> Result<(), String> {
     let Some(path) = viewport_file(session) else {
         return Ok(());
     };
+    // With --user-data-dir the session folder may not exist yet.
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
     fs::write(&path, format!("{width}x{height}"))
         .map_err(|e| format!("failed to save the viewport to '{}': {e}", path.display()))
 }

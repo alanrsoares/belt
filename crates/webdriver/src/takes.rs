@@ -7,7 +7,7 @@ use crate::cdp::{Baseline, CdpSession};
 use crate::cli::CliOptions;
 use crate::dsl::{Edge, Entrance, Step};
 use crate::record::{self, Part, Take};
-use crate::{recording_outcome, run_step, status_word, warn_gpu, Flow};
+use crate::{execute_steps, recording_outcome, status_word, Flow};
 use local_common::term::Colour;
 use std::fs;
 use std::io::Write;
@@ -45,6 +45,18 @@ fn nav_after(steps: &[Step], i: usize) -> Option<usize> {
     matches!(steps[j], Step::Goto(_) | Step::Reload { .. }).then_some(j)
 }
 
+/// The step `s` runs: through `if` and `setup`.
+fn inner(s: &Step) -> &Step {
+    match s {
+        Step::If { then, .. } => inner(then),
+        Step::Setup(s) => inner(s),
+        _ => s,
+    }
+}
+
+/// The page a take ended on, for the take after a cached one.
+const END_URL: &str = "end-url";
+
 /// `None` when the script has no `record … takes`.
 pub fn plan(steps: &[Step]) -> Result<Option<Plan<'_>>, String> {
     let Some(at) = steps
@@ -62,7 +74,7 @@ pub fn plan(steps: &[Step]) -> Result<Option<Plan<'_>>, String> {
         .position(|s| matches!(s, Step::Record { path: None, .. }))
         .unwrap_or(rest.len());
     let body = &rest[..end];
-    if let Some(s) = body.iter().find(|s| {
+    if let Some(s) = body.iter().map(inner).find(|s| {
         matches!(
             s,
             Step::Record { .. } | Step::RecordTakes { .. } | Step::Close
@@ -73,10 +85,12 @@ pub fn plan(steps: &[Step]) -> Result<Option<Plan<'_>>, String> {
             s.verb()
         ));
     }
-    if steps[..at]
-        .iter()
-        .any(|s| matches!(s, Step::Record { path: Some(_), .. }))
-    {
+    // The last start or stop before: a stopped recording is fine.
+    let recording = steps[..at].iter().rev().find_map(|s| match s {
+        Step::Record { path, .. } => Some(path.is_some()),
+        _ => None,
+    });
+    if recording == Some(true) {
         return Err("'record … takes' cannot start while another recording runs".to_string());
     }
 
@@ -183,11 +197,11 @@ fn slug(title: &str) -> String {
 }
 
 /// Everything that shapes a take's video: its steps, the steps before
-/// `record`, the voice and the browser. Not the app it drives; that is
-/// what `--retake` is for.
-fn take_hash(plan: &Plan, i: usize, opts: &CliOptions) -> String {
+/// `record`, the viewport they leave (a session restores its own), the
+/// voice and the browser. Not the app it drives; that is what `--retake` is for.
+fn take_hash(plan: &Plan, i: usize, base: &Baseline, opts: &CliOptions) -> String {
     let key = format!(
-        "{}\0{i}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{}\0{}",
+        "{}\0{i}\0{base:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{}\0{}",
         env!("CARGO_PKG_VERSION"),
         plan.prelude,
         plan.takes[i].steps,
@@ -214,7 +228,17 @@ pub fn run(
     c: &Colour,
 ) -> Result<usize, String> {
     let forced = plan.forced(&opts.retake)?;
-    run_all(session, plan.prelude, opts, step_num, out, c)?;
+    let mut failures = 0;
+    run_all(
+        session,
+        plan.prelude,
+        opts,
+        step_num,
+        &mut failures,
+        false,
+        out,
+        c,
+    )?;
 
     let root = std::path::absolute(format!("{}.takes", plan.path))
         .map_err(|e| format!("bad path '{}': {e}", plan.path))?;
@@ -227,28 +251,51 @@ pub fn run(
             c.yellow("warn")
         );
     }
-    let mut failures = 0;
+    // A refreshed voice or a contact sheet needs every caption step to run.
+    let cacheable = !opts.dry_run && !opts.tts_refresh && opts.frames.is_none();
+    let mut failed_takes = 0;
     let mut done: Vec<Option<Take>> = Vec::new();
     let mut dirs = Vec::new();
+    // Where a cached take left off: the next take that runs starts there, as
+    // it would after a take that ran.
+    let mut resume: Option<String> = None;
     for (i, t) in plan.takes.iter().enumerate() {
         let dir = root.join(format!("{:02}-{}", i + 1, slug(&t.title)));
         dirs.push(dir.clone());
-        let hash = take_hash(plan, i, opts);
+        let hash = take_hash(plan, i, &base, opts);
         let name = format!("take {}/{n} \"{}\"", i + 1, t.title);
-        if !opts.dry_run && !forced[i] {
-            if let Some(take) = Take::load(&dir, &hash) {
+        if cacheable && !forced[i] {
+            let end_url = fs::read_to_string(dir.join(END_URL));
+            if let (Some(take), Ok(url)) = (Take::load(&dir, &hash), end_url) {
                 let _ = writeln!(out, "{} {name}: cached ({:.1}s)", c.green("ok"), take.len);
                 done.push(Some(take));
+                resume = Some(url);
                 continue;
             }
         }
+        if let Some(url) = resume.take() {
+            session.navigate(&url, opts.default_timeout_ms)?;
+        }
         let _ = writeln!(out, "{} {name}", c.green("ok"));
         let mut result = Err(String::new());
+        let mut step_failures = 0;
         for attempt in 0..=opts.retakes {
             if attempt > 0 {
                 let _ = writeln!(out, "{} {name}: retake {attempt}", c.yellow("warn"));
             }
-            result = record_take(session, plan, i, &base, &dir, opts, step_num, out, c);
+            step_failures = 0;
+            result = record_take(
+                session,
+                plan,
+                i,
+                &base,
+                &dir,
+                opts,
+                step_num,
+                &mut step_failures,
+                out,
+                c,
+            );
             match &result {
                 Ok(_) => break,
                 Err(e) => {
@@ -256,37 +303,62 @@ pub fn run(
                 }
             }
         }
+        failures += step_failures;
         match result {
             Ok(Some(take)) => {
-                take.save(&hash)?;
+                // A take whose steps failed (--keep-going) joins, but is
+                // not cached: the next run records it again.
+                if step_failures == 0 {
+                    if let Ok(url) = session.current_url() {
+                        take.save(&hash)?;
+                        let end = dir.join(END_URL);
+                        fs::write(&end, url)
+                            .map_err(|e| format!("failed to write '{}': {e}", end.display()))?;
+                    }
+                }
                 done.push(Some(take));
             }
             Ok(None) => done.push(None),
             Err(_) => {
-                failures += 1;
+                failed_takes += 1;
                 done.push(None);
             }
         }
     }
 
     if !opts.dry_run {
-        if failures > 0 {
+        if failed_takes > 0 {
+            failures += failed_takes;
             let _ = writeln!(
                 out,
-                "{} {failures} of {n} takes failed, so the video is not joined; the next run records only those",
+                "{} {failed_takes} of {n} takes failed, so the video is not joined; the next run records only those",
                 c.red("err")
             );
         } else {
             let takes: Vec<Take> = done.into_iter().flatten().collect();
-            failures += join(plan, &root, &takes, out, c);
-            prune(&root, &dirs, out, c);
+            let (failed, bridges) = join(plan, &root, &takes, out, c);
+            failures += failed;
+            prune(&root, &dirs, &bridges, out, c);
         }
     }
-    run_all(session, plan.epilogue, opts, step_num, out, c)?;
+    if let Some(url) = resume {
+        session.navigate(&url, opts.default_timeout_ms)?;
+    }
+    run_all(
+        session,
+        plan.epilogue,
+        opts,
+        step_num,
+        &mut failures,
+        true,
+        out,
+        c,
+    )?;
     Ok(failures)
 }
 
 /// Record take `i` into `dir` after putting back `base`. `None` in a dry run.
+/// Step failures that `--keep-going` passes are added to `failures`.
 #[allow(clippy::too_many_arguments)]
 fn record_take(
     session: &mut CdpSession,
@@ -296,6 +368,7 @@ fn record_take(
     dir: &Path,
     opts: &CliOptions,
     step_num: &mut usize,
+    failures: &mut usize,
     out: &mut impl Write,
     c: &Colour,
 ) -> Result<Option<Take>, String> {
@@ -307,9 +380,11 @@ fn record_take(
         .iter()
         .cloned()
         .partition(|s| matches!(s, Step::Setup(_)));
-    run_all(session, &setup, opts, step_num, out, c)?;
+    run_all(session, &setup, opts, step_num, failures, false, out, c)?;
     if opts.dry_run {
-        run_all(session, &steps, opts, step_num, out, c)?;
+        run_all(session, &steps, opts, step_num, failures, false, out, c)?;
+        // As in a recording: a scene still armed plays on this page.
+        session.play_scene_here()?;
         return Ok(None);
     }
 
@@ -338,13 +413,17 @@ fn record_take(
         }
         (before, during)
     };
-    run_all(session, &before, opts, step_num, out, c)?;
+    run_all(session, &before, opts, step_num, failures, false, out, c)?;
     session.start_take(dir.to_path_buf(), &plan.path)?;
-    session.await_frame(2_000)?;
+    // The join draws the transition into this take from its first frame.
+    if let Err(e) = session.await_frame(2_000) {
+        session.abandon_take();
+        return Err(e);
+    }
     if !before.is_empty() {
         session.chapter_now(&t.title);
     }
-    if let Err(e) = run_all(session, &during, opts, step_num, out, c) {
+    if let Err(e) = run_all(session, &during, opts, step_num, failures, false, out, c) {
         session.abandon_take();
         return Err(e);
     }
@@ -356,24 +435,23 @@ fn record_take(
     session.stop_take().map(Some)
 }
 
+/// Run `steps`, adding the failures `--keep-going` passes to `failures`.
+/// `close` ends them where `may_close` (after the video), else it fails.
+#[allow(clippy::too_many_arguments)]
 fn run_all(
     session: &mut CdpSession,
     steps: &[Step],
     opts: &CliOptions,
     step_num: &mut usize,
+    failures: &mut usize,
+    may_close: bool,
     out: &mut impl Write,
     c: &Colour,
 ) -> Result<(), String> {
-    for step in steps {
-        *step_num += 1;
-        let flow = run_step(session, step, *step_num, opts, out, c);
-        warn_gpu(session, out, c);
-        match flow? {
-            Flow::Continue => {}
-            Flow::Stop => return Err("'close' cannot run in a takes recording".to_string()),
-        }
+    match execute_steps(session, steps, opts, step_num, failures, out, c)? {
+        Flow::Stop if !may_close => Err("'close' cannot run in a takes recording".to_string()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// The transition into a later take as `xfade` names and seconds. A fade or
@@ -397,8 +475,15 @@ fn transition(o: &Opening) -> Option<(Vec<String>, f64)> {
     (secs > 0.0).then_some((names, secs))
 }
 
-/// Bridge the takes and encode the video. Returns the failures to count.
-fn join(plan: &Plan, root: &Path, takes: &[Take], out: &mut impl Write, c: &Colour) -> usize {
+/// Bridge the takes and encode the video. Returns the failures to count and
+/// the bridge folders it used.
+fn join(
+    plan: &Plan,
+    root: &Path,
+    takes: &[Take],
+    out: &mut impl Write,
+    c: &Colour,
+) -> (usize, Vec<PathBuf>) {
     let mut parts = Vec::new();
     for (i, take) in takes.iter().enumerate() {
         let opening = plan.takes[i].opening.as_ref();
@@ -433,7 +518,12 @@ fn join(plan: &Plan, root: &Path, takes: &[Take], out: &mut impl Write, c: &Colo
             bridge: false,
         });
     }
-    match record::join(&plan.path, root, &parts, plan.crf) {
+    let bridges = parts
+        .iter()
+        .filter(|p| p.bridge)
+        .map(|p| p.take.dir.clone())
+        .collect();
+    let failed = match record::join(&plan.path, root, &parts, plan.crf) {
         Ok(done) => {
             let o = recording_outcome(done, c);
             let _ = writeln!(
@@ -448,12 +538,20 @@ fn join(plan: &Plan, root: &Path, takes: &[Take], out: &mut impl Write, c: &Colo
             let _ = writeln!(out, "{} record {e}", c.red("err"));
             1
         }
-    }
+    };
+    (failed, bridges)
 }
 
 /// Drop bridges this join did not use, and name take folders no take uses
 /// any more (a scene renamed, moved or deleted). Those stay for a look.
-fn prune(root: &Path, dirs: &[PathBuf], out: &mut impl Write, c: &Colour) {
+fn prune(root: &Path, dirs: &[PathBuf], bridges: &[PathBuf], out: &mut impl Write, c: &Colour) {
+    if let Ok(entries) = fs::read_dir(root.join("bridges")) {
+        for p in entries.flatten().map(|e| e.path()) {
+            if p.is_dir() && !bridges.contains(&p) {
+                let _ = fs::remove_dir_all(&p);
+            }
+        }
+    }
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
@@ -527,5 +625,35 @@ mod tests {
     fn takes_reject_a_nested_recording() {
         let steps = parse_script("record a.mp4 takes\nrecord b.mp4\nstop", 1000).unwrap();
         assert!(plan(&steps).is_err());
+        // Behind `if`, a stop would still end the take's recording.
+        let steps = parse_script("record a.mp4 takes\nif body record stop\nstop", 1000).unwrap();
+        assert!(plan(&steps).is_err());
+        // A recording that already stopped is no conflict.
+        let steps = parse_script(
+            "record a.mp4\nstop\nrecord b.mp4 takes\nscene A\ngoto https://a.test\nstop",
+            1000,
+        )
+        .unwrap();
+        assert!(plan(&steps).unwrap().is_some());
+        let steps = parse_script("record a.mp4\nrecord b.mp4 takes\nstop", 1000).unwrap();
+        assert!(plan(&steps).is_err());
+    }
+
+    #[test]
+    fn prune_drops_only_unused_bridges() {
+        let root = std::env::temp_dir().join(format!("wd-prune-{}", std::process::id()));
+        let (used, old) = (root.join("bridges/used"), root.join("bridges/old"));
+        fs::create_dir_all(&used).unwrap();
+        fs::create_dir_all(&old).unwrap();
+        let mut out = Vec::new();
+        prune(
+            &root,
+            &[],
+            std::slice::from_ref(&used),
+            &mut out,
+            &Colour::new(false),
+        );
+        assert!(used.is_dir() && !old.exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }
