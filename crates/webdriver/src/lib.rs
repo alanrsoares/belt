@@ -675,6 +675,15 @@ fn run_step(
             session.expect_text(selector, text, *timeout_ms)?;
             Outcome::ok()
         }
+        Step::ExpectAttr {
+            selector,
+            name,
+            value,
+            timeout_ms,
+        } => {
+            session.expect_attr(selector, name, value, *timeout_ms)?;
+            Outcome::ok()
+        }
         Step::ExpectCount {
             selector,
             count,

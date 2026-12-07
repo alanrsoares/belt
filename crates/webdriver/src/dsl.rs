@@ -174,6 +174,13 @@ pub enum Step {
         text: String,
         timeout_ms: u64,
     },
+    /// Wait until the element's attribute `name` equals `value`.
+    ExpectAttr {
+        selector: String,
+        name: String,
+        value: String,
+        timeout_ms: u64,
+    },
     /// Wait until exactly `count` elements match and are visible.
     ExpectCount {
         selector: String,
@@ -240,6 +247,7 @@ impl Step {
             Step::Pdf { .. } => "pdf",
             Step::Html { .. } => "html",
             Step::ExpectText { .. } => "expect-text",
+            Step::ExpectAttr { .. } => "expect-attr",
             Step::ExpectCount { .. } => "expect-count",
             Step::Select { .. } => "select",
             Step::Check { on: true, .. } => "check",
@@ -1168,6 +1176,23 @@ fn parse_marked(
                 };
                 steps.push(Step::Html { path });
             }
+            "expect-attr" => {
+                idx += 1;
+                let (Some(selector), Some(name), Some(value)) =
+                    (tokens.get(idx), tokens.get(idx + 1), tokens.get(idx + 2))
+                else {
+                    return Err("'expect-attr' requires <locator> <name> <value>".to_string());
+                };
+                let (selector, name, value) = (selector.clone(), name.clone(), value.clone());
+                idx += 3;
+                let timeout_ms = take_timeout(tokens, &mut idx, default_timeout_ms);
+                steps.push(Step::ExpectAttr {
+                    selector,
+                    name,
+                    value,
+                    timeout_ms,
+                });
+            }
             "expect-text" => {
                 idx += 1;
                 let (Some(selector), Some(text)) = (tokens.get(idx), tokens.get(idx + 1)) else {
@@ -1412,6 +1437,7 @@ const VERBS: &[&str] = &[
     "if",
     "unless",
     "expect-text",
+    "expect-attr",
     "expect-count",
     "select",
     "check",

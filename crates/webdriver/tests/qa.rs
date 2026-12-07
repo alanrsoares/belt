@@ -182,3 +182,26 @@ fn a_locator_miss_names_near_snapshot_nodes() {
     assert!(miss.contains("button \"Save changes\""), "{miss}");
     assert!(!miss.contains("Home"), "{miss}");
 }
+
+#[test]
+fn expect_attr_waits_and_quotes_the_value() {
+    let Some((_b, mut cdp)) = launch() else {
+        return;
+    };
+    cdp.navigate(
+        "data:text/html,<button aria-expanded='false' onclick=\"setTimeout(() => this.setAttribute('aria-expanded', 'true'), 100)\">Relations</button>",
+        10_000,
+    )
+    .unwrap();
+    let miss = cdp
+        .expect_attr("role=button:Relations", "aria-expanded", "true", 200)
+        .unwrap_err();
+    assert!(miss.contains("aria-expanded=\"false\""), "{miss}");
+    cdp.click("role=button:Relations", 1_000).unwrap();
+    cdp.expect_attr("role=button:Relations", "aria-expanded", "true", 2_000)
+        .unwrap();
+    let none = cdp
+        .expect_attr("role=button:Relations", "data-x", "1", 100)
+        .unwrap_err();
+    assert!(none.contains("no data-x attribute"), "{none}");
+}

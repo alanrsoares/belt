@@ -2351,6 +2351,36 @@ impl CdpSession {
     }
 
     /// Wait until `spec`'s visible text contains `want` (spaces collapsed).
+    /// Wait until attribute `name` reads exactly `want`. A click can report
+    /// `ok` while the app refuses it; `aria-expanded` and friends tell.
+    pub fn expect_attr(
+        &mut self,
+        spec: &str,
+        name: &str,
+        want: &str,
+        timeout_ms: u64,
+    ) -> Result<(), String> {
+        let read = format!(
+            "function() {{ return this.getAttribute({}); }}",
+            JsonValue::String(name.to_string()).to_json_string()
+        );
+        self.poll(timeout_ms, |s| {
+            let object_id = match s.probe(spec, false)? {
+                Ok(id) => id,
+                Err(reason) => return Ok(Err(reason)),
+            };
+            let got = s.call_on(&object_id, &read);
+            s.release(&object_id);
+            match got? {
+                JsonValue::String(v) if v == want => Ok(Ok(())),
+                JsonValue::String(v) => {
+                    Ok(Err(format!("'{spec}' has {name}=\"{v}\", not \"{want}\"")))
+                }
+                _ => Ok(Err(format!("'{spec}' has no {name} attribute"))),
+            }
+        })
+    }
+
     pub fn expect_text(&mut self, spec: &str, want: &str, timeout_ms: u64) -> Result<(), String> {
         let collapse = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         let want = collapse(want);

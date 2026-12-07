@@ -329,6 +329,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} <title> [effect] [edge] [--over 500ms]  Scene entrance (cut, fade, dissolve, wipe, slide, card). The next goto or reload plays it
     {} / {} <loc> <step>       Run the next step only if <loc> is visible now (if) or not (unless)
     expect-text <loc> <text> [t]   Wait until the element's text contains the text, else fail
+    expect-attr <loc> <a> <v> [t]  Wait until attribute a equals v (aria-expanded true), else fail
     expect-count <loc> <n> [t]     Wait until exactly n visible elements match (0: none), else fail
     select <loc> <option>          Choose a native <select> option by label or value
     check / uncheck <loc>          Click a checkbox, radio or switch (or its label) into that state
