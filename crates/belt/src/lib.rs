@@ -54,6 +54,16 @@ pub const TOOLS: &[Tool] = &[
     },
 ];
 
+/// Usage text printed by `belt --help` and on unknown tool names.
+pub fn usage() -> String {
+    let names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
+    format!(
+        "belt {}\n\nUsage:\n  belt <tool> [args...]   run a belt tool\n  belt mcp                serve all tools as a stdio MCP server\n  belt update [--check]   self-upgrade belt and its installed tools\n\nTools: {}",
+        env!("CARGO_PKG_VERSION"),
+        names.join(", ")
+    )
+}
+
 /// A typed browser tool. It maps named string parameters onto one `webdriver`
 /// step, so an agent fills a small schema instead of building argv.
 pub struct BrowserTool {

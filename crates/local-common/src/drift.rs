@@ -1,7 +1,7 @@
 //! Helpers for the docs-site drift tests.
 //!
 //! Every tool's `--help` text and its docs-site page
-//! (`apps/docs/src/content/docs/tools/<tool>.md`) list the same flags twice.
+//! (`apps/docs/content/tools/<tool>.md`) list the same flags twice.
 //! These extractors let a test assert the page lists every long flag the help
 //! prints, so the page cannot drift out of date silently.
 

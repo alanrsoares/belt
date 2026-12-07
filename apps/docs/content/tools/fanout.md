@@ -1,0 +1,106 @@
++++
+title = "fanout"
+description = "Concurrent task & quality-gate runner with DAG, git diff filter, and TUI."
+weight = 4
+
+[extra]
+icon = "icons/fanout.svg"
+install = "brew install alanrsoares/tap/belt-fanout"
+example = "belt fanout lint typecheck test --bail"
++++
+
+`fanout` runs quality gates and task matrices concurrently, inspired by
+Turborepo. It understands JS (`package.json`) and Rust (`Cargo.toml`)
+workspaces, schedules longest tasks first, and emits GitHub Actions
+annotations off a TTY or in CI.
+
+## Usage
+
+```text
+belt-fanout [TARGETS...] [FLAGS] [OPTIONS] [-- <ARGS>...]
+belt-fanout affected (--since <ref> | --filter <filter>) [--json]
+```
+
+Also available as `belt fanout`.
+
+### Targets
+
+| Target       | Meaning                                               |
+| :----------- | :---------------------------------------------------- |
+| `check`      | Run workspace quality gates (default).                |
+| `check:full` | Run the full workspace quality gate set.              |
+| `<script>…`  | Run one or more scripts across the workspace.         |
+| `affected`   | Print the selected packages and exit (JS workspaces). |
+
+### Examples
+
+```sh
+belt fanout lint typecheck test --bail
+belt fanout --since main
+belt fanout --filter '@belt/*' check
+belt fanout affected --since HEAD~1 --json
+```
+
+## Sample output
+
+```text
+$ belt fanout lint typecheck test --since main
+  ✓ @acme/shared:typecheck       0.8s
+  ✓ @acme/api:lint               1.1s
+  ✓ @acme/api:typecheck          1.9s
+  ✓ @acme/web:lint               1.4s
+  ✓ @acme/api:test               3.2s
+  ✓ @acme/web:test               4.1s
+
+  6 passed in 4.3s (saved 8.2s vs serial)
+```
+
+See the [CI quality gates guide](@/guides/ci-quality-gates.md) for GitHub
+Actions setup and `fanout.json` tuning.
+
+## Flags
+
+| Flag                    | Meaning                                                           |
+| :---------------------- | :---------------------------------------------------------------- |
+| `--bail`                | Abort remaining tasks on first failure.                           |
+| `--compact`             | CI report, but silent until a task fails.                         |
+| `--dry-run, --list`     | Print the resolved task list and exit.                            |
+| `--topological, --deps` | Enforce topological package dependency order (`^build`).          |
+| `--json`                | With `affected`: print a JSON array of `{name, dir}`.             |
+| `--color`               | Force ANSI color output.                                          |
+| `--no-color`            | Disable ANSI color output.                                        |
+| `-h, --help`            | Print help.                                                       |
+| `-V, --version`         | Print version.                                                    |
+
+## Options
+
+| Option              | Meaning                                                             |
+| :------------------ | :------------------------------------------------------------------ |
+| `-s, --since <ref>` | Run tasks only for packages changed since `<ref>`, plus dependents. |
+| `--filter <filter>` | Scope to packages matching a Turborepo-style filter.                |
+| `--timeout <ms>`    | Per-task timeout in milliseconds (default: 900000 = 15m).           |
+| `--tail <n>`        | Lines of output to retain on failure (default: 40, 0 = unlimited).  |
+| `-j, --jobs <n>`    | Concurrency ceiling (default: hardware threads, min 2).             |
+| `-- <args>…`        | Forward trailing arguments directly to each task command.           |
+
+## Config
+
+Override conventions with `fanout.json` at the workspace root:
+
+```json
+{
+  "targets": {
+    "check:full": {
+      "root": ["lint", "typecheck", "test:full", "db:check"],
+      "package": "check",
+      "cost": { "db:check": 5 }
+    }
+  }
+}
+```
+
+Tasks schedule longest-first (`test*` = 3, `*dashboard*`/`*ui*` = 2,
+`*:typecheck` = 1, default = 0; override via `cost`). Off a TTY or with
+`CI=true`/`CI=1`, `fanout` emits GitHub Actions `::group::` and `::error::`
+annotations. Signals (`SIGINT`/`SIGTERM`/`SIGHUP`) kill running children and
+exit `130`.

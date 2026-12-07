@@ -1,16 +1,7 @@
 use std::io::{self, BufRead, Write};
 use std::process::{Command, ExitCode};
 
-use belt::{find_tool, handle, resolve_bin, TOOLS};
-
-fn usage() -> String {
-    let names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
-    format!(
-        "belt {}\n\nUsage:\n  belt <tool> [args...]   run a belt tool\n  belt mcp                serve all tools as a stdio MCP server\n  belt update [--check]   self-upgrade belt and its installed tools\n\nTools: {}",
-        env!("CARGO_PKG_VERSION"),
-        names.join(", ")
-    )
-}
+use belt::{find_tool, handle, resolve_bin, usage};
 
 fn serve() -> ExitCode {
     let stdout = io::stdout();

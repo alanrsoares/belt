@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" fill="none" role="img" aria-labelledby="icon-jwt-title">
+  <title id="icon-jwt-title">jwt</title>
+  <defs>
+    <linearGradient id="jwt-steel-h" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#94A3B8" />
+      <stop offset="30%" stop-color="#F1F5F9" />
+      <stop offset="65%" stop-color="#94A3B8" />
+      <stop offset="100%" stop-color="#475569" />
+    </linearGradient>
+    <linearGradient id="jwt-steel-v" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F1F5F9" />
+      <stop offset="40%" stop-color="#CBD5E1" />
+      <stop offset="100%" stop-color="#475569" />
+    </linearGradient>
+    <linearGradient id="jwt-brass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FEF08A" />
+      <stop offset="35%" stop-color="#E5A933" />
+      <stop offset="75%" stop-color="#B47616" />
+      <stop offset="100%" stop-color="#784B0A" />
+    </linearGradient>
+  </defs>
+
+  <!-- Key shaft -->
+  <path d="M 52 62 L 68 62 L 68 106 L 60 112 L 52 106 Z"
+        fill="url(#jwt-steel-h)" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round" />
+  <!-- Key teeth / notches -->
+  <path d="M 68 74 L 80 74 L 80 83 L 74 83 L 74 91 L 82 91 L 82 100 L 68 100 Z"
+        fill="url(#jwt-steel-v)" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="round" />
+  <!-- Center groove on shaft -->
+  <line x1="60" y1="68" x2="60" y2="104" stroke="#475569" stroke-width="2" stroke-linecap="round" />
+
+  <!-- Brass octagonal key bow -->
+  <polygon points="46,10 74,10 90,26 90,50 74,66 46,66 30,50 30,26"
+           fill="url(#jwt-brass)" stroke="#3D2605" stroke-width="2.6" stroke-linejoin="round" />
+  <!-- Inner dark inset -->
+  <polygon points="50,19 70,19 81,30 81,46 70,57 50,57 39,46 39,30"
+           fill="#1E293B" stroke="#784B0A" stroke-width="1.6" />
+  <!-- Three JWT segment dots (header . payload . signature) -->
+  <circle cx="48" cy="38" r="3.8" fill="#FB7185" />
+  <circle cx="60" cy="38" r="3.8" fill="#C084FC" />
+  <circle cx="72" cy="38" r="3.8" fill="#38BDF8" />
+
+  <!-- Collar ring -->
+  <rect x="46" y="61" width="28" height="8" rx="3" fill="url(#jwt-brass)" stroke="#3D2605" stroke-width="2" />
+</svg>

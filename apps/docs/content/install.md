@@ -1,11 +1,11 @@
----
-title: Install
-description: Install belt and its tools via Homebrew, the shell installer, or cargo.
----
++++
+title = "Install"
+description = "Install belt and its tools via Homebrew, the shell installer, PowerShell, or cargo."
++++
 
 Prebuilt binaries ship for macOS (`arm64`/`x64`), Linux (`x64`/`arm64`), and
 Windows (`x64`). Each tool is released independently
-(e.g. `webdriver-v0.4.0`), so you can pin a single tool if you want.
+(e.g. `webdriver-v0.8.1`), so you can install or pin a single tool if you want.
 
 ## Homebrew (macOS & Linux)
 
@@ -49,11 +49,11 @@ just install-all   # from a local clone
 
 ## Environment variables
 
-| Variable        | Purpose                                                       |
-| :-------------- | :------------------------------------------------------------ |
-| `BELT_BIN_DIR`  | Install directory (defaults to `~/.local/bin`).               |
-| `BELT_VERSION`  | Pin a specific tag, e.g. `webdriver-v0.4.0`.                  |
-| `GITHUB_TOKEN`  | Avoid anonymous GitHub API rate limits during install/update. |
+| Variable       | Purpose                                                       |
+| :------------- | :------------------------------------------------------------ |
+| `BELT_BIN_DIR` | Install directory (defaults to `~/.local/bin`).               |
+| `BELT_VERSION` | Pin a specific tag, e.g. `webdriver-v0.8.1`.                  |
+| `GITHUB_TOKEN` | Avoid anonymous GitHub API rate limits during install/update. |
 
 ## Agent skills
 

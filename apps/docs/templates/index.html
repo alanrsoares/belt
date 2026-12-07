@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+
+{% block body %}
+<main class="landing">
+  <section class="hero">
+    <div class="hero-art">
+      <img src="{{ get_url(path='belt.svg') }}" alt="belt — Rust developer toolbelt" width="880" height="280" />
+    </div>
+    <h1>belt</h1>
+    <p class="hero-tagline">{{ config.description }}</p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="{{ get_url(path='install/') }}">Install</a>
+      <a class="btn btn-secondary" href="{{ get_url(path='tools/belt/') }}">Explore tools</a>
+      <a class="btn btn-ghost" href="{{ config.extra.releases }}">Releases</a>
+    </div>
+  </section>
+
+  {% set tools_section = get_section(path="tools/_index.md") %}
+  <section class="landing-section">
+    <div class="section-head">
+      <h2>The tools</h2>
+      <p>All binaries install as <code>belt-&lt;tool&gt;</code> to avoid <code>PATH</code> clashes, and <code>belt &lt;tool&gt;</code> dispatches to them.</p>
+    </div>
+    <div class="tool-grid">
+      {% for tool in tools_section.pages %}
+      <a class="tool-card" href="{{ tool.permalink }}">
+        <div class="tool-card-head">
+          {% if tool.extra.icon %}
+          <span class="icon-frame" aria-hidden="true">
+            <img src="{{ get_url(path=tool.extra.icon) }}" alt="" width="28" height="28" decoding="async" />
+          </span>
+          {% endif %}
+          <h3>{{ tool.title }}</h3>
+        </div>
+        <p class="tool-card-desc">{{ tool.description }}</p>
+        {% if tool.extra.example %}
+        <code class="tool-card-cmd">{{ tool.extra.example }}</code>
+        {% endif %}
+      </a>
+      {% endfor %}
+    </div>
+  </section>
+
+  {% set guides_section = get_section(path="guides/_index.md") %}
+  <section class="landing-section">
+    <div class="section-head">
+      <h2>Workflow guides</h2>
+      <p>End-to-end recipes for CI, coding agents, and GitHub pull requests.</p>
+    </div>
+    <div class="guide-grid">
+      {% for guide in guides_section.pages %}
+      <a class="guide-card" href="{{ guide.permalink }}">
+        <h3>{{ guide.title }}</h3>
+        <p>{{ guide.description }}</p>
+        <span class="card-arrow">Read guide &rarr;</span>
+      </a>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="landing-section install-strip">
+    <div class="section-head">
+      <h2>Install in two lines</h2>
+      <p>Prebuilt binaries for macOS, Linux, and Windows. Each tool releases independently.</p>
+    </div>
+    <pre><code># trust the tap (required on Homebrew 7+) and install belt + all tools
+brew trust alanrsoares/tap
+brew install alanrsoares/tap/belt</code></pre>
+    <p class="install-links">
+      Also available via <a href="{{ get_url(path='install/') }}">shell installer, PowerShell, and cargo</a> &middot;
+      Machine-readable docs for agents: <a href="{{ get_url(path='llms.txt') }}"><code>llms.txt</code></a> &amp; <a href="{{ get_url(path='llms-full.txt') }}"><code>llms-full.txt</code></a>
+    </p>
+  </section>
+</main>
+{% endblock %}

@@ -1,9 +1,2 @@
-# build output
-dist/
-.astro/
-
-# generated types
-*.dastro.ts
-
-# node
-node_modules/
+public/
+static/

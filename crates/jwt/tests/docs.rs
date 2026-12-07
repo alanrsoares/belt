@@ -3,7 +3,7 @@
 
 use local_common::drift::{docs_page_long_flags, help_long_flags};
 
-const PAGE: &str = include_str!("../../../apps/docs/src/content/docs/tools/jwt.md");
+const PAGE: &str = include_str!("../../../apps/docs/content/tools/jwt.md");
 
 #[test]
 fn docs_page_lists_every_help_flag() {

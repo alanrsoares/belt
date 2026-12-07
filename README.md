@@ -19,12 +19,12 @@ All tool binaries install as `belt-<tool>` to avoid `PATH` clashes, and `belt <t
 
 | Tool | Binary | Purpose | Examples |
 | :--- | :--- | :--- | :--- |
-| [**`belt`**](crates/belt) | `belt` | Dispatcher for all belt tools + stdio MCP server | `belt jwt <TOKEN>` · `belt mcp` · `belt update` |
-| [**`portkill`**](crates/portkill) | `belt-portkill` | Sub-millisecond port inspector and process killer | `belt portkill` · `belt portkill 3000 8080` · `belt portkill -f node` |
-| [**`jwt`**](crates/jwt) | `belt-jwt` | JWT decoder, claim extractor, and timestamp humanizer | `pbpaste \| belt jwt` · `belt jwt -c exp,sub <TOKEN>` |
-| [**`fanout`**](crates/fanout) | `belt-fanout` | Concurrent task & quality-gate runner with DAG, git diff filter, and TUI | `belt fanout lint typecheck test --bail` · `belt fanout --since main` |
-| [**`webdriver`**](crates/webdriver) | `belt-webdriver` | Browser automation, persistent sessions, screenshots, and `--repl` | `belt webdriver --session app http://localhost:3000 click 'role=button:Save'` |
-| [**`pr`**](crates/pr) | `belt-pr` | Terminal GitHub PR overview and media uploader | `belt pr` · `belt pr 142 --checks --files` · `belt pr attach demo.png` |
+| <img src="assets/icons/belt.svg" width="20" height="20" valign="middle" alt="" /> [**`belt`**](crates/belt) | `belt` | Dispatcher for all belt tools + stdio MCP server | `belt jwt <TOKEN>` · `belt mcp` · `belt update` |
+| <img src="assets/icons/portkill.svg" width="20" height="20" valign="middle" alt="" /> [**`portkill`**](crates/portkill) | `belt-portkill` | Sub-millisecond port inspector and process killer | `belt portkill` · `belt portkill 3000 8080` · `belt portkill -f node` |
+| <img src="assets/icons/jwt.svg" width="20" height="20" valign="middle" alt="" /> [**`jwt`**](crates/jwt) | `belt-jwt` | JWT decoder, claim extractor, and timestamp humanizer | `pbpaste \| belt jwt` · `belt jwt -c exp,sub <TOKEN>` |
+| <img src="assets/icons/fanout.svg" width="20" height="20" valign="middle" alt="" /> [**`fanout`**](crates/fanout) | `belt-fanout` | Concurrent task & quality-gate runner with DAG, git diff filter, and TUI | `belt fanout lint typecheck test --bail` · `belt fanout --since main` |
+| <img src="assets/icons/webdriver.svg" width="20" height="20" valign="middle" alt="" /> [**`webdriver`**](crates/webdriver) | `belt-webdriver` | Browser automation, persistent sessions, screenshots, and `--repl` | `belt webdriver --session app http://localhost:3000 click 'role=button:Save'` |
+| <img src="assets/icons/pr.svg" width="20" height="20" valign="middle" alt="" /> [**`pr`**](crates/pr) | `belt-pr` | Terminal GitHub PR overview and media uploader | `belt pr` · `belt pr 142 --checks --files` · `belt pr attach demo.png` |
 
 ## Install
 
@@ -129,7 +129,7 @@ Tasks schedule longest-first (`test*` = 3, `*dashboard*`/`*ui*` = 2, `*:typechec
 ```
 belt/
 ├── apps/
-│   └── docs/           # Astro Starlight docs site (GitHub Pages)
+│   └── docs/           # Zola docs site (GitHub Pages)
 ├── crates/
 │   ├── local-common/   # shared paths, terminal, cli, json, base64, process
 │   └── <tool>/         # one binary crate per tool

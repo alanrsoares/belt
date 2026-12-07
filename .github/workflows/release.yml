@@ -112,7 +112,9 @@ jobs:
     needs: [plan, release]
     runs-on: ubuntu-latest
     concurrency:
-      group: homebrew-tap
+      # Scope per formula so simultaneous multi-crate releases (e.g. after a
+      # local-common bump) are never dropped by GitHub's 1-pending queue limit.
+      group: homebrew-tap-${{ needs.plan.outputs.bin }}
       cancel-in-progress: false
     steps:
       - name: Check tap token
@@ -160,11 +162,12 @@ jobs:
             exit 0
           fi
           git commit -m "chore(${BIN}): bump to ${version}"
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4 5 6; do
             if git push; then
               exit 0
             fi
             echo "push rejected (attempt ${attempt}); rebasing and retrying"
+            sleep 2
             git pull --rebase
           done
           exit 1
