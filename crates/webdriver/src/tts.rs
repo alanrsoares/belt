@@ -98,7 +98,7 @@ impl Tts {
 
     /// The cached clip for `text`, made now if missing.
     pub fn synth(&self, text: &str) -> Result<Clip, String> {
-        let path = cache_dir()?.join(format!("{:016x}.wav", fnv1a(&self.key(text))));
+        let path = cache_dir()?.join(self.file_name(text));
         if let Ok(secs) = fs::read(&path)
             .map_err(|e| e.to_string())
             .and_then(|b| wav_secs(&b))
@@ -163,6 +163,26 @@ impl Tts {
             })?;
         }
         Ok(())
+    }
+
+    /// Delete the cached clips for `texts`, so the next `warm` makes them
+    /// again: the cache cannot see a change behind the backend (yappr's engine).
+    pub fn forget(&self, texts: &[String]) -> Result<(), String> {
+        let dir = cache_dir()?;
+        for text in texts {
+            let path = dir.join(self.file_name(text));
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("failed to remove '{}': {e}", path.display()));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn file_name(&self, text: &str) -> String {
+        format!("{:016x}.wav", fnv1a(&self.key(text)))
     }
 
     fn key(&self, text: &str) -> String {

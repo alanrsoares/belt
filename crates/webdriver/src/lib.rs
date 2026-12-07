@@ -127,6 +127,9 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
     if let Some(tts) = &opts.tts {
         let mut texts = Vec::new();
         caption_texts(&opts.steps, &mut texts);
+        if opts.tts_refresh {
+            tts.forget(&texts)?;
+        }
         tts.warm(&texts)?;
     }
 
@@ -155,6 +158,12 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
         opts.webgl,
     )?;
     session.set_default_timeout(opts.default_timeout_ms);
+    for source in &opts.init_scripts {
+        if let Err(e) = session.add_init_script(source) {
+            instance.shutdown(&mut session);
+            return Err(format!("--init-script: {e}"));
+        }
+    }
 
     let mut failures = 0;
     let mut step_num = 0;
@@ -192,7 +201,9 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
                 continue;
             }
 
-            let parsed = match dsl::parse_script(trimmed, opts.default_timeout_ms) {
+            let parsed = match dsl::tokenize_line(trimmed)
+                .and_then(|t| dsl::parse_tokens(&t, opts.default_timeout_ms))
+            {
                 Ok(steps) => steps,
                 Err(e) => {
                     failures += 1;
@@ -325,6 +336,10 @@ fn run_step(
     let outcome: Outcome = match step {
         Step::Close => return Ok(Flow::Stop),
 
+        Step::Record { .. } | Step::RecordSpeed { .. } | Step::RecordDrop if opts.dry_run => {
+            Outcome::with("skipped: dry run")
+        }
+
         Step::Goto(url) => {
             session.navigate(url, opts.default_timeout_ms)?;
             let landed = session.current_url()?;
@@ -400,13 +415,14 @@ fn run_step(
             duration_ms,
             hold,
             top,
+            say,
         } => {
             // Narrate only what a recording keeps. A clip made here (not
             // warmed up front, e.g. in --repl) is cut out of the video.
             let clip = match &opts.tts {
                 Some(tts) if session.is_recording() && !text.is_empty() => {
                     let from = record::now_secs();
-                    let clip = tts.synth(text);
+                    let clip = tts.synth(say.as_deref().unwrap_or(text));
                     // Cut even on failure: --keep-going records on.
                     session.cut_recording(from);
                     Some(clip?)
@@ -628,6 +644,33 @@ fn run_step(
                 format_size(bytes.len() as u64)
             ))
         }
+        Step::ExpectText {
+            selector,
+            text,
+            timeout_ms,
+        } => {
+            session.expect_text(selector, text, *timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::ExpectCount {
+            selector,
+            count,
+            timeout_ms,
+        } => {
+            session.expect_count(selector, *count, *timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::Select { selector, option } => {
+            Outcome::with(session.select_option(selector, option, opts.default_timeout_ms)?)
+        }
+        Step::Check { selector, on } => {
+            session.set_checked(selector, *on, opts.default_timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::Emulate(emulation) => {
+            session.emulate(emulation)?;
+            Outcome::ok()
+        }
         Step::Html { path } => match path {
             Some(p) => {
                 let html = session.get_html()?;
@@ -648,7 +691,7 @@ fn run_step(
     if !silent {
         let word = status_word(&outcome.status, c);
         let prefix = if opts.verbose {
-            format!("[{step_num}] {} ", verb_of(step))
+            format!("[{step_num}] {} ", step.verb())
         } else {
             String::new()
         };
@@ -679,7 +722,7 @@ fn run_step(
 fn caption_texts(steps: &[Step], texts: &mut Vec<String>) {
     for step in steps {
         match step {
-            Step::Caption { text, .. } => texts.push(text.clone()),
+            Step::Caption { text, say, .. } => texts.push(say.clone().unwrap_or(text.clone())),
             Step::If { then, .. } => caption_texts(std::slice::from_ref(then), texts),
             _ => {}
         }
@@ -690,53 +733,6 @@ fn pointer(at: &Point) -> cdp::PointerAt<'_> {
     match at {
         Point::Locator(spec) => cdp::PointerAt::Locator(spec),
         Point::At { x, y } => cdp::PointerAt::Xy(*x, *y),
-    }
-}
-
-fn verb_of(step: &Step) -> &'static str {
-    match step {
-        Step::Goto(_) => "goto",
-        Step::Viewport { .. } => "viewport",
-        Step::WaitFor { .. } => "wait-for",
-        Step::WaitForUrl { .. } => "wait-for-url",
-        Step::WaitForHydration { .. } => "wait-for-hydration",
-        Step::Wait { .. } => "wait",
-        Step::Record { .. } | Step::RecordSpeed { .. } | Step::RecordDrop => "record",
-        Step::If { visible: true, .. } => "if",
-        Step::If { .. } => "unless",
-        Step::Caption { .. } => "caption",
-        Step::Highlight { .. } => "highlight",
-        Step::Scroll { .. } => "scroll",
-        Step::Zoom { .. } => "zoom",
-        Step::ZoomOut { .. } => "zoom",
-        Step::Scene { .. } => "scene",
-        Step::Reload { .. } => "reload",
-        Step::Click { .. } => "click",
-        Step::Hover { .. } => "hover",
-        Step::MouseDown { .. } => "mouse-down",
-        Step::MouseMove { .. } => "mouse-move",
-        Step::MouseUp => "mouse-up",
-        Step::Drag { .. } => "drag",
-        Step::Upload { .. } => "upload",
-        Step::Press { .. } => "press",
-        Step::Type { clear: true, .. } => "fill",
-        Step::Type { .. } => "type",
-        Step::TypeEnv { clear: true, .. } => "fill-env",
-        Step::TypeEnv { .. } => "type-env",
-        Step::Eval { .. } => "eval",
-        Step::Snapshot { .. } => "snapshot",
-        Step::Frame { .. } => "frame",
-        Step::Url => "url",
-        Step::Title => "title",
-        Step::A11y => "a11y",
-        Step::Dialog { .. } => "dialog",
-        Step::Find { .. } => "find",
-        Step::Text { .. } => "text",
-        Step::Console { .. } => "console",
-        Step::Screenshot { .. } => "screenshot",
-        Step::Pdf { .. } => "pdf",
-        Step::Html { .. } => "html",
-        Step::Close => "close",
     }
 }
 
@@ -1041,6 +1037,9 @@ mod tests {
             stream_stdin: false,
             end_marker: None,
             tts: None,
+            tts_refresh: false,
+            dry_run: false,
+            init_scripts: Vec::new(),
         };
 
         let mut step_num = 0;

@@ -173,20 +173,31 @@ impl Recorder {
         }
     }
 
+    fn segment_of(&self, t: f64) -> usize {
+        self.segments.iter().rposition(|s| s.0 <= t).unwrap_or(0)
+    }
+
     /// A frame whose real time sits inside a cut. The resumed segment starts
     /// at the cut's end, so a frame there is kept.
     fn inside_cut(&self, t: f64) -> bool {
-        let idx = self.segments.iter().rposition(|s| s.0 <= t).unwrap_or(0);
-        self.segments[idx].2.is_infinite()
+        self.segments[self.segment_of(t)].2.is_infinite()
     }
 
     /// Kept frames as `(file index, video time)`. A frame captured inside a
-    /// cut is left out, so the picture from that span never plays.
+    /// cut is left out, except the cut's last one: it is the screen when the
+    /// video resumes, and a still page sends no newer frame (a scene card's
+    /// title, drawn just before its load is cut).
     fn kept_frames(&self) -> Vec<(usize, f64)> {
         self.stamps
             .iter()
             .enumerate()
-            .filter(|(_, t)| !self.inside_cut(**t))
+            .filter(|(i, t)| {
+                !self.inside_cut(**t)
+                    || self
+                        .stamps
+                        .get(i + 1)
+                        .is_none_or(|next| self.segment_of(*next) != self.segment_of(**t))
+            })
             .map(|(i, t)| (i, self.at(*t)))
             .collect()
     }
@@ -687,18 +698,20 @@ mod tests {
         let frames = rec.kept_frames();
         assert_eq!(
             frames.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
-            vec![0, 3]
+            vec![0, 2, 3]
         );
+        // The drop's last frame is the screen when the video resumes.
+        assert_eq!(frames[1].1, rec.at(8.0));
         let list = concat_list(&frames, rec.at(10.0));
         assert!(list.contains("000000.jpg"), "{list}");
         assert!(!list.contains("000001.jpg"), "{list}");
-        assert!(!list.contains("000002.jpg"), "{list}");
+        assert!(list.contains("000002.jpg"), "{list}");
         assert!(list.contains("000003.jpg"), "{list}");
         rec.discard();
     }
 
     #[test]
-    fn a_cut_remaps_frames_that_arrived_during_it() {
+    fn a_cut_keeps_only_its_last_frame_at_the_cut_end() {
         let out = std::env::temp_dir().join(format!("wd-rec-cut-frames-{}", std::process::id()));
         let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
         rec.add(0.5, Ok(vec![0]));
@@ -709,9 +722,20 @@ mod tests {
         rec.add(4.1, Ok(vec![4]));
         let video = video(&rec);
         assert!(video.windows(2).all(|w| w[1] >= w[0]), "{video:?}");
-        assert_eq!(video.len(), 2, "{video:?}");
-        assert_eq!(video[0], 0.5);
-        assert!((video[1] - 1.1).abs() < 1e-9, "{video:?}");
+        // Frames 1 and 2 never play; 3 (the screen when the cut ends) holds until 4.
+        let want = [0.5, 1.0, 1.1];
+        assert_eq!(video.len(), want.len(), "{video:?}");
+        assert!(
+            video.iter().zip(want).all(|(v, w)| (v - w).abs() < 1e-9),
+            "{video:?}"
+        );
+        assert_eq!(
+            rec.kept_frames()
+                .iter()
+                .map(|(i, _)| *i)
+                .collect::<Vec<_>>(),
+            vec![0, 3, 4]
+        );
         rec.discard();
     }
 

@@ -134,6 +134,8 @@ pub enum Step {
         duration_ms: u64,
         hold: bool,
         top: bool,
+        /// What the voice reads instead of `text` (`--say`).
+        say: Option<String>,
     },
     /// Ring an element for `duration_ms`; a recording waits that long at 1x.
     Highlight {
@@ -166,7 +168,102 @@ pub enum Step {
         edge: Edge,
         over_ms: u64,
     },
+    /// Wait until the element's visible text contains `text`.
+    ExpectText {
+        selector: String,
+        text: String,
+        timeout_ms: u64,
+    },
+    /// Wait until exactly `count` elements match and are visible.
+    ExpectCount {
+        selector: String,
+        count: usize,
+        timeout_ms: u64,
+    },
+    /// Pick an option of a native `<select>` by its label or value.
+    Select {
+        selector: String,
+        option: String,
+    },
+    /// Click a checkbox or radio (or its label) until it is `on`.
+    Check {
+        selector: String,
+        on: bool,
+    },
+    Emulate(Emulation),
     Close,
+}
+
+impl Step {
+    /// The verb that wrote this step.
+    pub fn verb(&self) -> &'static str {
+        match self {
+            Step::Goto(_) => "goto",
+            Step::Viewport { .. } => "viewport",
+            Step::WaitFor { .. } => "wait-for",
+            Step::WaitForUrl { .. } => "wait-for-url",
+            Step::WaitForHydration { .. } => "wait-for-hydration",
+            Step::Wait { .. } => "wait",
+            Step::Record { .. } | Step::RecordSpeed { .. } | Step::RecordDrop => "record",
+            Step::If { visible: true, .. } => "if",
+            Step::If { .. } => "unless",
+            Step::Caption { .. } => "caption",
+            Step::Highlight { .. } => "highlight",
+            Step::Scroll { .. } => "scroll",
+            Step::Zoom { .. } => "zoom",
+            Step::ZoomOut { .. } => "zoom",
+            Step::Scene { .. } => "scene",
+            Step::Reload { .. } => "reload",
+            Step::Click { .. } => "click",
+            Step::Hover { .. } => "hover",
+            Step::MouseDown { .. } => "mouse-down",
+            Step::MouseMove { .. } => "mouse-move",
+            Step::MouseUp => "mouse-up",
+            Step::Drag { .. } => "drag",
+            Step::Upload { .. } => "upload",
+            Step::Press { .. } => "press",
+            Step::Type { clear: true, .. } => "fill",
+            Step::Type { .. } => "type",
+            Step::TypeEnv { clear: true, .. } => "fill-env",
+            Step::TypeEnv { .. } => "type-env",
+            Step::Eval { .. } => "eval",
+            Step::Snapshot { .. } => "snapshot",
+            Step::Frame { .. } => "frame",
+            Step::Url => "url",
+            Step::Title => "title",
+            Step::A11y => "a11y",
+            Step::Dialog { .. } => "dialog",
+            Step::Find { .. } => "find",
+            Step::Text { .. } => "text",
+            Step::Console { .. } => "console",
+            Step::Screenshot { .. } => "screenshot",
+            Step::Pdf { .. } => "pdf",
+            Step::Html { .. } => "html",
+            Step::ExpectText { .. } => "expect-text",
+            Step::ExpectCount { .. } => "expect-count",
+            Step::Select { .. } => "select",
+            Step::Check { on: true, .. } => "check",
+            Step::Check { .. } => "uncheck",
+            Step::Emulate(_) => "emulate",
+            Step::Close => "close",
+        }
+    }
+}
+
+/// Browser state that `emulate` overrides for the rest of the run.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Emulation {
+    /// A CSS media feature, e.g. `prefers-color-scheme: dark`.
+    Media {
+        feature: String,
+        value: String,
+    },
+    UserAgent(String),
+    Geolocation {
+        latitude: f64,
+        longitude: f64,
+    },
+    Touch(bool),
 }
 
 /// How a scene enters. `Fade` is the default.
@@ -283,22 +380,20 @@ type Fill<'a, 'b> = Option<(&'a Vars, &'b mut std::collections::BTreeSet<String>
 fn parse_lines(script: &str, default_timeout_ms: u64, mut fill: Fill) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
 
-    for line in script.lines() {
+    for (n, line) in script.lines().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
             continue;
         }
-
-        let mut tokens = tokenize_line(trimmed)?;
-        let mut filled = Vec::new();
-        if let Some((vars, used)) = fill.as_mut() {
-            (tokens, filled) = fill_tokens(tokens, vars, used)?;
-        }
-        if tokens.is_empty() {
-            continue;
-        }
-
-        let parsed = parse_marked(&tokens, &filled, default_timeout_ms)?;
+        let parsed = (|| {
+            let mut tokens = tokenize_line(trimmed)?;
+            let mut filled = Vec::new();
+            if let Some((vars, used)) = fill.as_mut() {
+                (tokens, filled) = fill_tokens(tokens, vars, used)?;
+            }
+            parse_marked(&tokens, &filled, default_timeout_ms)
+        })()
+        .map_err(|e| format!("line {}: {e}", n + 1))?;
         steps.extend(parsed);
     }
 
@@ -627,26 +722,46 @@ fn parse_marked(
                 // shows "close". Bare `caption` or `caption ""` clears it.
                 let text = tokens.get(idx).cloned().unwrap_or_default();
                 idx += 1;
-                let mut top = false;
-                if tokens.get(idx).is_some_and(|t| t == "top" || t == "bottom") {
-                    top = tokens[idx] == "top";
-                    idx += 1;
+                // Options in any order, each once: top|bottom, --say <words>, <duration>|auto.
+                let (mut top, mut say, mut duration_ms, mut hold) = (None, None, None, false);
+                loop {
+                    match tokens.get(idx).map(String::as_str) {
+                        Some(t @ ("top" | "bottom")) if top.is_none() => {
+                            top = Some(t == "top");
+                            idx += 1;
+                        }
+                        Some("--say") if say.is_none() => {
+                            say = Some(
+                                tokens
+                                    .get(idx + 1)
+                                    .filter(|t| !t.is_empty())
+                                    .cloned()
+                                    .ok_or("'--say' requires the words to speak")?,
+                            );
+                            idx += 2;
+                        }
+                        Some("auto") if duration_ms.is_none() => {
+                            duration_ms = Some(reading_ms(&text));
+                            hold = true;
+                            idx += 1;
+                        }
+                        Some(t) if duration_ms.is_none() && parse_duration_ms(t).is_ok() => {
+                            duration_ms = parse_duration_ms(t).ok();
+                            idx += 1;
+                        }
+                        _ => break,
+                    }
                 }
-                let mut duration_ms = 0;
-                let mut hold = false;
-                if tokens.get(idx).is_some_and(|t| t == "auto") {
-                    duration_ms = reading_ms(&text);
-                    hold = true;
-                    idx += 1;
-                } else if let Some(d) = tokens.get(idx).and_then(|t| parse_duration_ms(t).ok()) {
-                    duration_ms = d;
-                    idx += 1;
+                let (top, duration_ms) = (top.unwrap_or(false), duration_ms.unwrap_or(0));
+                if say.is_some() && text.is_empty() {
+                    return Err("'caption --say' needs caption text to show".to_string());
                 }
                 steps.push(Step::Caption {
                     text,
                     duration_ms,
                     hold,
                     top,
+                    say,
                 });
             }
             "highlight" => {
@@ -1053,13 +1168,72 @@ fn parse_marked(
                 };
                 steps.push(Step::Html { path });
             }
+            "expect-text" => {
+                idx += 1;
+                let (Some(selector), Some(text)) = (tokens.get(idx), tokens.get(idx + 1)) else {
+                    return Err("'expect-text' requires <locator> <text>".to_string());
+                };
+                let (selector, text) = (selector.clone(), text.clone());
+                idx += 2;
+                let timeout_ms = take_timeout(tokens, &mut idx, default_timeout_ms);
+                steps.push(Step::ExpectText {
+                    selector,
+                    text,
+                    timeout_ms,
+                });
+            }
+            "expect-count" => {
+                idx += 1;
+                let selector = tokens
+                    .get(idx)
+                    .cloned()
+                    .ok_or("'expect-count' requires <locator> <n>")?;
+                let count = tokens
+                    .get(idx + 1)
+                    .and_then(|t| t.parse::<usize>().ok())
+                    .ok_or("'expect-count' requires <locator> <n>, with n a whole number")?;
+                idx += 2;
+                let timeout_ms = take_timeout(tokens, &mut idx, default_timeout_ms);
+                steps.push(Step::ExpectCount {
+                    selector,
+                    count,
+                    timeout_ms,
+                });
+            }
+            "select" => {
+                idx += 1;
+                let (Some(selector), Some(option)) = (tokens.get(idx), tokens.get(idx + 1)) else {
+                    return Err("'select' requires <locator> <option>".to_string());
+                };
+                steps.push(Step::Select {
+                    selector: selector.clone(),
+                    option: option.clone(),
+                });
+                idx += 2;
+            }
+            "check" | "uncheck" => {
+                idx += 1;
+                let selector = tokens
+                    .get(idx)
+                    .cloned()
+                    .ok_or_else(|| format!("'{tok}' requires a locator"))?;
+                idx += 1;
+                steps.push(Step::Check {
+                    selector,
+                    on: tok == "check",
+                });
+            }
+            "emulate" => {
+                idx += 1;
+                let (emulation, used) = parse_emulation(&tokens[idx..])?;
+                idx += used;
+                steps.push(Step::Emulate(emulation));
+            }
             other if is_url(other) => {
                 steps.push(Step::Goto(other.to_string()));
                 idx += 1;
             }
-            unknown => {
-                return Err(format!("unknown command or verb '{unknown}'"));
-            }
+            unknown => return Err(unknown_token(unknown, steps.last())),
         }
     }
 
@@ -1194,53 +1368,190 @@ fn is_url(s: &str) -> bool {
         || s.starts_with("about:")
 }
 
+const VERBS: &[&str] = &[
+    "goto",
+    "viewport",
+    "wait-for",
+    "wait",
+    "click",
+    "type",
+    "fill",
+    "type-env",
+    "fill-env",
+    "eval",
+    "screenshot",
+    "pdf",
+    "html",
+    "reload",
+    "wait-for-url",
+    "wait-for-hydration",
+    "settle",
+    "press",
+    "hover",
+    "mouse-down",
+    "mouse-move",
+    "mouse-up",
+    "drag",
+    "upload",
+    "url",
+    "title",
+    "a11y",
+    "dialog",
+    "text",
+    "find",
+    "console",
+    "snapshot",
+    "frame",
+    "record",
+    "stop",
+    "caption",
+    "highlight",
+    "scroll",
+    "zoom",
+    "scene",
+    "if",
+    "unless",
+    "expect-text",
+    "expect-count",
+    "select",
+    "check",
+    "uncheck",
+    "emulate",
+    "close",
+];
+
 fn is_verb(s: &str) -> bool {
-    matches!(
-        s,
-        "goto"
-            | "viewport"
-            | "wait-for"
-            | "wait"
-            | "click"
-            | "type"
-            | "fill"
-            | "type-env"
-            | "fill-env"
-            | "eval"
-            | "screenshot"
-            | "pdf"
-            | "html"
-            | "reload"
-            | "wait-for-url"
-            | "wait-for-hydration"
-            | "settle"
-            | "press"
-            | "hover"
-            | "mouse-down"
-            | "mouse-move"
-            | "mouse-up"
-            | "drag"
-            | "upload"
-            | "url"
-            | "title"
-            | "a11y"
-            | "dialog"
-            | "text"
-            | "find"
-            | "console"
-            | "snapshot"
-            | "frame"
-            | "record"
-            | "stop"
-            | "caption"
-            | "highlight"
-            | "scroll"
-            | "zoom"
-            | "scene"
-            | "if"
-            | "unless"
-            | "close"
-    )
+    VERBS.contains(&s)
+}
+
+/// Run-level options; after the first verb they are read as step arguments.
+const RUN_FLAGS: &[&str] = &[
+    "-s",
+    "--session",
+    "-t",
+    "--timeout",
+    "-q",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "--headed",
+    "--keep-going",
+    "--tts",
+    "--narrate",
+    "--dry-run",
+];
+
+/// Why `tok` cannot start a step: a run option out of place, a verb typo, or
+/// an argument the step before did not take.
+fn unknown_token(tok: &str, prev: Option<&Step>) -> String {
+    if RUN_FLAGS.contains(&tok) {
+        return format!("'{tok}' is a run option: put it before the URL and verbs");
+    }
+    let near = VERBS
+        .iter()
+        .map(|v| (edit_distance(tok, v), *v))
+        .filter(|(d, v)| *d <= 2 && *d < v.len())
+        .min();
+    match (near, prev) {
+        (Some((_, verb)), _) => format!("unknown verb '{tok}': did you mean '{verb}'?"),
+        (None, Some(step)) => format!(
+            "'{}' does not take '{tok}' (quote an argument that has spaces)",
+            step.verb()
+        ),
+        (None, None) => format!("unknown verb '{tok}'"),
+    }
+}
+
+/// Levenshtein distance, for "did you mean".
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diag = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let up = row[j + 1];
+            row[j + 1] = (diag + usize::from(ca != *cb)).min(row[j] + 1).min(up + 1);
+            diag = up;
+        }
+    }
+    row[b.len()]
+}
+
+/// `color-scheme dark`, `reduced-motion reduce`, `user-agent <ua>`,
+/// `geolocation <lat> <lon>`, `touch on|off`. Returns the tokens used.
+fn parse_emulation(tokens: &[String]) -> Result<(Emulation, usize), String> {
+    let usage = "'emulate' takes color-scheme light|dark, reduced-motion reduce|no-preference, \
+                 user-agent <text>, geolocation <lat> <lon> or touch on|off";
+    let arg = |i: usize| tokens.get(i).map(String::as_str);
+    let media = |feature: &str, allowed: &[&str]| {
+        arg(1)
+            .filter(|v| allowed.contains(v))
+            .map(|v| {
+                (
+                    Emulation::Media {
+                        feature: feature.to_string(),
+                        value: v.to_string(),
+                    },
+                    2,
+                )
+            })
+            .ok_or_else(|| {
+                format!(
+                    "'emulate {}' takes {}",
+                    arg(0).unwrap_or_default(),
+                    allowed.join(" or ")
+                )
+            })
+    };
+    match arg(0) {
+        Some("color-scheme") => media("prefers-color-scheme", &["light", "dark"]),
+        Some("reduced-motion") => media("prefers-reduced-motion", &["reduce", "no-preference"]),
+        Some("user-agent") => arg(1)
+            .filter(|ua| !ua.is_empty())
+            .map(|ua| (Emulation::UserAgent(ua.to_string()), 2))
+            .ok_or_else(|| "'emulate user-agent' requires the user agent text".to_string()),
+        Some("geolocation") => {
+            let lat = arg(1)
+                .and_then(coord)
+                .filter(|v| (-90.0..=90.0).contains(v));
+            let lon = arg(2)
+                .and_then(coord)
+                .filter(|v| (-180.0..=180.0).contains(v));
+            match (lat, lon) {
+                (Some(latitude), Some(longitude)) => Ok((
+                    Emulation::Geolocation {
+                        latitude,
+                        longitude,
+                    },
+                    3,
+                )),
+                _ => Err("'emulate geolocation' requires <latitude> <longitude>".to_string()),
+            }
+        }
+        Some("touch") => match arg(1) {
+            Some("on") => Ok((Emulation::Touch(true), 2)),
+            Some("off") => Ok((Emulation::Touch(false), 2)),
+            _ => Err("'emulate touch' takes on or off".to_string()),
+        },
+        _ => Err(usage.to_string()),
+    }
+}
+
+/// A trailing `[timeout]` or `--timeout <d>`, else the default.
+fn take_timeout(tokens: &[String], idx: &mut usize, default_ms: u64) -> u64 {
+    let at = if tokens.get(*idx).is_some_and(|t| t == "--timeout") {
+        *idx + 1
+    } else {
+        *idx
+    };
+    match tokens.get(at).and_then(|t| parse_duration_ms(t).ok()) {
+        Some(ms) => {
+            *idx = at + 1;
+            ms
+        }
+        None => default_ms,
+    }
 }
 
 #[cfg(test)]
@@ -1666,7 +1977,8 @@ mod tests {
                 text: "Hold this.".into(),
                 duration_ms: 1_500,
                 hold: true,
-                top: true
+                top: true,
+                say: None
             }]
         );
         assert_eq!(
@@ -1675,7 +1987,8 @@ mod tests {
                 text: "Hold this.".into(),
                 duration_ms: 0,
                 hold: false,
-                top: false
+                top: false,
+                say: None
             }]
         );
         assert!(parse_script("record demo.mp4 crf 80", 1000).is_err());
@@ -1709,13 +2022,15 @@ mod tests {
                     text: "Sign in".into(),
                     duration_ms: 2000,
                     hold: false,
-                    top: false
+                    top: false,
+                    say: None
                 },
                 Step::Caption {
                     text: "hi".into(),
                     duration_ms: 0,
                     hold: false,
-                    top: false
+                    top: false,
+                    say: None
                 },
                 Step::Record {
                     path: None,
@@ -1746,7 +2061,8 @@ mod tests {
                 text: "close".into(),
                 duration_ms: 0,
                 hold: false,
-                top: false
+                top: false,
+                say: None
             }]
         );
         assert_eq!(
@@ -1755,7 +2071,8 @@ mod tests {
                 text: String::new(),
                 duration_ms: 0,
                 hold: false,
-                top: false
+                top: false,
+                say: None
             }]
         );
     }
@@ -1768,7 +2085,8 @@ mod tests {
                 text: "Open the settings panel now".into(),
                 duration_ms: 1_500,
                 hold: true,
-                top: false
+                top: false,
+                say: None
             }]
         );
         assert_eq!(reading_ms(&"word ".repeat(10)), 3_000);
@@ -2110,5 +2428,129 @@ mod tests {
                 expr: "{{n}}".into()
             }]
         );
+    }
+
+    #[test]
+    fn script_errors_name_the_line_and_the_likely_mistake() {
+        let err = parse_script("goto https://e.com\n# note\n\nclik h1", 1000).unwrap_err();
+        assert_eq!(err, "line 4: unknown verb 'clik': did you mean 'click'?");
+        assert_eq!(
+            parse_script("scene Intro fadeout", 1000).unwrap_err(),
+            "line 1: 'scene' does not take 'fadeout' (quote an argument that has spaces)"
+        );
+        assert!(parse_script("caption Hello world auto", 1000)
+            .unwrap_err()
+            .contains("'caption' does not take 'world'"));
+        let tokens: Vec<String> = ["https://e.com", "-t", "2s"].map(String::from).to_vec();
+        assert_eq!(
+            parse_tokens(&tokens, 1000).unwrap_err(),
+            "'-t' is a run option: put it before the URL and verbs"
+        );
+        assert_eq!(
+            parse_tokens(&["zzz".into()], 1000).unwrap_err(),
+            "unknown verb 'zzz'"
+        );
+    }
+
+    #[test]
+    fn caption_options_come_in_any_order() {
+        let want = Step::Caption {
+            text: "v5 ships".into(),
+            duration_ms: reading_ms("v5 ships"),
+            hold: true,
+            top: true,
+            say: Some("version five ships".into()),
+        };
+        for line in [
+            "caption 'v5 ships' top --say 'version five ships' auto",
+            "caption 'v5 ships' auto --say 'version five ships' top",
+            "caption 'v5 ships' --say 'version five ships' top auto",
+        ] {
+            assert_eq!(
+                parse_script(line, 1000).unwrap(),
+                vec![want.clone()],
+                "{line}"
+            );
+        }
+        assert!(parse_script("caption 'x' --say", 1000).is_err());
+        assert!(parse_script("caption '' --say 'x'", 1000).is_err());
+    }
+
+    #[test]
+    fn parse_qa_verbs() {
+        assert_eq!(
+            parse_script("expect-text h1 'Example Domain' 2s", 1000).unwrap(),
+            vec![Step::ExpectText {
+                selector: "h1".into(),
+                text: "Example Domain".into(),
+                timeout_ms: 2000
+            }]
+        );
+        assert_eq!(
+            parse_script("expect-count 'role=listitem' 0 click a", 1000).unwrap(),
+            vec![
+                Step::ExpectCount {
+                    selector: "role=listitem".into(),
+                    count: 0,
+                    timeout_ms: 1000
+                },
+                Step::Click {
+                    selector: "a".into()
+                }
+            ]
+        );
+        assert!(parse_script("expect-count li many", 1000).is_err());
+        assert_eq!(
+            parse_script("select '#size' Large uncheck text=Gift check '#tos'", 1000).unwrap(),
+            vec![
+                Step::Select {
+                    selector: "#size".into(),
+                    option: "Large".into()
+                },
+                Step::Check {
+                    selector: "text=Gift".into(),
+                    on: false
+                },
+                Step::Check {
+                    selector: "#tos".into(),
+                    on: true
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_emulate() {
+        let one = |line: &str| parse_script(line, 1000).map(|mut s| s.remove(0));
+        assert_eq!(
+            one("emulate color-scheme dark").unwrap(),
+            Step::Emulate(Emulation::Media {
+                feature: "prefers-color-scheme".into(),
+                value: "dark".into()
+            })
+        );
+        assert_eq!(
+            one("emulate geolocation -36.85 174.76").unwrap(),
+            Step::Emulate(Emulation::Geolocation {
+                latitude: -36.85,
+                longitude: 174.76
+            })
+        );
+        assert_eq!(
+            one("emulate touch on").unwrap(),
+            Step::Emulate(Emulation::Touch(true))
+        );
+        assert_eq!(
+            one("emulate user-agent 'Bot/1'").unwrap(),
+            Step::Emulate(Emulation::UserAgent("Bot/1".into()))
+        );
+        for bad in [
+            "emulate color-scheme blue",
+            "emulate geolocation 91 0",
+            "emulate touch maybe",
+            "emulate gravity 1",
+        ] {
+            assert!(one(bad).is_err(), "{bad}");
+        }
     }
 }

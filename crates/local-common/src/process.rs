@@ -35,6 +35,7 @@ pub fn kill_group(pid: u32) {
     {
         let _ = Command::new("kill")
             .args(["-KILL", &format!("-{pid}")])
+            .stderr(std::process::Stdio::null())
             .status();
     }
     #[cfg(windows)]
@@ -61,14 +62,21 @@ pub fn terminate(child: &mut Child) {
     {
         let pgid = format!("-{}", child.id());
         // A negative PID targets the process group created at spawn.
-        let _ = Command::new("kill").args(["-TERM", &pgid]).status();
+        // stderr off: a group that is already gone is not worth a line.
+        let _ = Command::new("kill")
+            .args(["-TERM", &pgid])
+            .stderr(std::process::Stdio::null())
+            .status();
         for _ in 0..10 {
             if let Ok(Some(_)) = child.try_wait() {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let _ = Command::new("kill").args(["-KILL", &pgid]).status();
+        let _ = Command::new("kill")
+            .args(["-KILL", &pgid])
+            .stderr(std::process::Stdio::null())
+            .status();
     }
     #[cfg(windows)]
     {

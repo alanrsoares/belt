@@ -30,6 +30,12 @@ pub struct CliOptions {
     pub end_marker: Option<String>,
     /// Speak each caption shown while recording, and mix it into the video.
     pub tts: Option<crate::tts::Tts>,
+    /// Make every caption's speech again instead of reading the cache.
+    pub tts_refresh: bool,
+    /// Skip `record` steps and speech, to check a script quickly.
+    pub dry_run: bool,
+    /// JavaScript run in every new document, before the page's own scripts.
+    pub init_scripts: Vec<String>,
 }
 
 pub enum Action {
@@ -64,6 +70,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
     let mut keep_going = false;
     let mut end_marker = None;
     let mut tts = None;
+    let mut tts_refresh = false;
+    let mut dry_run = false;
+    let mut init_scripts = Vec::new();
 
     let mut step_tokens = Vec::new();
     let mut has_args = false;
@@ -142,6 +151,21 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
                     .map_err(|_| "--tts requires a backend (say, espeak, yappr, elevenlabs) or a command with {out}".to_string())?;
                 tts = Some(crate::tts::Tts::parse(&spec)?);
             }
+            "--tts-refresh" => {
+                tts_refresh = true;
+            }
+            "--dry-run" => {
+                dry_run = true;
+            }
+            "--init-script" => {
+                let path = cursor
+                    .require_value("--init-script", inline)
+                    .map_err(|_| "--init-script requires a JavaScript file".to_string())?;
+                init_scripts.push(
+                    fs::read_to_string(&path)
+                        .map_err(|e| format!("failed to read init script '{path}': {e}"))?,
+                );
+            }
             "-v" | "--verbose" => {
                 verbose = true;
             }
@@ -219,7 +243,11 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
         keep_going,
         stream_stdin: read_stdin,
         end_marker,
-        tts,
+        // A dry run speaks nothing, so it needs no backend.
+        tts: if dry_run { None } else { tts },
+        tts_refresh,
+        dry_run,
+        init_scripts,
     })))
 }
 
@@ -294,12 +322,17 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} <path> [crf N] | stop    Screencast via ffmpeg. mp4 and mov are libx264 crf 18; crf N is 0-51
     record drop                    Omit the video until the next record step (captions skip it too)
     record speed <x>               Play the video from here at x times real speed (4 = fast, 1 = normal)
-    {} [text] [top|bottom] [dur|auto]  Caption at the bottom (default) or top; dur or auto; bare clears
+    {} [text] [top|bottom] [--say words] [dur|auto]  Caption; --say is what the voice reads; bare clears
     {} <loc> [duration]      Ring an element (default 1s); a recording waits that long
     {} <loc> [--over 600ms]  Ease the element into the centre of the viewport
     {} <loc> [scale] [--over 600ms]  Zoom onto it (scale 1 to 4, default 2). `zoom out` eases back
     {} <title> [effect] [edge] [--over 500ms]  Scene entrance (cut, fade, dissolve, wipe, slide, card). The next goto or reload plays it
     {} / {} <loc> <step>       Run the next step only if <loc> is visible now (if) or not (unless)
+    expect-text <loc> <text> [t]   Wait until the element's text contains the text, else fail
+    expect-count <loc> <n> [t]     Wait until exactly n visible elements match (0: none), else fail
+    select <loc> <option>          Choose a native <select> option by label or value
+    check / uncheck <loc>          Click a checkbox, radio or switch (or its label) into that state
+    emulate <what> <value>         color-scheme, reduced-motion, user-agent, geolocation <lat> <lon>, touch
     {}                          End the run (useful in --repl)
 
 {}
@@ -319,9 +352,13 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         --repl, -               Stream commands from stdin, one per line
         --keep-going            Continue after a failed step (default: stop)
         --end-marker TEXT       In --repl, print TEXT on its own line after each command
+        --dry-run               Skip record steps and speech, to check a script fast
+        --init-script <file>    Run the JavaScript in every new document, before the page's
+                                own scripts (repeatable)
         --narrate               Speak captions while recording (say on macOS, else espeak-ng)
         --tts <backend>         Narrate with say, espeak, yappr or elevenlabs (each takes :voice),
                                 or a command with {{out}} (and {{text}}, else text on stdin)
+        --tts-refresh           Make the run's speech again instead of using the cache
         --headed                Show browser UI window (disable headless mode)
     -q, --quiet                 Print only steps that carry a payload
     -v, --verbose               Step numbers and timings

@@ -1,6 +1,6 @@
 //! Zero-dependency Chrome DevTools Protocol (CDP) WebSocket client.
 
-use crate::dsl::{reading_ms, Edge, Entrance};
+use crate::dsl::{reading_ms, Edge, Emulation, Entrance};
 use crate::locator;
 use crate::record::{now_secs, Finished, Recorder};
 use local_common::{
@@ -329,6 +329,8 @@ pub struct CdpSession {
     scene: Option<ArmedScene>,
     /// Scenes already played. The first one fades up from black.
     scenes_shown: u32,
+    /// CSS media features set by `emulate`; Chrome replaces them all per call.
+    media: Vec<(String, String)>,
 }
 
 /// An armed `scene` verb.
@@ -399,6 +401,10 @@ const PRESS_BEAT_MS: u64 = 120;
 const STOP_SETTLE_MS: u64 = 100;
 /// Screencast JPEG quality (0-100).
 const JPEG_QUALITY: f64 = 85.0;
+/// Characters of an element's text an `expect-text` failure quotes.
+const TEXT_PREVIEW: usize = 120;
+/// How long `check` waits for a clicked control to show its new state.
+const CHECK_SETTLE_MS: u64 = 1_000;
 
 /// Milliseconds to wait before sample `i` (1-based) so the waits sum to
 /// `over_ms`. A duration shorter than `steps` still spends those milliseconds
@@ -453,6 +459,7 @@ impl CdpSession {
             camera: 1.0,
             scene: None,
             scenes_shown: 0,
+            media: Vec::new(),
         }
     }
 
@@ -556,20 +563,7 @@ impl CdpSession {
             cursor_script: String::new(),
         });
         let started = (|| -> Result<(), String> {
-            let mut src = HashMap::new();
-            src.insert(
-                "source".to_string(),
-                JsonValue::String(CURSOR_JS.to_string()),
-            );
-            let id = self
-                .call(
-                    "Page.addScriptToEvaluateOnNewDocument",
-                    JsonValue::Object(src),
-                )?
-                .get("identifier")
-                .and_then(|i| i.as_str())
-                .unwrap_or_default()
-                .to_string();
+            let id = self.add_init_script(CURSOR_JS)?;
             if let Some(r) = self.recording.as_mut() {
                 r.cursor_script = id;
             }
@@ -2220,6 +2214,11 @@ impl CdpSession {
                         const end = (this.value || "").length;
                         if (typeof this.setSelectionRange === "function") {
                             try { this.setSelectionRange(end, end); } catch (_) {}
+                        } else if (this.isContentEditable) {
+                            // The click put the caret mid-text; `type` appends.
+                            const sel = this.ownerDocument.getSelection();
+                            sel.selectAllChildren(this);
+                            sel.collapseToEnd();
                         }
                     }"#
                 },
@@ -2249,6 +2248,240 @@ impl CdpSession {
 
         self.release(&object_id);
         result
+    }
+
+    /// Run `source` in every new document, before the page's own scripts.
+    /// Returns the script's id.
+    pub fn add_init_script(&mut self, source: &str) -> Result<String, String> {
+        let mut params = HashMap::new();
+        params.insert("source".to_string(), JsonValue::String(source.to_string()));
+        Ok(self
+            .call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                JsonValue::Object(params),
+            )?
+            .get("identifier")
+            .and_then(|i| i.as_str())
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    /// Retry `check` every 50ms until it passes or `timeout_ms` runs out; the
+    /// error is the last failure's reason.
+    fn poll(
+        &mut self,
+        timeout_ms: u64,
+        mut check: impl FnMut(&mut Self) -> Result<Result<(), String>, String>,
+    ) -> Result<(), String> {
+        let start = Instant::now();
+        loop {
+            let reason = match check(self)? {
+                Ok(()) => return Ok(()),
+                Err(reason) => reason,
+            };
+            if start.elapsed() >= Duration::from_millis(timeout_ms) {
+                return Err(format!("{reason} after {timeout_ms}ms"));
+            }
+            self.idle(50)?;
+        }
+    }
+
+    /// Wait until `spec`'s visible text contains `want` (spaces collapsed).
+    pub fn expect_text(&mut self, spec: &str, want: &str, timeout_ms: u64) -> Result<(), String> {
+        let collapse = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let want = collapse(want);
+        self.poll(timeout_ms, |s| {
+            let object_id = match s.probe(spec, true)? {
+                Ok(id) => id,
+                Err(reason) => return Ok(Err(reason)),
+            };
+            let text = s.call_on(
+                &object_id,
+                "function() { return this.innerText || this.value || ''; }",
+            );
+            s.release(&object_id);
+            let text = collapse(text?.as_str().unwrap_or_default());
+            if text.contains(&want) {
+                return Ok(Ok(()));
+            }
+            let shown: String = text.chars().take(TEXT_PREVIEW).collect();
+            let more = if text.chars().count() > TEXT_PREVIEW {
+                "…"
+            } else {
+                ""
+            };
+            Ok(Err(format!(
+                "'{spec}' does not contain '{want}'; it reads '{shown}{more}'"
+            )))
+        })
+    }
+
+    /// Wait until exactly `count` visible elements match `spec`.
+    pub fn expect_count(
+        &mut self,
+        spec: &str,
+        count: usize,
+        timeout_ms: u64,
+    ) -> Result<(), String> {
+        if spec.starts_with("ref=") {
+            return Err("expect-count needs a locator that can match many; ref= names one".into());
+        }
+        let js = locator::with_prelude(&format!(
+            "window.__wd.findAll(\"{}\").filter(window.__wd.visible).length",
+            json::escape_str(spec)
+        ));
+        self.poll(timeout_ms, |s| {
+            let found = s.evaluate(&js)?.as_f64().unwrap_or(0.0) as usize;
+            Ok(if found == count {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected {count} visible matches of '{spec}', found {found}"
+                ))
+            })
+        })
+    }
+
+    /// Choose the `<select>` option whose value or label is `want`, as a
+    /// person would, firing `input` and `change`. Returns the option's label.
+    /// The locator may name the select, its `<label>`, or an element that holds it.
+    pub fn select_option(
+        &mut self,
+        spec: &str,
+        want: &str,
+        timeout_ms: u64,
+    ) -> Result<String, String> {
+        let object_id = self.resolve(spec, timeout_ms)?;
+        let picked = self.call_on(
+            &object_id,
+            &format!(
+                r#"function() {{
+                  const want = {};
+                  const norm = (s) => String(s).replace(/\s+/g, ' ').trim();
+                  const sel = this.tagName === 'SELECT' ? this : (this.control || this.querySelector('select'));
+                  if (!sel || sel.tagName !== 'SELECT') return {{ error: 'is not a <select>, its label, or a box that holds one' }};
+                  const opts = Array.from(sel.options);
+                  const opt = opts.find((o) => o.value === want) || opts.find((o) => norm(o.label) === norm(want));
+                  if (!opt) return {{ error: 'has no option ' + JSON.stringify(want) + '; it has: ' + opts.map((o) => norm(o.label)).join(', ') }};
+                  if (opt.disabled || sel.disabled) return {{ error: 'option ' + JSON.stringify(norm(opt.label)) + ' is disabled' }};
+                  sel.focus();
+                  // The prototype's setter, so React's value tracker sees a change.
+                  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(sel, opt.value);
+                  sel.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                  sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                  return {{ label: norm(opt.label) }};
+                }}"#,
+                JsonValue::String(want.to_string()).to_json_string()
+            ),
+        );
+        self.release(&object_id);
+        let picked = picked?;
+        match (picked.get("label"), picked.get("error")) {
+            (Some(label), _) => Ok(label.as_str().unwrap_or_default().to_string()),
+            (_, Some(e)) => Err(format!("'{spec}' {}", e.as_str().unwrap_or_default())),
+            _ => Err(format!("'{spec}': select returned nothing")),
+        }
+    }
+
+    /// Click a checkbox, radio or switch (or its label) unless it is already
+    /// in the `on` state, then confirm the page took the click.
+    pub fn set_checked(&mut self, spec: &str, on: bool, timeout_ms: u64) -> Result<(), String> {
+        const STATE: &str = r#"function() {
+          const box = (e) => e && (e.matches('input[type=checkbox], input[type=radio]') || e.hasAttribute('aria-checked'));
+          const el = [this, this.control, this.querySelector('input[type=checkbox], input[type=radio], [aria-checked]')].find(box);
+          if (!el) return null;
+          return el.tagName === 'INPUT' ? el.checked : el.getAttribute('aria-checked') === 'true';
+        }"#;
+        let object_id = self.resolve(spec, timeout_ms)?;
+        let result = (|| {
+            let before = self.call_on(&object_id, STATE)?;
+            let Some(state) = before.as_bool() else {
+                return Err(format!(
+                    "'{spec}' is not a checkbox, radio or switch, or a label for one"
+                ));
+            };
+            if state == on {
+                return Ok(());
+            }
+            self.click_object(&object_id)?;
+            // A custom switch may render its new state a beat later.
+            self.poll(CHECK_SETTLE_MS, |s| {
+                Ok(if s.call_on(&object_id, STATE)?.as_bool() == Some(on) {
+                    Ok(())
+                } else {
+                    Err(format!("'{spec}' did not change state on click"))
+                })
+            })
+        })();
+        self.release(&object_id);
+        result
+    }
+
+    /// Override what the page sees for the rest of the run.
+    pub fn emulate(&mut self, emulation: &Emulation) -> Result<(), String> {
+        let obj = |pairs: Vec<(&str, JsonValue)>| {
+            JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        };
+        match emulation {
+            Emulation::Media { feature, value } => {
+                self.media.retain(|(f, _)| f != feature);
+                self.media.push((feature.clone(), value.clone()));
+                let features = self
+                    .media
+                    .iter()
+                    .map(|(f, v)| {
+                        obj(vec![
+                            ("name", JsonValue::String(f.clone())),
+                            ("value", JsonValue::String(v.clone())),
+                        ])
+                    })
+                    .collect();
+                self.call(
+                    "Emulation.setEmulatedMedia",
+                    obj(vec![("features", JsonValue::Array(features))]),
+                )?;
+            }
+            Emulation::UserAgent(ua) => {
+                self.call(
+                    "Emulation.setUserAgentOverride",
+                    obj(vec![("userAgent", JsonValue::String(ua.clone()))]),
+                )?;
+            }
+            Emulation::Geolocation {
+                latitude,
+                longitude,
+            } => {
+                // Without the grant, a headless page's request is denied.
+                self.call(
+                    "Browser.grantPermissions",
+                    obj(vec![(
+                        "permissions",
+                        JsonValue::Array(vec![JsonValue::String("geolocation".into())]),
+                    )]),
+                )?;
+                self.call(
+                    "Emulation.setGeolocationOverride",
+                    obj(vec![
+                        ("latitude", JsonValue::Number(*latitude)),
+                        ("longitude", JsonValue::Number(*longitude)),
+                        ("accuracy", JsonValue::Number(10.0)),
+                    ]),
+                )?;
+            }
+            Emulation::Touch(on) => {
+                self.call(
+                    "Emulation.setTouchEmulationEnabled",
+                    obj(vec![
+                        ("enabled", JsonValue::Bool(*on)),
+                        (
+                            "maxTouchPoints",
+                            JsonValue::Number(if *on { 5.0 } else { 1.0 }),
+                        ),
+                    ]),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub fn capture_screenshot(

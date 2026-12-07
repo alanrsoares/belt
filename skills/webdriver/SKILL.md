@@ -82,11 +82,17 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 - `record speed <x>` — From here on, the video plays at `x` times real speed (`4` for a slow wait, `1` to go back). Captions and waits keep real time in the browser; only the video is shorter.
 - `if <loc> <step>` — Run the step only if the element is visible now. It checks once and does not wait. A skipped step prints `ok skipped: …`. Quote a locator that has spaces.
 - `unless <loc> <step>` — Run the step only if the element is not visible now: `unless "role=button:Import…" click role=button:Review` opens a folded panel and leaves an open one alone.
-- `caption [text] [top|bottom] [duration|auto]` — Show a caption over the page (for `record`). It stays until the next caption, or for `duration`. `bottom` is the default; `top` puts it under the header instead. The place is restored after `goto` and `reload`, with the text. `auto` shows it for its reading time (about 200 words a minute, at least 1.5s), and a recording waits that long at 1x, so you need no `wait` after it. `caption` with no text clears it. The next argument is always the text, so `caption close` shows "close" and `caption top` shows "top". `goto` and `reload` show it again; a navigation from a click does not. A timed caption keeps real time, so after `record speed 4` it shows for a quarter as long in the video; use `auto` to keep it at 1x.
+- `caption [text] [top|bottom] [--say <words>] [duration|auto]` — Show a caption over the page (for `record`). The options come in any order. `--say` gives the voice other words than the screen shows: `caption "v5 ships" --say "version five ships" auto`. It stays until the next caption, or for `duration`. `bottom` is the default; `top` puts it under the header instead. The place is restored after `goto` and `reload`, with the text. `auto` shows it for its reading time (about 200 words a minute, at least 1.5s), and a recording waits that long at 1x, so you need no `wait` after it. `caption` with no text clears it. The next argument is always the text, so `caption close` shows "close" and `caption top` shows "top". `goto` and `reload` show it again; a navigation from a click does not. A timed caption keeps real time, so after `record speed 4` it shows for a quarter as long in the video; use `auto` to keep it at 1x.
 - `highlight <loc> [duration]` — Draw a ring around the element for `duration` (default `1s`). A recording waits that long at 1x, so the viewer sees the target before the next step.
 - `scroll <loc> [--over 600ms]` — Ease the element to the centre of the viewport, including an inner scroll pane. `--over 0` jumps.
 - `zoom <loc> [scale] [--over 600ms]` — Ease a zoom onto the element (scale 1 to 4, default 2): scroll it to centre, then scale the page. The caption and the cursor stay screen-sized. A zoom already in progress eases back to 1 first. `zoom out [--over 600ms]` eases back to 1.
 - `scene <title> [cut|fade|dissolve|wipe|slide|card] [left|right|up|down] [--over 500ms]` — Arm a scene entrance. The title is the chapter. The next `goto` or `reload` plays it and cuts the load out of the video. Any other step plays it on this page, where a wipe, slide or dissolve dips through black. The first scene fades up from black. `fade` is the default. `wipe` and `slide` default to `left`. `card` holds the title, then fades into the page.
+- `expect-text <loc> <text> [timeout]` — Wait until the element's visible text contains the text (spaces collapsed, case kept). A miss fails the step and quotes what the element reads.
+- `expect-count <loc> <n> [timeout]` — Wait until exactly `n` visible elements match. `0` checks that none show. Not for `ref=`.
+- `select <loc> <option>` — Choose a native `<select>` option by its value or label, firing `input` and `change`. The locator may name the select, its `<label>`, or a box that holds it. Prints the label chosen.
+- `check <loc>` — Click a checkbox, radio or `aria-checked` switch (or its label) when it is not checked, then confirm it changed. A hidden styled input fails the visibility check: name its label.
+- `uncheck <loc>` — The same, to clear it. A radio cannot be cleared by a click.
+- `emulate <what> <value>` — Override what the page sees for the rest of the run: `color-scheme light|dark`, `reduced-motion reduce|no-preference`, `user-agent <text>`, `geolocation <lat> <lon>` (the permission is granted), `touch on|off`.
 - `close` — End the run (useful in `--repl`).
 
 ## Options
@@ -104,8 +110,11 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 - `--repl, -` — Stream commands from stdin, one per line.
 - `--keep-going` — Continue after a failed step.
 - `--end-marker <text>` — In `--repl`, print the text on its own line after each command.
+- `--dry-run` — Run the script with `record` steps skipped and no speech, so a walkthrough's locators and flow check in seconds. Scenes, zooms and captions still play on the page.
+- `--init-script <file>` — Run the JavaScript in every new document, before the page's own scripts. Repeatable. The DOM is not built yet, so wait for `DOMContentLoaded` to touch it. See [Every page](#every-page).
 - `--narrate` — Speak each caption shown while recording, and mix the speech into the video. Uses `say` on macOS, `espeak-ng` elsewhere. See [Narration](#narration).
 - `--tts <backend>` — Narrate with `say`, `espeak`, `yappr` or `elevenlabs`. Each takes `:voice` (`say:Samantha`, `yappr:af_sky`, `elevenlabs:<voice_id>`). Any other value is a command with `{out}` for the WAV file to write, and `{text}` for the text (without `{text}`, the text goes to stdin). It runs without a shell.
+- `--tts-refresh` — Make the run's speech again instead of reading the cache, for a change the cache key cannot see (yappr's engine, a server-side voice setting).
 - `--headed` — Show the browser window.
 - `-q, --quiet` — Print only steps that carry a payload.
 - `-v, --verbose` — Step numbers and timings.
@@ -127,11 +136,27 @@ belt webdriver --webgl \
 
 If Chrome's GPU process dies, `getContext("webgl")` returns null and can stay null for minutes, including on `about:blank` and a fresh profile. Belt prints the `gl_factory` and `Exiting GPU process` lines as `warn` when Chrome writes them, and `console --errors` keeps them.
 
+## Every page
+
+`--init-script` runs before the page builds its DOM, on every `goto`, `reload` and link. To hide dev-only chrome in each scene of a recording, wait for the DOM:
+
+```js
+// hide-devtools.js
+addEventListener("DOMContentLoaded", () =>
+  document.head.insertAdjacentHTML("beforeend",
+    "<style>.tsqd-open-btn-container{display:none!important}</style>"));
+```
+
+```sh
+belt webdriver --init-script hide-devtools.js -f walkthrough.wd
+```
+
 ## Narration
 
 With `--narrate` or `--tts`, a caption shown while recording is spoken. The step waits until the speech ends (plus 0.25s), with the video at 1x, so the voice and the captions always match. A timed or `auto` caption stays up at least as long as its speech.
 
 - All the speech is made before the browser starts, so a broken backend fails early. Clips are cached in `~/.local/share/belt/webdriver/tts/`, by backend and text, so a re-run speaks only the captions that changed. A caption made later (for example in `--repl`) is cut out of the video while its speech is made.
+- `--dry-run` checks a narrated script without the voice or the video. Fix every `err` there before the real take.
 - `yappr` is `elevenlabs` aimed at yappr's headless server (`$YAPPR_URL`, default `http://localhost:8000`), with Kokoro's `af_aoede` voice unless you give one (`yappr:af_sky`). Start it with `bun run serve` in yappr.
 - `elevenlabs` calls `POST $ELEVENLABS_URL/v1/text-to-speech/<voice_id>?output_format=pcm_24000` (default URL `https://api.elevenlabs.io`), with `$ELEVENLABS_API_KEY` as `xi-api-key` when it is set, and `$ELEVENLABS_MODEL` (default `eleven_multilingual_v2`). Any server with the same API works. `curl` sends the request, and the key goes to it on stdin, not in its arguments.
 - A `.gif` has no sound: the narration is dropped, with a `warn`.
