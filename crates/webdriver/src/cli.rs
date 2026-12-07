@@ -344,8 +344,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     expect-count <loc> <n> [t]     Wait until exactly n visible elements match (0: none), else fail
     select <loc> <option>          Choose a native <select> option by label or value
     check / uncheck <loc>          Click a checkbox, radio or switch (or its label) into that state
-    storage set <k> <v> | clear [prefix]
-                                   localStorage change, run before the page's scripts at the next goto/reload
+    storage set <k> <v>|clear [p]  Change localStorage before the page's scripts at the next goto/reload
     emulate <what> <value>         color-scheme, reduced-motion, user-agent, geolocation <lat> <lon>, touch
     {}                          End the run (useful in --repl)
 
