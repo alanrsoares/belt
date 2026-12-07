@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.0](https://github.com/alanrsoares/belt/compare/local-common-v0.5.0...local-common-v0.6.0) (2026-12-07)
+
+
+### Features
+
+* **webdriver:** add QA verbs, dry-run and --say ([#56](https://github.com/alanrsoares/belt/issues/56)) ([9123762](https://github.com/alanrsoares/belt/commit/9123762c6220dbaf6a39b57ab1be4c1036710379))
+
+
+### Bug Fixes
+
+* **local-common:** keep kill errors off stderr ([9123762](https://github.com/alanrsoares/belt/commit/9123762c6220dbaf6a39b57ab1be4c1036710379))
+* **webdriver:** show a card scene's title across a goto ([9123762](https://github.com/alanrsoares/belt/commit/9123762c6220dbaf6a39b57ab1be4c1036710379))
+
 ## [0.5.0](https://github.com/alanrsoares/belt/compare/local-common-v0.4.1...local-common-v0.5.0) (2026-12-07)
 
 

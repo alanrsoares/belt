@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.8.2](https://github.com/alanrsoares/belt/compare/fanout-v0.8.1...fanout-v0.8.2) (2026-12-07)
+
 ## [0.8.1](https://github.com/alanrsoares/belt/compare/fanout-v0.8.0...fanout-v0.8.1) (2026-12-07)
 
 

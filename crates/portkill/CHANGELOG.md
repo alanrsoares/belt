@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.7.1](https://github.com/alanrsoares/belt/compare/portkill-v0.7.0...portkill-v0.7.1) (2026-12-07)
+
 ## [0.7.0](https://github.com/alanrsoares/belt/compare/portkill-v0.6.1...portkill-v0.7.0) (2026-12-07)
 
 
