@@ -1,5 +1,18 @@
 //! DSL grammar and step representation for browser automation.
 
+/// A `storage` step.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StorageOp {
+    Set {
+        key: String,
+        value: String,
+    },
+    /// Every key, or those that start with `prefix`.
+    Clear {
+        prefix: Option<String>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     Goto(String),
@@ -198,6 +211,9 @@ pub enum Step {
         on: bool,
     },
     Emulate(Emulation),
+    /// `localStorage` change for the next `goto` or `reload`, before the
+    /// page's own scripts run.
+    Storage(StorageOp),
     Close,
 }
 
@@ -253,6 +269,7 @@ impl Step {
             Step::Check { on: true, .. } => "check",
             Step::Check { .. } => "uncheck",
             Step::Emulate(_) => "emulate",
+            Step::Storage(_) => "storage",
             Step::Close => "close",
         }
     }
@@ -1248,6 +1265,26 @@ fn parse_marked(
                     on: tok == "check",
                 });
             }
+            "storage" => {
+                idx += 1;
+                let arg = |i: usize| tokens.get(i).filter(|_| !verb_at(i)).cloned();
+                let op = match tokens.get(idx).map(String::as_str) {
+                    Some("set") => {
+                        let (Some(key), Some(value)) = (arg(idx + 1), arg(idx + 2)) else {
+                            return Err("'storage set' requires <key> <value>".to_string());
+                        };
+                        idx += 3;
+                        StorageOp::Set { key, value }
+                    }
+                    Some("clear") => {
+                        let prefix = arg(idx + 1).filter(|p| !is_url(p));
+                        idx += 1 + usize::from(prefix.is_some());
+                        StorageOp::Clear { prefix }
+                    }
+                    _ => return Err("storage requires set <key> <value> or clear [prefix]".into()),
+                };
+                steps.push(Step::Storage(op));
+            }
             "emulate" => {
                 idx += 1;
                 let (emulation, used) = parse_emulation(&tokens[idx..])?;
@@ -1443,6 +1480,7 @@ const VERBS: &[&str] = &[
     "check",
     "uncheck",
     "emulate",
+    "storage",
     "close",
 ];
 
@@ -1886,6 +1924,29 @@ mod tests {
     fn a11y_is_a_verb() {
         let steps = parse_script("a11y\nurl", 1000).unwrap();
         assert_eq!(steps, vec![Step::A11y, Step::Url]);
+    }
+
+    #[test]
+    fn storage_sets_and_clears() {
+        let steps = parse_script(
+            "storage set layout '{\"a\":1}'\nstorage clear draft:\nstorage clear\nreload",
+            1000,
+        )
+        .unwrap();
+        assert_eq!(
+            steps[..3],
+            [
+                Step::Storage(StorageOp::Set {
+                    key: "layout".into(),
+                    value: "{\"a\":1}".into()
+                }),
+                Step::Storage(StorageOp::Clear {
+                    prefix: Some("draft:".into())
+                }),
+                Step::Storage(StorageOp::Clear { prefix: None }),
+            ]
+        );
+        assert!(parse_script("storage set k", 1000).is_err());
     }
 
     #[test]

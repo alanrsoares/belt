@@ -1,6 +1,6 @@
 //! Zero-dependency Chrome DevTools Protocol (CDP) WebSocket client.
 
-use crate::dsl::{reading_ms, Edge, Emulation, Entrance};
+use crate::dsl::{reading_ms, Edge, Emulation, Entrance, StorageOp};
 use crate::locator;
 use crate::record::{now_secs, Finished, Recorder};
 use local_common::{
@@ -331,6 +331,8 @@ pub struct CdpSession {
     scene: Option<ArmedScene>,
     /// Scenes already played. The first one fades up from black.
     scenes_shown: u32,
+    /// `storage` changes, as JavaScript, for the next `goto` or `reload`.
+    pending_storage: Vec<String>,
     /// CSS media features set by `emulate`; Chrome replaces them all per call.
     media: Vec<(String, String)>,
 }
@@ -460,6 +462,7 @@ impl CdpSession {
             gpu_notes: Arc::new(Mutex::new(Vec::new())),
             camera: 1.0,
             zoom_origin: None,
+            pending_storage: Vec::new(),
             scene: None,
             scenes_shown: 0,
             media: Vec::new(),
@@ -1474,11 +1477,18 @@ impl CdpSession {
     }
 
     fn navigate_raw(&mut self, url: &str, timeout_ms: u64) -> Result<(), String> {
+        let storage = self.arm_storage()?;
         let mut params = HashMap::new();
         params.insert("url".to_string(), JsonValue::String(url.to_string()));
-        self.call("Page.navigate", JsonValue::Object(params))?;
+        let navigated = self.call("Page.navigate", JsonValue::Object(params));
+        if let Err(e) = navigated {
+            self.disarm_storage(storage);
+            return Err(e);
+        }
 
         self.await_ready(timeout_ms);
+        // After the load: a reload can answer before its document exists.
+        self.disarm_storage(storage);
         // The new document has no camera transform.
         self.camera = 1.0;
         self.zoom_origin = None;
@@ -2011,8 +2021,15 @@ impl CdpSession {
     }
 
     fn reload_raw(&mut self, timeout_ms: u64) -> Result<(), String> {
-        self.call("Page.reload", JsonValue::Object(HashMap::new()))?;
+        let storage = self.arm_storage()?;
+        let reloaded = self.call("Page.reload", JsonValue::Object(HashMap::new()));
+        if let Err(e) = reloaded {
+            self.disarm_storage(storage);
+            return Err(e);
+        }
         self.await_ready(timeout_ms);
+        // After the load: a reload can answer before its document exists.
+        self.disarm_storage(storage);
         self.camera = 1.0;
         self.zoom_origin = None;
         self.restore_overlays()
@@ -2316,6 +2333,44 @@ impl CdpSession {
 
     /// Run `source` in every new document, before the page's own scripts.
     /// Returns the script's id.
+    /// Queue a `localStorage` change for the next `goto` or `reload`.
+    pub fn queue_storage(&mut self, op: &StorageOp) {
+        let q = |s: &str| JsonValue::String(s.to_string()).to_json_string();
+        self.pending_storage.push(match op {
+            StorageOp::Set { key, value } => format!("localStorage.setItem({}, {});", q(key), q(value)),
+            StorageOp::Clear { prefix: None } => "localStorage.clear();".to_string(),
+            StorageOp::Clear { prefix: Some(p) } => format!(
+                "Object.keys(localStorage).filter(k => k.startsWith({})).forEach(k => localStorage.removeItem(k));",
+                q(p)
+            ),
+        });
+    }
+
+    /// Install the queued storage changes for the document about to load,
+    /// top frame only, before its scripts. Returns the script to remove.
+    fn arm_storage(&mut self) -> Result<Option<String>, String> {
+        if self.pending_storage.is_empty() {
+            return Ok(None);
+        }
+        let body = std::mem::take(&mut self.pending_storage).join(" ");
+        let id = self.add_init_script(&format!(
+            "if (window.top === window) {{ try {{ {body} }} catch (e) {{ console.error('storage: ' + e); }} }}"
+        ))?;
+        Ok(Some(id))
+    }
+
+    /// The changes apply once: a later navigation keeps what the page wrote.
+    fn disarm_storage(&mut self, id: Option<String>) {
+        if let Some(id) = id {
+            let mut p = HashMap::new();
+            p.insert("identifier".to_string(), JsonValue::String(id));
+            let _ = self.call(
+                "Page.removeScriptToEvaluateOnNewDocument",
+                JsonValue::Object(p),
+            );
+        }
+    }
+
     pub fn add_init_script(&mut self, source: &str) -> Result<String, String> {
         let mut params = HashMap::new();
         params.insert("source".to_string(), JsonValue::String(source.to_string()));

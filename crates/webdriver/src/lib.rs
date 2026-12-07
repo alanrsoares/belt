@@ -699,6 +699,10 @@ fn run_step(
             session.set_checked(selector, *on, opts.default_timeout_ms)?;
             Outcome::ok()
         }
+        Step::Storage(op) => {
+            session.queue_storage(op);
+            Outcome::with("applies at the next goto or reload")
+        }
         Step::Emulate(emulation) => {
             session.emulate(emulation)?;
             Outcome::ok()

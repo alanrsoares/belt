@@ -93,6 +93,7 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 - `select <loc> <option>` — Choose a native `<select>` option by its value or label, firing `input` and `change`. The locator may name the select, its `<label>`, or a box that holds it. Prints the label chosen.
 - `check <loc>` — Click a checkbox, radio or `aria-checked` switch (or its label) when it is not checked, then confirm it changed. A hidden styled input fails the visibility check: name its label.
 - `uncheck <loc>` — The same, to clear it. A radio cannot be cleared by a click.
+- `storage set <key> <value>` / `storage clear [prefix]` — Change `localStorage` for the next `goto` or `reload`, before the page's own scripts run, so an app boots with a known layout or without stale drafts. It applies once, in the top frame, on the origin that loads. A click that navigates does not apply it.
 - `emulate <what> <value>` — Override what the page sees for the rest of the run: `color-scheme light|dark`, `reduced-motion reduce|no-preference`, `user-agent <text>`, `geolocation <lat> <lon>` (the permission is granted), `touch on|off`.
 - `close` — End the run (useful in `--repl`).
 
