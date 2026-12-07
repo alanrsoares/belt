@@ -43,7 +43,11 @@ release assets, verifying the `.sha256` sidecar when the release carries one.
 Verification is best effort: it is skipped when there is no sidecar or when no
 working SHA-256 tool is available.
 
-- `--check` reports outdated tools without touching anything and exits `1`
-  when an update is available.
+| Flag      | Meaning                                                                  |
+| :-------- | :----------------------------------------------------------------------- |
+| `--check` | Report outdated tools without touching anything and exit `1` if outdated. |
+
+Environment variables:
+
 - `BELT_API_URL` overrides the release endpoint, like `install.sh`.
 - `GITHUB_TOKEN` lifts anonymous API rate limits.
