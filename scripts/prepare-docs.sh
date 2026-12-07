@@ -1,0 +1,90 @@
+#!/bin/sh
+# Sync SVG artwork from assets/ into apps/docs/static/ and generate
+# llms.txt + llms-full.txt from apps/docs/content/ before `zola build`.
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+DOCS="$ROOT/apps/docs"
+STATIC="$DOCS/static"
+CONTENT="$DOCS/content"
+BASE_URL="https://alanrsoares.github.io/belt"
+
+mkdir -p "$STATIC/icons"
+cp "$ROOT/assets/belt.svg" "$STATIC/belt.svg"
+cp "$ROOT/assets/icons/"*.svg "$STATIC/icons/"
+
+# Strip Zola TOML frontmatter (between leading +++ fences) and raw tags.
+strip_frontmatter() {
+  awk '
+    NR == 1 && $0 == "+++" { in_fm = 1; next }
+    in_fm && $0 == "+++" { in_fm = 0; next }
+    !in_fm {
+      gsub(/\{% raw %\}/, "")
+      gsub(/\{% endraw %\}/, "")
+      print
+    }
+  ' "$1"
+}
+
+fm_field() {
+  awk -v key="$2" '
+    NR == 1 && $0 == "+++" { in_fm = 1; next }
+    in_fm && $0 == "+++" { exit }
+    in_fm && $0 ~ "^" key " *= *\"" {
+      sub("^" key " *= *\"", "")
+      sub("\"$", "")
+      print
+      exit
+    }
+  ' "$1"
+}
+
+LLMS="$STATIC/llms.txt"
+LLMS_FULL="$STATIC/llms-full.txt"
+
+cat > "$LLMS" <<EOF
+# belt
+
+> Fast, zero-dependency Rust binaries for day-to-day developer workflows.
+
+Full concatenated documentation: $BASE_URL/llms-full.txt
+
+## Overview
+
+- [Install]($BASE_URL/install/): Install belt and its tools via Homebrew, shell installer, PowerShell, or cargo.
+
+## Tools
+EOF
+
+cat > "$LLMS_FULL" <<EOF
+# belt — Complete Documentation
+
+> Fast, zero-dependency Rust binaries for day-to-day developer workflows.
+> Source: $BASE_URL/
+
+EOF
+
+append_page() {
+  file="$1"
+  url_path="$2"
+  list_in_index="$3"
+  title=$(fm_field "$file" title)
+  desc=$(fm_field "$file" description)
+  if [ "$list_in_index" = "1" ]; then
+    printf '%s\n' "- [$title]($BASE_URL/$url_path): $desc" >> "$LLMS"
+  fi
+  printf '%s\n\n# %s\n\n> %s\n> URL: %s/%s\n\n' '---' "$title" "$desc" "$BASE_URL" "$url_path" >> "$LLMS_FULL"
+  strip_frontmatter "$file" >> "$LLMS_FULL"
+  printf '\n' >> "$LLMS_FULL"
+}
+
+append_page "$CONTENT/install.md" "install/" 0
+
+for tool in belt portkill jwt fanout webdriver pr; do
+  append_page "$CONTENT/tools/$tool.md" "tools/$tool/" 1
+done
+
+printf '\n## Guides\n' >> "$LLMS"
+for guide in ci-quality-gates mcp-browser-automation pr-media-attach; do
+  append_page "$CONTENT/guides/$guide.md" "guides/$guide/" 1
+done

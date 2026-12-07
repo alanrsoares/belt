@@ -104,24 +104,24 @@ hooks:
     git config core.hooksPath .githooks
 
 # ------------------------------------------------------------------------------
-# Docs site (apps/docs)
+# Docs site (apps/docs — Zola)
 # ------------------------------------------------------------------------------
 
-# Install docs site deps
-docs-install:
-    cd apps/docs && bun install
+# Sync assets and generate llms.txt / llms-full.txt
+docs-prepare:
+    ./scripts/prepare-docs.sh
 
-# Run the docs site locally at http://localhost:4321
-docs-dev:
-    cd apps/docs && bun run dev
+# Run the docs site locally at http://127.0.0.1:1111
+docs-dev: docs-prepare
+    cd apps/docs && zola serve
 
-# Build the static docs site into apps/docs/dist
-docs-build:
-    cd apps/docs && GITHUB_PAGES=true bun run build
+# Validate links and build the static docs site into apps/docs/public
+docs-check: docs-prepare
+    cd apps/docs && zola check && zola build
 
-# Preview the built docs site at http://localhost:4321/belt/ (same base as Pages)
-docs-preview:
-    cd apps/docs && GITHUB_PAGES=true bun run preview
+# Build the static docs site into apps/docs/public
+docs-build: docs-prepare
+    cd apps/docs && zola build
 
 # ------------------------------------------------------------------------------
 # Release

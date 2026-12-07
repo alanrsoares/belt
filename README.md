@@ -129,7 +129,7 @@ Tasks schedule longest-first (`test*` = 3, `*dashboard*`/`*ui*` = 2, `*:typechec
 ```
 belt/
 ├── apps/
-│   └── docs/           # Astro Starlight docs site (GitHub Pages)
+│   └── docs/           # Zola docs site (GitHub Pages)
 ├── crates/
 │   ├── local-common/   # shared paths, terminal, cli, json, base64, process
 │   └── <tool>/         # one binary crate per tool

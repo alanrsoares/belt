@@ -12,8 +12,8 @@
 
 [workspace]
 resolver = "2"
-# apps/docs is a Node project (Astro Starlight), not a crate — keep it out of
-# the workspace so `cargo` never tries to compile it.
+# apps/docs is a Zola site, not a crate — keep it out of the workspace so
+# `cargo` never tries to compile it.
 exclude = ["apps/docs"]
 members = [
     "crates/local-common",

@@ -1,0 +1,24 @@
+base_url = "https://alanrsoares.github.io/belt"
+title = "belt"
+description = "Fast, zero-dependency Rust binaries for day-to-day developer workflows."
+compile_sass = true
+build_search_index = true
+generate_feeds = false
+
+[markdown]
+smart_punctuation = false
+external_links_target_blank = false
+
+[markdown.highlighting]
+theme = "ayu-dark"
+
+[search]
+include_title = true
+include_description = true
+include_path = true
+include_content = true
+truncate_content_length = 120
+
+[extra]
+repo = "https://github.com/alanrsoares/belt"
+releases = "https://github.com/alanrsoares/belt/releases"

@@ -37,13 +37,14 @@ jobs:
 
   docs:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/docs
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.4'
-      - run: bun install --frozen-lockfile
-      - run: bun run check
+      - name: Install Zola
+        run: |
+          curl -fsSL https://github.com/getzola/zola/releases/download/v0.23.6/zola-v0.23.6-x86_64-unknown-linux-gnu.tar.gz \
+            | sudo tar -xz -C /usr/local/bin
+      - name: Prepare docs assets and llms.txt
+        run: ./scripts/prepare-docs.sh
+      - name: Check and build docs
+        working-directory: apps/docs
+        run: zola check && zola build

@@ -4,7 +4,7 @@
 use local_common::drift::{docs_page_long_flags, help_long_flags};
 use local_common::term::Colour;
 
-const PAGE: &str = include_str!("../../../apps/docs/src/content/docs/tools/webdriver.md");
+const PAGE: &str = include_str!("../../../apps/docs/content/tools/webdriver.md");
 
 fn help() -> String {
     let mut buf = Vec::new();
