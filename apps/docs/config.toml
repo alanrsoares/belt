@@ -17,7 +17,6 @@ include_title = true
 include_description = true
 include_path = true
 include_content = true
-truncate_content_length = 120
 
 [extra]
 repo = "https://github.com/alanrsoares/belt"

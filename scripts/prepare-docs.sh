@@ -13,14 +13,39 @@ mkdir -p "$STATIC/icons"
 cp "$ROOT/assets/belt.svg" "$STATIC/belt.svg"
 cp "$ROOT/assets/icons/"*.svg "$STATIC/icons/"
 
-# Strip Zola TOML frontmatter (between leading +++ fences) and raw tags.
+# Strip Zola TOML frontmatter (between leading +++ fences), raw tags, and
+# rewrite Zola internal `@/` links to published URLs outside fenced code blocks.
 strip_frontmatter() {
-  awk '
+  awk -v base="$BASE_URL" '
     NR == 1 && $0 == "+++" { in_fm = 1; next }
     in_fm && $0 == "+++" { in_fm = 0; next }
     !in_fm {
+      if ($0 ~ /^[ \t]*(```|~~~)/) {
+        in_code = !in_code
+      }
       gsub(/\{% raw %\}/, "")
       gsub(/\{% endraw %\}/, "")
+      if (!in_code) {
+        out = ""
+        line = $0
+        while (match(line, /\]\(@\/[^)#]+\.md(#[^)]*)?\)/)) {
+          prefix = substr(line, 1, RSTART - 1)
+          token = substr(line, RSTART, RLENGTH)
+          inner = substr(token, 5, length(token) - 5)
+          frag = ""
+          hash_pos = index(inner, "#")
+          if (hash_pos > 0) {
+            frag = substr(inner, hash_pos)
+            inner = substr(inner, 1, hash_pos - 1)
+          }
+          sub(/\/_index\.md$/, "/", inner)
+          sub(/^_index\.md$/, "", inner)
+          sub(/\.md$/, "/", inner)
+          out = out prefix "](" base "/" inner frag ")"
+          line = substr(line, RSTART + RLENGTH)
+        }
+        $0 = out line
+      }
       print
     }
   ' "$1"

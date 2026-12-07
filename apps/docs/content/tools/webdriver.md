@@ -40,12 +40,16 @@ e3  button    "Save"
 e4  button    "Sign out"
 
 $ belt webdriver --session app http://localhost:3000 \
-    fill 'ref=e2' 'me@example.com' \
-    click 'ref=e3' \
+    fill 'role=textbox:Email' 'me@example.com' \
+    click 'role=button:Save' \
     settle \
     screenshot saved.png
 saved.png
 ```
+
+Snapshot `ref=eN` handles live in memory for the current invocation (use `--repl`
+or `belt mcp` to reuse `ref=e2` across turns; use `role=...` or CSS selectors
+across separate CLI invocations).
 
 ## Options
 

@@ -12,9 +12,10 @@ just docs-build    # sync assets, generate llms.txt, and build into apps/docs/pu
 just docs-check    # validate internal links and build
 ```
 
-Or directly inside `apps/docs/`:
+Or directly inside `apps/docs/` (run `prepare-docs.sh` first to populate `apps/docs/static/` with the SVGs and `llms.txt` files):
 
 ```sh
+../../scripts/prepare-docs.sh
 zola serve
 zola check
 zola build

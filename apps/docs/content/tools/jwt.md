@@ -35,17 +35,25 @@ belt jwt -c exp,sub,roles <TOKEN>  # extract specific claim values
 
 ```text
 $ pbpaste | belt jwt
+● VALID (expires in 48m, epoch 1733534400)
+
 HEADER
-  { "alg": "RS256", "kid": "key-2026-01", "typ": "JWT" }
+{
+  "alg": "RS256",
+  "kid": "key-2026-01",
+  "typ": "JWT"
+}
 
 PAYLOAD
-  sub   usr_01J9K7P2M8
-  iss   https://auth.example.com
-  iat   1733530800  (12m ago)
-  exp   1733534400  (expires in 48m)
+{
+  "sub": "usr_01J9K7P2M8",
+  "iss": "https://auth.example.com",
+  "iat": 1733530800,
+  "exp": 1733534400
+}
 
 SIGNATURE
-  8a3f9c...41e2b0 (RS256, 256 bytes)
+SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
 ```
 
 ## Options

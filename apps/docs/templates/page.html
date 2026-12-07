@@ -74,20 +74,20 @@
       {{ page.content | safe }}
     </div>
 
-    {% if page.higher or page.lower %}
+    {% if page.lower or page.higher %}
     <nav class="pager" aria-label="Pagination">
-      {% if page.higher %}
-      <a class="pager-link" href="{{ page.higher.permalink }}">
+      {% if page.lower %}
+      <a class="pager-link" href="{{ page.lower.permalink }}">
         <span class="pager-dir">&larr; Previous</span>
-        <strong>{{ page.higher.title }}</strong>
+        <strong>{{ page.lower.title }}</strong>
       </a>
       {% else %}
       <span></span>
       {% endif %}
-      {% if page.lower %}
-      <a class="pager-link pager-next" href="{{ page.lower.permalink }}">
+      {% if page.higher %}
+      <a class="pager-link pager-next" href="{{ page.higher.permalink }}">
         <span class="pager-dir">Next &rarr;</span>
-        <strong>{{ page.lower.title }}</strong>
+        <strong>{{ page.higher.title }}</strong>
       </a>
       {% endif %}
     </nav>

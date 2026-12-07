@@ -37,7 +37,7 @@ inspecting the accessibility tree, and clicking elements takes milliseconds:
 2. `browser_snapshot` to list interactive elements (`e1 button "Sign in"`, `e2 textbox "Email"`)
 3. `browser_fill` with `{ "ref": "e2", "text": "dev@example.com" }`
 4. `browser_click` with `{ "ref": "e1" }`
-5. `browser_settle` to wait for network and DOM quiescence
+5. `browser_settle` to wait for network and DOM quiescence (requests open longer than 3 seconds are treated as long-polls and ignored, so if an action triggers a slow API call, wait explicitly for the expected page state or text before asserting)
 6. `browser_text` or `browser_url` to assert the resulting state
 
 ## 3. Escape hatch to one-shot `webdriver`

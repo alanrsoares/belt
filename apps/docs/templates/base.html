@@ -99,24 +99,41 @@
         if (index) return cb();
         if (loading) return;
         loading = true;
-        var s1 = document.createElement('script');
-        s1.src = "{{ get_url(path='elasticlunr.min.js') }}";
-        s1.onload = function () {
+        function fail(script) {
+          loading = false;
+          if (script && script.parentNode) script.parentNode.removeChild(script);
+          resultsEl.innerHTML = '<li class="search-empty">Failed to load search index. Try again.</li>';
+        }
+        function loadData() {
           var s2 = document.createElement('script');
           s2.src = "{{ get_url(path='search_index.en.js') }}";
           s2.onload = function () {
+            loading = false;
             index = elasticlunr.Index.load(window.searchIndex);
             cb();
           };
+          s2.onerror = function () { fail(s2); };
           document.head.appendChild(s2);
-        };
+        }
+        if (window.elasticlunr) {
+          loadData();
+          return;
+        }
+        var s1 = document.createElement('script');
+        s1.src = "{{ get_url(path='elasticlunr.min.js') }}";
+        s1.onload = loadData;
+        s1.onerror = function () { fail(s1); };
         document.head.appendChild(s1);
       }
 
       function renderSearch() {
         var q = input.value.trim();
         resultsEl.innerHTML = '';
-        if (!q || !index) return;
+        if (!q) return;
+        if (!index) {
+          loadIndex(renderSearch);
+          return;
+        }
         var hits = index.search(q, { expand: true }).slice(0, 8);
         if (!hits.length) {
           resultsEl.innerHTML = '<li class="search-empty">No matches for "' + q.replace(/</g, '&lt;') + '"</li>';

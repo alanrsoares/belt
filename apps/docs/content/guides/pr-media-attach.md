@@ -34,8 +34,8 @@ image link under `## Media` in the PR body:
 belt pr attach created.png
 ```
 
-To convert an `.mp4` screen recording into an inline GIF and post it as a PR
-comment (avoiding concurrent edits to the PR body):
+To convert an `.mp4` screen recording into an inline GIF (requires `ffmpeg` on
+`PATH`) and post it as a PR comment (avoiding concurrent edits to the PR body):
 
 ```sh
 belt pr attach demo.mp4 --mp4-to-gif --comment
@@ -48,6 +48,6 @@ belt pr --hud
 ```
 
 Safety guarantees built into `belt pr attach`:
-- Requires Git ≥ 2.42 (`git worktree add --orphan`) and an authenticated `gh` CLI.
+- Requires Git ≥ 2.42 (`git worktree add --orphan`) and an authenticated `gh` CLI (plus `ffmpeg` on `PATH` when using `--mp4-to-gif`).
 - Refuses to touch target branches that contain non-`pr-<n>-*` files.
-- Refuses to overwrite an existing asset path with different bytes.
+- Refuses to overwrite an existing regular file at the target path with different bytes (symlinks at that path are replaced).
