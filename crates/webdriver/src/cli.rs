@@ -36,6 +36,8 @@ pub struct CliOptions {
     pub dry_run: bool,
     /// JavaScript run in every new document, before the page's own scripts.
     pub init_scripts: Vec<String>,
+    /// Save a screenshot here at each caption: a contact sheet of the video.
+    pub frames: Option<String>,
 }
 
 pub enum Action {
@@ -73,6 +75,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
     let mut tts_refresh = false;
     let mut dry_run = false;
     let mut init_scripts = Vec::new();
+    let mut frames = None;
 
     let mut step_tokens = Vec::new();
     let mut has_args = false;
@@ -156,6 +159,13 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
             }
             "--dry-run" => {
                 dry_run = true;
+            }
+            "--frames" => {
+                frames = Some(
+                    cursor
+                        .require_value("--frames", inline)
+                        .map_err(|_| "--frames requires a directory".to_string())?,
+                );
             }
             "--init-script" => {
                 let path = cursor
@@ -248,6 +258,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
         tts_refresh,
         dry_run,
         init_scripts,
+        frames,
     })))
 }
 
@@ -356,6 +367,8 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         --keep-going            Continue after a failed step (default: stop)
         --end-marker TEXT       In --repl, print TEXT on its own line after each command
         --dry-run               Skip record steps and speech, to check a script fast
+        --frames <dir>          Save a PNG at each caption as it shows, zoom included: with
+                                --dry-run, a contact sheet of the video without recording
         --init-script <file>    Run the JavaScript in every new document, before the page's
                                 own scripts (repeatable)
         --narrate               Speak captions while recording (say on macOS, else espeak-ng)

@@ -113,6 +113,7 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 - `--keep-going` — Continue after a failed step.
 - `--end-marker <text>` — In `--repl`, print the text on its own line after each command.
 - `--dry-run` — Run the script with `record` steps skipped and no speech, so a walkthrough's locators and flow check in seconds. Scenes, zooms and captions still play on the page.
+- `--frames <dir>` — Save a PNG at each caption as it shows, with any zoom applied, named `<step>-<first words>.png`. With `--dry-run` it is a contact sheet of the video in seconds: check that each caption plays over the right state before recording.
 - `--init-script <file>` — Run the JavaScript in every new document, before the page's own scripts. Repeatable. The DOM is not built yet, so wait for `DOMContentLoaded` to touch it. See [Every page](#every-page).
 - `--narrate` — Speak each caption shown while recording, and mix the speech into the video. Uses `say` on macOS, `espeak-ng` elsewhere. See [Narration](#narration).
 - `--tts <backend>` — Narrate with `say`, `espeak`, `yappr` or `elevenlabs`. Each takes `:voice` (`say:Samantha`, `yappr:af_sky`, `elevenlabs:<voice_id>`). Any other value is a command with `{out}` for the WAV file to write, and `{text}` for the text (without `{text}`, the text goes to stdin). It runs without a shell.

@@ -452,8 +452,16 @@ fn run_step(
                 0
             };
             session.caption(text, shown, clip.map(|c| c.path), *top)?;
+            // Before the hold: a timed caption may be gone after it.
+            let frame = match &opts.frames {
+                Some(dir) if !text.is_empty() => Some(save_frame(session, dir, step_num, text)?),
+                _ => None,
+            };
             session.hold(if *hold { shown.max(spoken) } else { spoken })?;
-            Outcome::ok()
+            match frame {
+                Some(path) => Outcome::with(linked(c, &path)),
+                None => Outcome::ok(),
+            }
         }
         Step::Highlight {
             selector,
@@ -945,6 +953,31 @@ fn render_console(entries: &[ConsoleEntry], mode: ConsoleMode) -> RenderedConsol
     }
 }
 
+/// Screenshot for `--frames`: `<dir>/<step>-<first words>.png`, sorted in
+/// script order.
+fn save_frame(
+    session: &mut CdpSession,
+    dir: &str,
+    step: usize,
+    text: &str,
+) -> Result<String, String> {
+    let slug: Vec<String> = text
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .take(6)
+        .map(str::to_lowercase)
+        .collect();
+    fs::create_dir_all(dir).map_err(|e| format!("failed to create '{dir}': {e}"))?;
+    let path = format!(
+        "{}/{step:03}-{}.png",
+        dir.trim_end_matches('/'),
+        slug.join("-")
+    );
+    let png = session.capture_screenshot(false, None)?;
+    fs::write(&path, png).map_err(|e| format!("failed to save frame '{path}': {e}"))?;
+    Ok(path)
+}
+
 /// The file in a session's profile that keeps its last `viewport`.
 fn viewport_file(session: &str) -> Option<std::path::PathBuf> {
     browser::resolve_session_path(session)
@@ -1114,6 +1147,7 @@ mod tests {
             tts_refresh: false,
             dry_run: false,
             init_scripts: Vec::new(),
+            frames: None,
         };
 
         let mut step_num = 0;
