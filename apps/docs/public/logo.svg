@@ -1,40 +1,68 @@
-<!-- Compact square mark for the docs site header and favicon: the belt
-     buckle from assets/belt.svg, cropped to a square so it stays legible
-     at nav height. The full illustration lives in assets/ and README. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="48 60 120 120" role="img" aria-labelledby="belt-logo-title">
+<!-- Compact square mark for the docs site header and favicon: saddle-leather
+     strap, brushed-steel & brass buckle, keeper loop, and brass grommet.
+     Matches assets/icons/belt.svg. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" fill="none" role="img" aria-labelledby="belt-logo-title">
   <title id="belt-logo-title">belt</title>
-  <desc>Brushed-steel belt buckle with a brass chamfer and prong.</desc>
+  <desc>Saddle-leather belt strap with a brushed-steel and brass buckle, keeper loop, and brass grommet hole.</desc>
   <defs>
-    <linearGradient id="steel-v" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#F1F5F9" />
+    <linearGradient id="belt-leather" x1="0" y1="34" x2="0" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D4693D" />
+      <stop offset="25%" stop-color="#A6441E" />
+      <stop offset="78%" stop-color="#873314" />
+      <stop offset="100%" stop-color="#5A1E0A" />
+    </linearGradient>
+    <linearGradient id="belt-keeper" x1="0" y1="28" x2="0" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B84E26" />
+      <stop offset="50%" stop-color="#8A3516" />
+      <stop offset="100%" stop-color="#531C09" />
+    </linearGradient>
+    <linearGradient id="belt-steel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC" />
       <stop offset="35%" stop-color="#CBD5E1" />
       <stop offset="75%" stop-color="#64748B" />
       <stop offset="100%" stop-color="#334155" />
     </linearGradient>
-    <linearGradient id="brass" x1="0" y1="0" x2="1" y2="1">
+    <linearGradient id="belt-brass" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#FEF08A" />
       <stop offset="35%" stop-color="#E5A933" />
       <stop offset="75%" stop-color="#B47616" />
       <stop offset="100%" stop-color="#784B0A" />
     </linearGradient>
-    <linearGradient id="gunmetal" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="belt-gunmetal" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#475569" />
       <stop offset="50%" stop-color="#1E293B" />
       <stop offset="100%" stop-color="#0F172A" />
     </linearGradient>
+    <radialGradient id="belt-rivet" cx="35%" cy="30%" r="65%">
+      <stop offset="0%" stop-color="#FEF3C7" />
+      <stop offset="50%" stop-color="#D99B26" />
+      <stop offset="100%" stop-color="#6B4208" />
+    </radialGradient>
   </defs>
 
-  <!-- Outer brushed steel frame with an even-odd cutout -->
+  <path d="M 8 36 L 98 36 C 105 36, 112 45, 114 57 C 115 59, 115 61, 114 63 C 112 75, 105 84, 98 84 L 8 84 C 6 84, 5 82, 5 80 L 5 40 C 5 38, 6 36, 8 36 Z"
+        fill="url(#belt-leather)" stroke="#381307" stroke-width="2.6" stroke-linejoin="round" />
+  <path d="M 9 39 L 97 39 C 102 39, 107 45, 110 52"
+        stroke="#E8895E" stroke-width="1.6" stroke-linecap="round" opacity="0.7" />
+  <path d="M 9 44 L 96 44 C 101 44, 106 49, 108 55"
+        stroke="#F2CAA0" stroke-width="1.5" stroke-dasharray="4.5 3.5" stroke-linecap="round" opacity="0.85" />
+  <path d="M 9 76 L 96 76 C 101 76, 106 71, 108 65"
+        stroke="#F2CAA0" stroke-width="1.5" stroke-dasharray="4.5 3.5" stroke-linecap="round" opacity="0.85" />
+
+  <circle cx="99" cy="60" r="6.2" fill="url(#belt-brass)" stroke="#3D2605" stroke-width="1.5" />
+  <circle cx="99" cy="60" r="3" fill="#2A0E06" />
+
   <path fill-rule="evenodd"
-        d="M 74 80 L 140 80 C 148 80, 154 86, 154 94 L 154 146 C 154 154, 148 160, 140 160 L 74 160 C 66 160, 60 154, 60 146 L 60 94 C 60 86, 66 80, 74 80 Z
-           M 80 94 C 77 94, 75 96, 75 99 L 75 141 C 75 144, 77 146, 80 146 L 134 146 C 137 146, 139 144, 139 141 L 139 99 C 139 96, 137 94, 134 94 Z"
-        fill="url(#steel-v)" stroke="#0F172A" stroke-width="2.2" />
-  <!-- Inner brass chamfer accent -->
-  <rect x="67" y="87" width="80" height="66" rx="9" stroke="url(#brass)" stroke-width="2.2" opacity="0.85" />
-  <!-- Center pin bar -->
-  <rect x="92" y="88" width="9" height="64" rx="3" fill="url(#gunmetal)" stroke="#0F172A" stroke-width="1.6" />
-  <!-- Brass prong resting on the right edge -->
-  <path d="M 94 115 L 150 116 C 154 116, 156 118, 156 120 C 156 122, 154 124, 150 124 L 94 125 Z"
-        fill="url(#brass)" stroke="#3D2605" stroke-width="1.6" stroke-linejoin="round" />
-  <circle cx="96.5" cy="120" r="3" fill="#FEF08A" stroke="#3D2605" stroke-width="1.2" />
+        d="M 24 24 L 62 24 C 69 24, 74 29, 74 36 L 74 84 C 74 91, 69 96, 62 96 L 24 96 C 17 96, 12 91, 12 84 L 12 36 C 12 29, 17 24, 24 24 Z
+           M 28 36 C 25 36, 23 38, 23 41 L 23 79 C 23 82, 25 84, 28 84 L 58 84 C 61 84, 63 82, 63 79 L 63 41 C 63 38, 61 36, 58 36 Z"
+        fill="url(#belt-steel)" stroke="#0F172A" stroke-width="2.6" />
+  <rect x="17.5" y="29.5" width="51" height="61" rx="8" stroke="url(#belt-brass)" stroke-width="2" opacity="0.9" />
+  <rect x="31" y="31" width="8" height="58" rx="3" fill="url(#belt-gunmetal)" stroke="#0F172A" stroke-width="1.8" />
+  <path d="M 33 55.5 L 72 56.5 C 75.5 56.5, 77 58, 77 60 C 77 62, 75.5 63.5, 72 63.5 L 33 64.5 Z"
+        fill="url(#belt-brass)" stroke="#3D2605" stroke-width="1.8" stroke-linejoin="round" />
+  <circle cx="35" cy="60" r="2.8" fill="#FEF08A" stroke="#3D2605" stroke-width="1.2" />
+
+  <rect x="78" y="31" width="12" height="58" rx="3.5" fill="url(#belt-keeper)" stroke="#381307" stroke-width="2.2" />
+  <circle cx="84" cy="43" r="2.6" fill="url(#belt-rivet)" stroke="#3D2605" stroke-width="1" />
+  <circle cx="84" cy="77" r="2.6" fill="url(#belt-rivet)" stroke="#3D2605" stroke-width="1" />
 </svg>
