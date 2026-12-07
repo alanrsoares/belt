@@ -1,6 +1,6 @@
 {
   "crates/belt": "0.7.1",
-  "crates/fanout": "0.8.0",
+  "crates/fanout": "0.8.1",
   "crates/jwt": "0.6.0",
   "crates/local-common": "0.5.0",
   "crates/portkill": "0.7.0",
