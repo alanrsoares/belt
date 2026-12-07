@@ -87,7 +87,7 @@ base_url="https://github.com/${REPO}/releases/download/${crate}-v#{version}"
 cat <<EOF
 class ${class_name} < Formula
   desc "${desc}"
-  homepage "https://github.com/${REPO}"
+  homepage "https://alanrsoares.github.io/belt/"
   version "${version}"
   license "MIT"
 EOF

@@ -27,13 +27,19 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
       # Tags created with GITHUB_TOKEN do not fire release.yml's tag trigger,
-      # so start it once per released crate.
+      # so start it once per released crate. When RELEASE_PLEASE_TOKEN (a PAT)
+      # is configured, the pushed tags already trigger release.yml directly.
       - name: Build and attach binaries
         if: ${{ steps.rp.outputs.releases_created == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          HAS_PAT: ${{ secrets.RELEASE_PLEASE_TOKEN != '' }}
           OUTPUTS: ${{ toJSON(steps.rp.outputs) }}
         run: |
+          if [ "$HAS_PAT" = "true" ]; then
+            echo "RELEASE_PLEASE_TOKEN is set; tags already trigger release.yml"
+            exit 0
+          fi
           printf '%s' "$OUTPUTS" |
             jq -r 'to_entries[] | select(.key | endswith("--tag_name")) | .value' |
             while IFS= read -r tag; do
