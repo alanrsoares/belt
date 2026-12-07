@@ -20,6 +20,7 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
     return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0;
   },
   // Labels come before `value`, so a filled field still matches its label.
+  // `placeholder` names an unlabelled field, as it does in Chrome's tree.
   name(el) {
     const text = (e) => ((e && e.textContent) || '').trim();
     const join = (els) => els.map(text).filter(Boolean).join(' ');
@@ -27,7 +28,8 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
     const v = el.getAttribute('aria-label') ||
       join(ids.map((id) => document.getElementById(id))) ||
       join(Array.from(el.labels || [])) ||
-      el.getAttribute('title') || el.getAttribute('alt') || el.value || el.textContent || '';
+      el.getAttribute('title') || el.getAttribute('alt') ||
+      el.getAttribute('placeholder') || el.value || el.textContent || '';
     // Accessible names collapse formatting whitespace, line breaks included.
     return String(v).replace(/\s+/g, ' ').trim().toLowerCase();
   },

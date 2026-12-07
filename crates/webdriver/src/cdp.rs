@@ -1690,11 +1690,7 @@ impl CdpSession {
             };
             if start.elapsed() >= timeout {
                 // A miss is usually followed by `snapshot`; name the likely targets now.
-                let hint = if reason.starts_with("no element matched") {
-                    self.near_misses(spec)
-                } else {
-                    String::new()
-                };
+                let hint = self.miss_hint(spec, &reason);
                 return Err(format!("{reason} after {timeout_ms}ms{hint}"));
             }
             let _ = self.idle(50);
@@ -1732,6 +1728,25 @@ impl CdpSession {
         self.release(&object_id);
         // A probe that failed says nothing about visibility.
         visible.map(|_| Err(format!("'{spec}' matched but is not visible")))
+    }
+
+    /// What to add to a locator miss: no page at all, the viewport for a
+    /// hidden match (a narrow window folds responsive layouts), or nodes
+    /// with a similar name.
+    fn miss_hint(&mut self, spec: &str, reason: &str) -> String {
+        if self.current_url().is_ok_and(|u| u == "about:blank") {
+            return "; no page loaded: give a URL or goto".to_string();
+        }
+        if reason.ends_with("is not visible") {
+            let size = self.evaluate("innerWidth + 'x' + innerHeight").ok();
+            return size
+                .and_then(|v| v.as_str().map(|s| format!("; viewport {s}")))
+                .unwrap_or_default();
+        }
+        if reason.starts_with("no element matched") {
+            return self.near_misses(spec);
+        }
+        String::new()
     }
 
     /// `; did you mean …` with up to three snapshot nodes that share a word
@@ -2809,9 +2824,17 @@ fn throw_if_exception(resp: &JsonValue) -> Result<(), String> {
 /// Roles worth listing by default: the things an agent can act on, plus the
 /// landmarks it needs to know where it is.
 /// Up to three nodes ranked by how many of the locator's words (3+ chars,
-/// any case) their name contains. Only the last `>>` part counts.
+/// any case) their name contains, then by the locator's role. Words come
+/// first: the wrong role with the right name is the usual miss (a
+/// `combobox` taken for a `button`). Only the last `>>` part counts.
 fn suggest<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
     let last = spec.rsplit(">>").next().unwrap_or(spec).trim();
+    let role = last.strip_prefix("role=").map(|r| {
+        r.split_once(':')
+            .map_or(r, |(r, _)| r)
+            .trim()
+            .to_lowercase()
+    });
     let text = last
         .strip_prefix("text=")
         .or_else(|| {
@@ -2825,12 +2848,13 @@ fn suggest<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.chars().count() >= 3)
         .collect();
-    let mut scored: Vec<(usize, &SnapshotNode)> = nodes
+    let mut scored: Vec<((usize, bool), &SnapshotNode)> = nodes
         .iter()
         .filter_map(|n| {
             let name = n.name.to_lowercase();
             let hits = words.iter().filter(|w| name.contains(*w)).count();
-            (hits > 0).then_some((hits, n))
+            let same_role = role.as_deref() == Some(n.role.as_str());
+            (hits > 0).then_some(((hits, same_role), n))
         })
         .collect();
     // Stable sort keeps reading order among equal scores.
@@ -2974,6 +2998,17 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(refs("role=button:Save changes now"), ["e3", "e2"]);
+        // Same words, so the locator's role breaks the tie.
+        assert_eq!(refs("role=link:save"), ["e2", "e3"]);
+        let combo = [
+            node("e4", "button", "Version"),
+            node("e5", "combobox", "PRODUCT_VERSION: Not set"),
+        ];
+        let picks: Vec<_> = suggest("role=button:Preview with PRODUCT_VERSION", &combo)
+            .iter()
+            .map(|n| n.reference.clone())
+            .collect();
+        assert_eq!(picks, ["e5", "e4"]);
         assert_eq!(refs("dialog >> text=save"), ["e2", "e3"]);
         assert!(refs("#go").is_empty());
     }

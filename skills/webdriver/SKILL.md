@@ -36,18 +36,18 @@ Any verb that takes a selector accepts a locator:
 | Locator | Meaning |
 | :--- | :--- |
 | `text=Some label` | Innermost element that contains the text |
-| `role=button:Save` | ARIA role and accessible name |
+| `role=button:Save` | ARIA role and accessible name (a `placeholder` names an unlabelled field) |
 | `sel=<css>` or bare CSS | CSS selector |
 | `ref=e7` | Handle from the last `snapshot` or `find` |
 | `a >> b` | Scope: find `a`, then `b` only inside it, e.g. `role=alertdialog >> role=button:Delete` when two buttons share a name. Chains (`a >> b >> c`); not for `ref=` |
 
-Actions retry until the element is present and visible, up to `--timeout`. When several elements match, an action that needs visibility uses the first visible one, so a hidden duplicate does not block it. `upload` does not need visibility and keeps the first match, even a hidden one. Do not add `wait-for` before every `click`. When no element matches, the error lists up to three snapshot nodes whose names share a word with the locator (`did you mean e12 button "Save changes"`), and their refs work at once. Clicks and typing use real browser input events, so React `onChange` fires.
+Actions retry until the element is present and visible, up to `--timeout`. When several elements match, an action that needs visibility uses the first visible one, so a hidden duplicate does not block it. `upload` does not need visibility and keeps the first match, even a hidden one. Do not add `wait-for` before every `click`. When no element matches, the error lists up to three snapshot nodes whose names share a word with the locator (`did you mean e12 button "Save changes"`), and their refs work at once. A miss on a blank tab says no page is loaded, and a match that is not visible names the viewport. Clicks and typing use real browser input events, so React `onChange` fires.
 
 ## Verbs
 
 - `goto <url>` — Navigate. The first URL argument is an implicit `goto`. If the page ends on another origin (a sign-in redirect), it prints `warn` with both origins: the session may have expired.
 - `reload` — Reload the current page.
-- `viewport <w> <h>` — Set the window size (`1440 900` or `1440x900`).
+- `viewport <w> <h>` — Set the window size (`1440 900` or `1440x900`). With `--session`, later runs of that session start at this size.
 - `wait-for <loc> [timeout]` — Wait until the element is visible and painted.
 - `wait-for-url <substr> [timeout]` — Wait until the URL contains the text (redirects).
 - `wait-for-hydration [quiet]` — Wait until the DOM stops changing (default `500ms`; alias: `settle`).
@@ -97,7 +97,7 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 
 ## Options
 
-- `-s, --session <name>` — Persistent profile: cookies (including HttpOnly), `localStorage`, `sessionStorage`, IndexedDB.
+- `-s, --session <name>` — Persistent profile: cookies (including HttpOnly), `localStorage`, `sessionStorage`, IndexedDB, and the last `viewport`. Not the open page: give a URL each run.
 - `--user-data-dir <dir>` — Custom browser profile directory.
 - `--list-sessions` — List stored session profiles and their sizes.
 - `--clear-session <name>` — Delete a stored session profile.
@@ -158,7 +158,7 @@ With `--narrate` or `--tts`, a caption shown while recording is spoken. The step
 - All the speech is made before the browser starts, so a broken backend fails early. Clips are cached in `~/.local/share/belt/webdriver/tts/`, by backend and text, so a re-run speaks only the captions that changed. A caption made later (for example in `--repl`) is cut out of the video while its speech is made.
 - `--dry-run` checks a narrated script without the voice or the video. Fix every `err` there before the real take.
 - `yappr` is `elevenlabs` aimed at yappr's headless server (`$YAPPR_URL`, default `http://localhost:8000`), with Kokoro's `af_aoede` voice unless you give one (`yappr:af_sky`). Start it with `bun run serve` in yappr.
-- `elevenlabs` calls `POST $ELEVENLABS_URL/v1/text-to-speech/<voice_id>?output_format=pcm_24000` (default URL `https://api.elevenlabs.io`), with `$ELEVENLABS_API_KEY` as `xi-api-key` when it is set, and `$ELEVENLABS_MODEL` (default `eleven_multilingual_v2`). Any server with the same API works. `curl` sends the request, and the key goes to it on stdin, not in its arguments.
+- `elevenlabs` calls `POST $ELEVENLABS_URL/v1/text-to-speech/<voice_id>?output_format=pcm_24000` (default URL `https://api.elevenlabs.io`), with `$ELEVENLABS_API_KEY` as `xi-api-key` when it is set, and `$ELEVENLABS_MODEL` (default `eleven_multilingual_v2`). Any server with the same API works. `curl` sends the request, and the key goes to it on stdin, not in its arguments. Two requests run at once, as smaller plans allow; set `$ELEVENLABS_CONCURRENCY` for more. A `429` or `5xx` is retried with backoff, honouring `Retry-After`. Every clip is fetched before the browser starts, and one that fails does not stop the others from caching.
 - A `.gif` has no sound: the narration is dropped, with a `warn`.
 
 ```sh

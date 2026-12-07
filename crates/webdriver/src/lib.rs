@@ -161,6 +161,14 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
         opts.webgl,
     )?;
     session.set_default_timeout(opts.default_timeout_ms);
+    // A session keeps its last `viewport`: Chrome's default window folds
+    // responsive apps into their narrow layout between runs.
+    if let Some((w, h)) = opts.session_name.as_deref().and_then(saved_viewport) {
+        if let Err(e) = session.set_viewport(w, h) {
+            instance.shutdown(&mut session);
+            return Err(format!("saved viewport {w}x{h}: {e}"));
+        }
+    }
     for source in &opts.init_scripts {
         if let Err(e) = session.add_init_script(source) {
             instance.shutdown(&mut session);
@@ -358,6 +366,9 @@ fn run_step(
         }
         Step::Viewport { width, height } => {
             session.set_viewport(*width, *height)?;
+            if let Some(name) = &opts.session_name {
+                save_viewport(name, *width, *height)?;
+            }
             Outcome::with(format!("{width}x{height}"))
         }
         Step::WaitFor {
@@ -919,6 +930,27 @@ fn render_console(entries: &[ConsoleEntry], mode: ConsoleMode) -> RenderedConsol
             if full { "entries" } else { "errors" }
         ),
     }
+}
+
+/// The file in a session's profile that keeps its last `viewport`.
+fn viewport_file(session: &str) -> Option<std::path::PathBuf> {
+    browser::resolve_session_path(session)
+        .ok()
+        .map(|d| d.join("belt-viewport"))
+}
+
+fn saved_viewport(session: &str) -> Option<(u32, u32)> {
+    let text = fs::read_to_string(viewport_file(session)?).ok()?;
+    let (w, h) = text.trim().split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+fn save_viewport(session: &str, width: u32, height: u32) -> Result<(), String> {
+    let Some(path) = viewport_file(session) else {
+        return Ok(());
+    };
+    fs::write(&path, format!("{width}x{height}"))
+        .map_err(|e| format!("failed to save the viewport to '{}': {e}", path.display()))
 }
 
 /// `eval` output capped at `EVAL_LIMIT`, naming how much was cut.
