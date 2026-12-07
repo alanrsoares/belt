@@ -4,6 +4,7 @@
 //! own timestamp and the ffconcat list gives it an exact on-screen duration.
 //! A static page costs one frame however long it sits there.
 
+use local_common::json::{self, JsonValue};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -65,7 +66,13 @@ pub struct Finished {
 
 impl Recorder {
     pub fn start(out: &str) -> Result<Self, String> {
-        let dir = PathBuf::from(format!("{out}.frames"));
+        Self::start_in(PathBuf::from(format!("{out}.frames")), out)
+    }
+
+    /// Record into `dir`, emptied first; `out` names the video for `finish`.
+    pub fn start_in(dir: PathBuf, out: &str) -> Result<Self, String> {
+        // Absolute: the concat list may sit in another folder than the frames.
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
         // Frames from an earlier run would otherwise mix into this one.
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)
@@ -228,18 +235,15 @@ impl Recorder {
             .collect()
     }
 
-    pub fn finish(self) -> Result<Finished, String> {
+    /// The recording as a [`Take`]: kept frames with their video durations,
+    /// and cues and chapters on the video clock. Nothing is encoded.
+    pub fn seal(self) -> Result<Take, String> {
         if let Some(e) = self.error {
             return Err(format!(
                 "recording dropped a frame (frames kept in '{}'): {e}",
                 self.dir.display()
             ));
         }
-        if self.stamps.is_empty() {
-            let _ = fs::remove_dir_all(&self.dir);
-            return Err("recording captured no frames".to_string());
-        }
-        let list = self.dir.join("frames.ffconcat");
         let now = now_secs();
         let frames = self.kept_frames();
         if frames.is_empty() {
@@ -248,143 +252,324 @@ impl Recorder {
         }
         let times: Vec<f64> = frames.iter().map(|(_, t)| *t).collect();
         let end = self.at(now);
-        fs::write(&list, concat_list(&frames, end))
-            .map_err(|e| format!("failed to write '{}': {e}", list.display()))?;
         let len = grid_len(&times, end);
-
-        let cues = self.timed_cues(now, len);
-        let vtt = Path::new(&self.out).with_extension("vtt");
-        let subtitles = if cues.is_empty() {
-            None
-        } else {
-            fs::write(&vtt, webvtt(&cues))
-                .map_err(|e| format!("failed to write '{}': {e}", vtt.display()))?;
-            Some(vtt.display().to_string())
-        };
-        // A caption-free take replaces the old one's subtitles too, once it succeeds.
-        let drop_stale_vtt = || {
-            if subtitles.is_none() {
-                let _ = fs::remove_file(&vtt);
-            }
-        };
-        let narrated: Vec<(f64, &Path)> = cues
-            .iter()
-            .filter_map(|(s, _, c)| Some((*s, c.audio.as_deref()?)))
+        let entries = concat_entries(&frames, end)
+            .into_iter()
+            .map(|(i, d)| (frame_name(i), d))
             .collect();
-
-        let mut notes = Vec::new();
-        let frames = |notes: Vec<String>| Finished {
-            path: self.dir.display().to_string(),
-            encoded: false,
-            subtitles: subtitles.clone(),
-            notes,
-        };
-        let Some(ext) = video_ext(&self.out) else {
-            if !narrated.is_empty() {
-                notes.push("narration not mixed: frames only".to_string());
-            }
-            drop_stale_vtt();
-            return Ok(frames(notes));
-        };
-        let gif = ext == "gif";
-
-        let mut cmd = Command::new("ffmpeg");
-        cmd.args([
-            "-y",
-            "-loglevel",
-            "error",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-        ])
-        .arg(&list);
-        let mut graph = video_filter(ext);
-        let mut inputs = 1;
-        let mut maps = vec!["[v]".to_string()];
-        if gif {
-            if !narrated.is_empty() {
-                notes.push("a GIF has no sound: narration dropped".to_string());
-            }
-        } else if !narrated.is_empty() {
-            let mut mix = String::new();
-            for (i, (at, wav)) in narrated.iter().enumerate() {
-                cmd.arg("-i").arg(wav);
-                let ms = (at * 1000.0).round() as u64;
-                graph.push_str(&format!(";[{inputs}:a]adelay={ms}:all=1[a{i}]"));
-                mix.push_str(&format!("[a{i}]"));
-                inputs += 1;
-            }
-            graph.push_str(&format!(
-                ";{mix}amix=inputs={}:normalize=0[aud]",
-                narrated.len()
-            ));
-            maps.push("[aud]".to_string());
-        }
-        // Soft subtitles and chapters, for containers that carry them.
-        if let (Some(vtt), false) = (&subtitles, gif) {
-            cmd.arg("-i").arg(vtt);
-            maps.push(format!("{inputs}:s"));
-            inputs += 1;
-        }
+        let cues = self
+            .timed_cues(now, len)
+            .into_iter()
+            .map(|(start, end, c)| TakeCue {
+                start,
+                end,
+                text: c.text.clone(),
+                audio: c.audio.clone(),
+            })
+            .collect();
         let t0 = self.origin();
-        let video = |t: f64| (self.at(t) - t0).clamp(0.0, len);
-        let scene_chapters: Vec<(f64, String)> = self
+        let chapters = self
             .chapters
             .iter()
-            .map(|(t, title)| (video(*t), title.clone()))
+            .map(|(t, title)| ((self.at(*t) - t0).clamp(0.0, len), title.clone()))
             .collect();
-        let marks: Vec<(f64, String)> = if scene_chapters.is_empty() {
-            cues.iter().map(|(s, _, c)| (*s, c.text.clone())).collect()
-        } else {
-            scene_chapters
-        };
-        let chapters = matches!(ext, "mp4" | "mov" | "mkv") && !marks.is_empty();
-        if chapters {
-            let meta = self.dir.join("chapters.ffmeta");
-            fs::write(&meta, ffmetadata(&marks, len))
-                .map_err(|e| format!("failed to write '{}': {e}", meta.display()))?;
-            cmd.args(["-f", "ffmetadata", "-i"]).arg(&meta);
-            cmd.args(["-map_chapters", &inputs.to_string()]);
-        }
-        cmd.args(["-filter_complex", &graph]);
-        for m in &maps {
-            cmd.args(["-map", m]);
-        }
-        if self.crf.is_some() && !matches!(ext, "mp4" | "mov") {
-            return Err("crf applies to an mp4 or mov recording".to_string());
-        }
-        cmd.args(codecs(ext, self.crf));
-        // ffmpeg gives the final list entry the previous entry's duration, so
-        // trim to the true length; this also stops a long last narration.
-        cmd.args(["-t", &format!("{len:.2}")]).arg(&self.out);
+        Ok(Take {
+            dir: self.dir,
+            entries,
+            len,
+            cues,
+            chapters,
+        })
+    }
 
-        match cmd.output() {
-            Ok(o) if o.status.success() => {
-                let _ = fs::remove_dir_all(&self.dir);
-                drop_stale_vtt();
-                Ok(Finished {
-                    path: self.out,
-                    encoded: true,
-                    subtitles,
-                    notes,
-                })
-            }
-            Ok(o) => Err(format!(
-                "ffmpeg failed (frames kept in '{}'): {}",
-                self.dir.display(),
-                String::from_utf8_lossy(&o.stderr).trim()
-            )),
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                if !narrated.is_empty() {
-                    notes.push("narration not mixed: no ffmpeg".to_string());
-                }
-                drop_stale_vtt();
-                Ok(frames(notes))
-            }
-            Err(e) => Err(format!("failed to run ffmpeg: {e}")),
+    pub fn finish(self) -> Result<Finished, String> {
+        let out = self.out.clone();
+        let crf = self.crf;
+        let take = self.seal()?;
+        let done = encode(&out, &take.dir, &take.absolute(), crf)?;
+        if done.encoded {
+            let _ = fs::remove_dir_all(&take.dir);
         }
+        Ok(done)
+    }
+}
+
+/// A sealed recording: frame files in `dir` with the seconds each shows,
+/// and captions and chapters in seconds from its start.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Take {
+    pub dir: PathBuf,
+    /// `(file, seconds)`. A file name inside `dir`, or an absolute path.
+    pub entries: Vec<(String, f64)>,
+    pub len: f64,
+    pub cues: Vec<TakeCue>,
+    pub chapters: Vec<(f64, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TakeCue {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+    pub audio: Option<PathBuf>,
+}
+
+impl Take {
+    /// The same take with every frame as an absolute path.
+    fn absolute(&self) -> Take {
+        let mut t = self.clone();
+        for (file, _) in &mut t.entries {
+            *file = self.dir.join(&*file).display().to_string();
+        }
+        t
+    }
+
+    fn file(&self, entry: Option<&(String, f64)>) -> Option<PathBuf> {
+        entry.map(|(f, _)| self.dir.join(f))
+    }
+
+    pub fn first_frame(&self) -> Option<PathBuf> {
+        self.file(self.entries.first())
+    }
+
+    pub fn last_frame(&self) -> Option<PathBuf> {
+        self.file(self.entries.last())
+    }
+
+    /// `take.json` in `dir`, with `hash` naming what made it.
+    pub fn save(&self, hash: &str) -> Result<(), String> {
+        let num = JsonValue::Number;
+        let text = |s: &str| JsonValue::String(s.to_string());
+        let obj = |pairs: Vec<(&str, JsonValue)>| {
+            JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        };
+        let doc = obj(vec![
+            ("hash", text(hash)),
+            ("len", num(self.len)),
+            (
+                "entries",
+                JsonValue::Array(
+                    self.entries
+                        .iter()
+                        .map(|(f, d)| JsonValue::Array(vec![text(f), num(*d)]))
+                        .collect(),
+                ),
+            ),
+            (
+                "cues",
+                JsonValue::Array(
+                    self.cues
+                        .iter()
+                        .map(|c| {
+                            obj(vec![
+                                ("start", num(c.start)),
+                                ("end", num(c.end)),
+                                ("text", text(&c.text)),
+                                (
+                                    "audio",
+                                    c.audio.as_ref().map_or(JsonValue::Null, |a| {
+                                        text(&a.display().to_string())
+                                    }),
+                                ),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "chapters",
+                JsonValue::Array(
+                    self.chapters
+                        .iter()
+                        .map(|(t, title)| JsonValue::Array(vec![num(*t), text(title)]))
+                        .collect(),
+                ),
+            ),
+        ]);
+        let path = self.dir.join("take.json");
+        fs::write(&path, doc.to_json_string())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))
+    }
+
+    /// The take saved in `dir` by [`Take::save`], if its hash is `hash` and
+    /// every frame is still there.
+    pub fn load(dir: &Path, hash: &str) -> Option<Take> {
+        let doc = json::parse(&fs::read_to_string(dir.join("take.json")).ok()?).ok()?;
+        if doc.get("hash")?.as_str()? != hash {
+            return None;
+        }
+        let pair = |v: &JsonValue| {
+            let a = v.as_array()?;
+            Some((a.first()?.clone(), a.get(1)?.clone()))
+        };
+        let mut entries = Vec::new();
+        for e in doc.get("entries")?.as_array()? {
+            let (f, d) = pair(e)?;
+            entries.push((f.as_str()?.to_string(), d.as_f64()?));
+        }
+        let mut cues = Vec::new();
+        for c in doc.get("cues")?.as_array()? {
+            cues.push(TakeCue {
+                start: c.get("start")?.as_f64()?,
+                end: c.get("end")?.as_f64()?,
+                text: c.get("text")?.as_str()?.to_string(),
+                audio: c.get("audio").and_then(|a| a.as_str()).map(PathBuf::from),
+            });
+        }
+        let mut chapters = Vec::new();
+        for c in doc.get("chapters")?.as_array()? {
+            let (t, title) = pair(c)?;
+            chapters.push((t.as_f64()?, title.as_str()?.to_string()));
+        }
+        let take = Take {
+            dir: dir.to_path_buf(),
+            entries,
+            len: doc.get("len")?.as_f64()?,
+            cues,
+            chapters,
+        };
+        let complete = !take.entries.is_empty()
+            && take.entries.iter().all(|(f, _)| dir.join(f).is_file())
+            && take
+                .cues
+                .iter()
+                .all(|c| c.audio.as_ref().is_none_or(|a| a.is_file()));
+        complete.then_some(take)
+    }
+}
+
+/// Encode `take` (frames as absolute paths) to `out`: video, narration,
+/// subtitles and chapters. The concat list and metadata go in `work`. With
+/// no ffmpeg or no video extension, the frames stay and `path` is `work`.
+fn encode(out: &str, work: &Path, take: &Take, crf: Option<u8>) -> Result<Finished, String> {
+    let list = work.join("frames.ffconcat");
+    fs::write(&list, ffconcat(&take.entries))
+        .map_err(|e| format!("failed to write '{}': {e}", list.display()))?;
+    let len = take.len;
+    let cues: Vec<(f64, f64, &TakeCue)> = take.cues.iter().map(|c| (c.start, c.end, c)).collect();
+    let vtt = Path::new(out).with_extension("vtt");
+    let subtitles = if cues.is_empty() {
+        None
+    } else {
+        fs::write(&vtt, webvtt(&cues))
+            .map_err(|e| format!("failed to write '{}': {e}", vtt.display()))?;
+        Some(vtt.display().to_string())
+    };
+    // A caption-free take replaces the old one's subtitles too, once it succeeds.
+    let drop_stale_vtt = || {
+        if subtitles.is_none() {
+            let _ = fs::remove_file(&vtt);
+        }
+    };
+    let narrated: Vec<(f64, &Path)> = cues
+        .iter()
+        .filter_map(|(s, _, c)| Some((*s, c.audio.as_deref()?)))
+        .collect();
+
+    let mut notes = Vec::new();
+    let frames = |notes: Vec<String>| Finished {
+        path: work.display().to_string(),
+        encoded: false,
+        subtitles: subtitles.clone(),
+        notes,
+    };
+    let Some(ext) = video_ext(out) else {
+        if !narrated.is_empty() {
+            notes.push("narration not mixed: frames only".to_string());
+        }
+        drop_stale_vtt();
+        return Ok(frames(notes));
+    };
+    let gif = ext == "gif";
+
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+    ])
+    .arg(&list);
+    let mut graph = video_filter(ext);
+    let mut inputs = 1;
+    let mut maps = vec!["[v]".to_string()];
+    if gif {
+        if !narrated.is_empty() {
+            notes.push("a GIF has no sound: narration dropped".to_string());
+        }
+    } else if !narrated.is_empty() {
+        let mut mix = String::new();
+        for (i, (at, wav)) in narrated.iter().enumerate() {
+            cmd.arg("-i").arg(wav);
+            let ms = (at * 1000.0).round() as u64;
+            graph.push_str(&format!(";[{inputs}:a]adelay={ms}:all=1[a{i}]"));
+            mix.push_str(&format!("[a{i}]"));
+            inputs += 1;
+        }
+        graph.push_str(&format!(
+            ";{mix}amix=inputs={}:normalize=0[aud]",
+            narrated.len()
+        ));
+        maps.push("[aud]".to_string());
+    }
+    // Soft subtitles and chapters, for containers that carry them.
+    if let (Some(vtt), false) = (&subtitles, gif) {
+        cmd.arg("-i").arg(vtt);
+        maps.push(format!("{inputs}:s"));
+        inputs += 1;
+    }
+    let marks: Vec<(f64, String)> = if take.chapters.is_empty() {
+        cues.iter().map(|(s, _, c)| (*s, c.text.clone())).collect()
+    } else {
+        take.chapters.clone()
+    };
+    let chapters = matches!(ext, "mp4" | "mov" | "mkv") && !marks.is_empty();
+    if chapters {
+        let meta = work.join("chapters.ffmeta");
+        fs::write(&meta, ffmetadata(&marks, len))
+            .map_err(|e| format!("failed to write '{}': {e}", meta.display()))?;
+        cmd.args(["-f", "ffmetadata", "-i"]).arg(&meta);
+        cmd.args(["-map_chapters", &inputs.to_string()]);
+    }
+    cmd.args(["-filter_complex", &graph]);
+    for m in &maps {
+        cmd.args(["-map", m]);
+    }
+    if crf.is_some() && !matches!(ext, "mp4" | "mov") {
+        return Err("crf applies to an mp4 or mov recording".to_string());
+    }
+    cmd.args(codecs(ext, crf));
+    // ffmpeg gives the final list entry the previous entry's duration, so
+    // trim to the true length; this also stops a long last narration.
+    cmd.args(["-t", &format!("{len:.2}")]).arg(out);
+
+    match cmd.output() {
+        Ok(o) if o.status.success() => {
+            drop_stale_vtt();
+            Ok(Finished {
+                path: out.to_string(),
+                encoded: true,
+                subtitles,
+                notes,
+            })
+        }
+        Ok(o) => Err(format!(
+            "ffmpeg failed (frames kept in '{}'): {}",
+            work.display(),
+            String::from_utf8_lossy(&o.stderr).trim()
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            if !narrated.is_empty() {
+                notes.push("narration not mixed: no ffmpeg".to_string());
+            }
+            drop_stale_vtt();
+            Ok(frames(notes))
+        }
+        Err(e) => Err(format!("failed to run ffmpeg: {e}")),
     }
 }
 
@@ -426,7 +611,7 @@ fn codecs(ext: &str, crf: Option<u8>) -> Vec<String> {
     }
 }
 
-fn webvtt(cues: &[(f64, f64, &Cue)]) -> String {
+fn webvtt(cues: &[(f64, f64, &TakeCue)]) -> String {
     let mut s = String::from("WEBVTT\n");
     for (start, end, c) in cues {
         // A blank line ends a cue and `-->` starts one; `&` and `<` are markup.
@@ -511,14 +696,13 @@ fn grid_len(stamps: &[f64], end: f64) -> f64 {
     tick(end).max(last) as f64 / FPS
 }
 
-/// Each frame shows until the next one, the last until `end`. Times snap to
-/// the FPS grid from absolute time (no drift), and a frame that owns no tick
-/// is dropped. The trailing repeat makes ffmpeg show the last frame at all.
-fn concat_list(frames: &[(usize, f64)], end: f64) -> String {
+/// Each frame shows until the next one, the last until `end`, as
+/// `(file index, seconds)`. Times snap to the FPS grid from absolute time
+/// (no drift), and a frame that owns no tick is dropped.
+fn concat_entries(frames: &[(usize, f64)], end: f64) -> Vec<(usize, f64)> {
     let stamps: Vec<f64> = frames.iter().map(|(_, t)| *t).collect();
     let tick = ticker(&stamps, end);
-    let mut s = String::from("ffconcat version 1.0\n");
-    let mut last = None;
+    let mut out = Vec::new();
     for (n, (file, t)) in frames.iter().enumerate() {
         let next = frames.get(n + 1).map(|(_, t)| *t).unwrap_or(end);
         let mut ticks = tick(next) - tick(*t);
@@ -527,18 +711,33 @@ fn concat_list(frames: &[(usize, f64)], end: f64) -> String {
             ticks = ticks.max(1);
         }
         if ticks > 0 {
-            s.push_str(&format!(
-                "file '{}'\nduration {:.2}\n",
-                frame_name(*file),
-                ticks as f64 / FPS
-            ));
-            last = Some(*file);
+            out.push((*file, ticks as f64 / FPS));
         }
     }
-    if let Some(i) = last {
-        s.push_str(&format!("file '{}'\n", frame_name(i)));
+    out
+}
+
+/// An ffconcat list. The trailing repeat makes ffmpeg show the last frame
+/// at all. Paths may be absolute; a `'` is escaped as ffconcat wants.
+fn ffconcat(entries: &[(String, f64)]) -> String {
+    let quote = |f: &str| f.replace('\'', "'\\''");
+    let mut s = String::from("ffconcat version 1.0\n");
+    for (file, d) in entries {
+        s.push_str(&format!("file '{}'\nduration {d:.2}\n", quote(file)));
+    }
+    if let Some((file, _)) = entries.last() {
+        s.push_str(&format!("file '{}'\n", quote(file)));
     }
     s
+}
+
+#[cfg(test)]
+fn concat_list(frames: &[(usize, f64)], end: f64) -> String {
+    let entries: Vec<(String, f64)> = concat_entries(frames, end)
+        .into_iter()
+        .map(|(i, d)| (frame_name(i), d))
+        .collect();
+    ffconcat(&entries)
 }
 
 #[cfg(test)]
@@ -640,8 +839,14 @@ mod tests {
                 (4.25, 4.75, "gone")
             ]
         );
+        let two = TakeCue {
+            start: cues[1].0,
+            end: cues[1].1,
+            text: cues[1].2.text.clone(),
+            audio: None,
+        };
         assert_eq!(
-            webvtt(&cues[1..2]),
+            webvtt(&[(two.start, two.end, &two)]),
             "WEBVTT\n\n00:00:03.000 --> 00:00:04.000\nTwo &amp; &lt;three>\n"
         );
         rec.discard();
