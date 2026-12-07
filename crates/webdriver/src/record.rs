@@ -654,9 +654,12 @@ mod tests {
         let vtt = out.with_extension("vtt");
         let take = |caption: bool| {
             let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
-            rec.add(now_secs(), Ok(vec![0xff]));
+            // Fixed times: two `now_secs()` calls can share a microsecond,
+            // which gives the cue no length and no subtitles.
+            let t = now_secs() - 10.0;
+            rec.add(t, Ok(vec![0xff]));
             if caption {
-                rec.cue(now_secs(), "hi", None, None);
+                rec.cue(t, "hi", Some(t + 1.0), None);
             }
             let done = rec.finish().unwrap();
             let _ = fs::remove_dir_all(&done.path);
