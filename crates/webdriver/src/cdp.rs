@@ -325,6 +325,8 @@ pub struct CdpSession {
     gpu_notes: Arc<Mutex<Vec<String>>>,
     /// Page scale. `1` means `body` has no camera transform.
     camera: f64,
+    /// Viewport point the camera scales about; `None` is the centre.
+    zoom_origin: Option<(f64, f64)>,
     /// A scene entrance waiting for the next `goto` or `reload`.
     scene: Option<ArmedScene>,
     /// Scenes already played. The first one fades up from black.
@@ -457,6 +459,7 @@ impl CdpSession {
             caption: None,
             gpu_notes: Arc::new(Mutex::new(Vec::new())),
             camera: 1.0,
+            zoom_origin: None,
             scene: None,
             scenes_shown: 0,
             media: Vec::new(),
@@ -815,6 +818,23 @@ impl CdpSession {
         }
         self.scroll_to(spec, sample_wait(over_ms, parts, phase), timeout_ms)?;
         phase += 1;
+        // A target the scroll could not centre (a side panel that does not
+        // scroll sideways) would leave the frame if scaled about the centre.
+        let at = self.evaluate(
+            "(() => { const e = document.__wdScroll && document.__wdScroll.el; \
+              if (!e || !e.isConnected) return null; const r = e.getBoundingClientRect(); \
+              return [r.left + r.width / 2, r.top + r.height / 2, innerWidth, innerHeight]; })()",
+        )?;
+        self.zoom_origin = match at
+            .as_array()
+            .map(|a| a.iter().filter_map(JsonValue::as_f64).collect::<Vec<_>>())
+        {
+            Some(v) if v.len() == 4 => Some((
+                zoom_origin(v[0], v[2], scale),
+                zoom_origin(v[1], v[3], scale),
+            )),
+            _ => None,
+        };
         self.ease_scale(scale, sample_wait(over_ms, parts, phase))
     }
 
@@ -997,7 +1017,7 @@ impl CdpSession {
               this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
               const end = read();
               ports.forEach((n, i) => n.scrollTo({ left: start[i][0], top: start[i][1], behavior: "instant" }));
-              doc.__wdScroll = { ports, start, end };
+              doc.__wdScroll = { ports, start, end, el: this };
             }"#,
         );
         self.release(&object_id);
@@ -1020,6 +1040,10 @@ impl CdpSession {
             1.0
         } else {
             scale
+        };
+        let (ox, oy) = match self.zoom_origin {
+            Some((x, y)) => (x.to_string(), y.to_string()),
+            None => ("innerWidth / 2".to_string(), "innerHeight / 2".to_string()),
         };
         let css = if self.camera == 1.0 {
             "null".to_string()
@@ -1055,8 +1079,8 @@ impl CdpSession {
                 }} \
                 body.setAttribute('data-wd-zoom', ''); \
               }} \
-              const x = window.scrollX + innerWidth / 2; \
-              const y = window.scrollY + innerHeight / 2; \
+              const x = window.scrollX + {ox}; \
+              const y = window.scrollY + {oy}; \
               body.style.transition = 'none'; \
               body.style.transformOrigin = x + 'px ' + y + 'px'; \
               body.style.transform = {css}; }})()"
@@ -1457,6 +1481,7 @@ impl CdpSession {
         self.await_ready(timeout_ms);
         // The new document has no camera transform.
         self.camera = 1.0;
+        self.zoom_origin = None;
         self.restore_overlays()
     }
 
@@ -1974,6 +1999,7 @@ impl CdpSession {
         self.call("Page.reload", JsonValue::Object(HashMap::new()))?;
         self.await_ready(timeout_ms);
         self.camera = 1.0;
+        self.zoom_origin = None;
         self.restore_overlays()
     }
 
@@ -2812,6 +2838,16 @@ fn suggest<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
     scored.into_iter().take(3).map(|(_, n)| n).collect()
 }
 
+/// Origin on one axis (viewport px) for scaling by `scale`, so the point at
+/// `at` lands as near the middle of `len` as it can. Kept within the
+/// viewport: any origin there keeps the scaled page over the whole frame.
+fn zoom_origin(at: f64, len: f64, scale: f64) -> f64 {
+    if scale <= 1.0 {
+        return len / 2.0;
+    }
+    ((at * scale - len / 2.0) / (scale - 1.0)).clamp(0.0, len)
+}
+
 fn is_interesting_role(role: &str) -> bool {
     matches!(
         role,
@@ -2902,6 +2938,20 @@ mod tests {
         assert_eq!(sample_wait(300, 500, 1), 1);
         assert_eq!(sample_wait(300, 500, 300), 1);
         assert_eq!(sample_wait(300, 500, 301), 0);
+    }
+
+    #[test]
+    fn zoom_origin_centres_the_target_without_leaving_the_frame() {
+        // Centred target: scale about the centre.
+        assert_eq!(zoom_origin(800.0, 1600.0, 2.0), 800.0);
+        // Off-centre target that fits: it lands in the middle.
+        let o = zoom_origin(600.0, 1600.0, 2.0);
+        assert_eq!(o + (600.0 - o) * 2.0, 800.0);
+        // #57: a side-panel target at x=1444 stays in frame at 1.6x.
+        let o = zoom_origin(1444.0, 1600.0, 1.6);
+        assert_eq!(o, 1600.0);
+        let lands = o + (1444.0 - o) * 1.6;
+        assert!((0.0..1600.0).contains(&lands), "{lands}");
     }
 
     #[test]
