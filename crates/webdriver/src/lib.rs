@@ -6,6 +6,7 @@ pub mod cli;
 pub mod dsl;
 pub mod locator;
 pub mod record;
+mod takes;
 pub mod tts;
 
 use browser::BrowserInstance;
@@ -136,6 +137,24 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
         tts.warm(&texts)?;
     }
 
+    // Checked before launch: a bad --retake or a takes script in --repl
+    // should not cost a browser start.
+    let plan = takes::plan(&opts.steps)?;
+    match &plan {
+        Some(p) => {
+            p.forced(&opts.retake)?;
+            if opts.stream_stdin {
+                return Err(
+                    "'record … takes' needs a script: run it with -f, not --repl".to_string(),
+                );
+            }
+        }
+        None if !opts.retake.is_empty() => {
+            return Err("--retake needs a script with 'record <path> takes'".to_string());
+        }
+        None => {}
+    }
+
     let target_dir = if let Some(ref dir) = opts.user_data_dir {
         Some(dir.clone())
     } else if let Some(ref name) = opts.session_name {
@@ -178,6 +197,13 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
 
     let mut failures = 0;
     let mut step_num = 0;
+
+    if let Some(plan) = &plan {
+        let ran = takes::run(&mut session, plan, opts, &mut step_num, out, &c);
+        instance.shutdown(&mut session);
+        failures += ran?;
+        return Ok(finish(failures, opts, overall_start, out, &c));
+    }
 
     match execute_steps(
         &mut session,
@@ -339,13 +365,25 @@ fn run_step(
     // plays on this page, before that step.
     if !matches!(
         step,
-        Step::Close | Step::Goto(_) | Step::Reload { .. } | Step::Scene { .. }
+        Step::Close
+            | Step::Goto(_)
+            | Step::Reload { .. }
+            | Step::Scene { .. }
+            | Step::Storage(_)
+            | Step::Setup(_)
     ) {
         session.play_scene_here()?;
     }
 
     let outcome: Outcome = match step {
         Step::Close => return Ok(Flow::Stop),
+        Step::Setup(inner) => return run_step(session, inner, step_num, opts, out, c),
+        Step::RecordTakes { .. } => {
+            return Err(
+                "'record … takes' must be in the script itself, not in --repl or a nested step"
+                    .to_string(),
+            );
+        }
 
         Step::Record { .. } | Step::RecordSpeed { .. } | Step::RecordDrop if opts.dry_run => {
             Outcome::with("skipped: dry run")
@@ -768,6 +806,7 @@ fn caption_texts(steps: &[Step], texts: &mut Vec<String>) {
         match step {
             Step::Caption { text, say, .. } => texts.push(say.clone().unwrap_or(text.clone())),
             Step::If { then, .. } => caption_texts(std::slice::from_ref(then), texts),
+            Step::Setup(inner) => caption_texts(std::slice::from_ref(inner), texts),
             _ => {}
         }
     }
@@ -1148,6 +1187,8 @@ mod tests {
             dry_run: false,
             init_scripts: Vec::new(),
             frames: None,
+            retake: Vec::new(),
+            retakes: 1,
         };
 
         let mut step_num = 0;

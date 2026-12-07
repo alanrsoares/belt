@@ -165,6 +165,10 @@ impl Recorder {
         }
     }
 
+    pub fn frame_count(&self) -> usize {
+        self.stamps.len()
+    }
+
     /// Store a frame. A failure is kept for `finish` rather than returned,
     /// because frames arrive inside unrelated commands that must not fail.
     pub fn add(&mut self, timestamp: f64, jpeg: Result<Vec<u8>, String>) {
@@ -436,6 +440,123 @@ impl Take {
                 .all(|c| c.audio.as_ref().is_none_or(|a| a.is_file()));
         complete.then_some(take)
     }
+}
+
+/// A transition clip from frame `from` to frame `to`: the two stills
+/// through ffmpeg's `xfade`, as frames in `root/bridges/<key>/`. The first
+/// transition ffmpeg knows wins (`reveal*` is new in ffmpeg 7). Cached by
+/// both frames' bytes, the transitions and the length.
+pub fn bridge(
+    root: &Path,
+    from: &Path,
+    to: &Path,
+    transitions: &[&str],
+    secs: f64,
+) -> Result<Take, String> {
+    let read = |p: &Path| fs::read(p).map_err(|e| format!("failed to read '{}': {e}", p.display()));
+    let mut key = read(from)?;
+    key.extend(read(to)?);
+    key.extend(format!("{transitions:?}{secs}yuvj420p").bytes());
+    let dir = root.join("bridges").join(format!("{:016x}", fnv1a(&key)));
+    let n = ((secs * FPS).round() as usize).max(1);
+    let take = |dir: PathBuf| Take {
+        entries: (0..n).map(|i| (frame_name(i), 1.0 / FPS)).collect(),
+        len: n as f64 / FPS,
+        cues: Vec::new(),
+        chapters: Vec::new(),
+        dir,
+    };
+    if (0..n).all(|i| dir.join(frame_name(i)).is_file()) {
+        return Ok(take(dir));
+    }
+    let part = dir.with_extension("part");
+    let _ = fs::remove_dir_all(&part);
+    fs::create_dir_all(&part).map_err(|e| format!("failed to create '{}': {e}", part.display()))?;
+    let mut last = String::new();
+    for t in transitions {
+        let input = format!("{:.2}", secs + 0.2);
+        let out = Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error"])
+            .args(["-loop", "1", "-framerate", "25", "-t", &input, "-i"])
+            .arg(from)
+            .args(["-loop", "1", "-framerate", "25", "-t", &input, "-i"])
+            .arg(to)
+            .args([
+                "-filter_complex",
+                // The end frame takes the start frame's size, should a take
+                // have changed the viewport. Chrome's frames are 4:2:0, and
+                // ffmpeg's concat demuxer mistimes a list that mixes formats.
+                &format!("[1:v][0:v]scale2ref[b][a];[a][b]xfade=transition={t}:duration={secs:.3}:offset=0,format=yuvj420p"),
+                "-frames:v",
+                &n.to_string(),
+                "-q:v",
+                "2",
+                "-start_number",
+                "0",
+            ])
+            .arg(part.join("%06d.jpg"))
+            .output()
+            .map_err(|e| format!("failed to run ffmpeg: {e}"))?;
+        if out.status.success() {
+            let _ = fs::remove_dir_all(&dir);
+            fs::rename(&part, &dir)
+                .map_err(|e| format!("failed to store '{}': {e}", dir.display()))?;
+            return Ok(take(dir));
+        }
+        last = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    }
+    let _ = fs::remove_dir_all(&part);
+    Err(format!("ffmpeg could not draw the transition: {last}"))
+}
+
+/// One piece of a joined video: a take, or the bridge into the next one.
+pub struct Part {
+    pub take: Take,
+    pub bridge: bool,
+}
+
+/// Lay `parts` end to end and encode them to `out`, with each take's
+/// captions and chapters moved to where it starts. A take's chapter at its
+/// very start moves back to the start of the bridge into it, as a live
+/// scene's chapter starts with its transition.
+pub fn join(out: &str, root: &Path, parts: &[Part], crf: Option<u8>) -> Result<Finished, String> {
+    let mut all = Take {
+        dir: root.to_path_buf(),
+        entries: Vec::new(),
+        len: 0.0,
+        cues: Vec::new(),
+        chapters: Vec::new(),
+    };
+    let mut bridge_at = None;
+    for part in parts {
+        let at = all.len;
+        let take = part.take.absolute();
+        all.entries.extend(take.entries);
+        for c in take.cues {
+            all.cues.push(TakeCue {
+                start: c.start + at,
+                end: c.end + at,
+                ..c
+            });
+        }
+        for (t, title) in take.chapters {
+            let moved = match bridge_at {
+                Some(b) if t < 1.0 / FPS => b,
+                _ => t + at,
+            };
+            all.chapters.push((moved, title));
+        }
+        bridge_at = part.bridge.then_some(at);
+        all.len += take.len;
+    }
+    encode(out, root, &all, crf)
+}
+
+/// 64-bit FNV-1a: stable across builds, so a cache key survives upgrades.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// Encode `take` (frames as absolute paths) to `out`: video, narration,

@@ -38,6 +38,10 @@ pub struct CliOptions {
     pub init_scripts: Vec<String>,
     /// Save a screenshot here at each caption: a contact sheet of the video.
     pub frames: Option<String>,
+    /// `--retake`: takes to record again although cached.
+    pub retake: Vec<String>,
+    /// How many times a failed take is tried again in the same run.
+    pub retakes: usize,
 }
 
 pub enum Action {
@@ -76,6 +80,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
     let mut dry_run = false;
     let mut init_scripts = Vec::new();
     let mut frames = None;
+    let mut retake = Vec::new();
+    let mut retakes = 1;
 
     let mut step_tokens = Vec::new();
     let mut has_args = false;
@@ -159,6 +165,18 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
             }
             "--dry-run" => {
                 dry_run = true;
+            }
+            "--retake" => {
+                retake.push(cursor.require_value("--retake", inline).map_err(|_| {
+                    "--retake requires a take: its number, title, or all".to_string()
+                })?);
+            }
+            "--retakes" => {
+                retakes = cursor
+                    .require_value("--retakes", inline)
+                    .ok()
+                    .and_then(|n| n.parse().ok())
+                    .ok_or("--retakes requires a number")?;
             }
             "--frames" => {
                 frames = Some(
@@ -259,6 +277,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
         dry_run,
         init_scripts,
         frames,
+        retake,
+        retakes,
     })))
 }
 
@@ -333,6 +353,8 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} <path> [crf N] | stop    Screencast via ffmpeg. mp4 and mov are libx264 crf 18; crf N is 0-51
     record drop                    Omit the video until the next record step (captions skip it too)
     record speed <x>               Play the video from here at x times real speed (4 = fast, 1 = normal)
+    record <path> takes            Record each navigating scene as a cached take; rerun records only changed takes
+    setup <step>                   Run a step at the start of its take, before recording (takes only)
     {} [text] [top|bottom] [--say words] [dur|auto]  Caption; --say is what the voice reads; bare clears
     {} <loc> [duration]      Ring an element (default 1s); a recording waits that long
     {} <loc> [--over 600ms]  Ease the element into the centre of the viewport
@@ -366,6 +388,9 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         --keep-going            Continue after a failed step (default: stop)
         --end-marker TEXT       In --repl, print TEXT on its own line after each command
         --dry-run               Skip record steps and speech, to check a script fast
+        --retake <take>         With 'record <path> takes': record this take again although
+                                cached (its number, its scene title, or all; repeatable)
+        --retakes <n>           Times a failed take is tried again in the run (default 1)
         --frames <dir>          Save a PNG at each caption as it shows, zoom included: with
                                 --dry-run, a contact sheet of the video without recording
         --init-script <file>    Run the JavaScript in every new document, before the page's

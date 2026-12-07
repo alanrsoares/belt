@@ -132,6 +132,15 @@ pub enum Step {
     },
     /// Leave the video out until the next record step.
     RecordDrop,
+    /// `record <path> takes`: record each scene that starts with a `goto`
+    /// or `reload` as its own cached take, then join them.
+    RecordTakes {
+        path: String,
+        crf: Option<u8>,
+    },
+    /// In a take, run before it records and never in the video, e.g. seed
+    /// the data it shows. Elsewhere, just the step.
+    Setup(Box<Step>),
     /// Run `then` only if `selector` is visible now (`visible`), or only if it
     /// is not. Checked once, without waiting.
     If {
@@ -227,7 +236,11 @@ impl Step {
             Step::WaitForUrl { .. } => "wait-for-url",
             Step::WaitForHydration { .. } => "wait-for-hydration",
             Step::Wait { .. } => "wait",
-            Step::Record { .. } | Step::RecordSpeed { .. } | Step::RecordDrop => "record",
+            Step::Record { .. }
+            | Step::RecordTakes { .. }
+            | Step::RecordSpeed { .. }
+            | Step::RecordDrop => "record",
+            Step::Setup(_) => "setup",
             Step::If { visible: true, .. } => "if",
             Step::If { .. } => "unless",
             Step::Caption { .. } => "caption",
@@ -682,6 +695,24 @@ fn parse_marked(
                 steps.push(Step::Wait { duration_ms });
                 idx += 1;
             }
+            "setup" => {
+                let mut rest = parse_marked(
+                    &tokens[idx + 1..],
+                    filled.get(idx + 1..).unwrap_or(&[]),
+                    default_timeout_ms,
+                )?
+                .into_iter();
+                let step = rest.next().ok_or("'setup' requires a step")?;
+                if matches!(
+                    step,
+                    Step::Setup(_) | Step::Record { .. } | Step::RecordTakes { .. }
+                ) {
+                    return Err(format!("'setup' cannot run '{}'", step.verb()));
+                }
+                steps.push(Step::Setup(Box::new(step)));
+                steps.extend(rest);
+                idx = tokens.len();
+            }
             "if" | "unless" => {
                 idx += 1;
                 let selector = tokens
@@ -735,11 +766,21 @@ fn parse_marked(
                     None => return Err("'record' requires <path> or 'stop'".to_string()),
                 };
                 idx += 1;
+                let takes_at = |idx: usize| tokens.get(idx).is_some_and(|t| t == "takes");
+                let mut takes = path.is_some() && takes_at(idx);
+                idx += usize::from(takes);
                 let crf = match &path {
                     Some(path) => take_crf(tokens, &mut idx, path)?,
                     None => None,
                 };
-                steps.push(Step::Record { path, crf });
+                if path.is_some() && !takes && takes_at(idx) {
+                    takes = true;
+                    idx += 1;
+                }
+                match path {
+                    Some(path) if takes => steps.push(Step::RecordTakes { path, crf }),
+                    path => steps.push(Step::Record { path, crf }),
+                }
             }
             "caption" => {
                 idx += 1;
@@ -1480,6 +1521,7 @@ const VERBS: &[&str] = &[
     "check",
     "uncheck",
     "emulate",
+    "setup",
     "storage",
     "close",
 ];

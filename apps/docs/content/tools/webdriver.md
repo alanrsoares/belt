@@ -70,6 +70,8 @@ across separate CLI invocations).
 | `-f, --file <path>`          | Read steps from a script file instead of CLI verbs.           |
 | `--var <name=value>`         | Fill `{% raw %}{{name}}{% endraw %}` in a `--file` script template. |
 | `--dry-run`                  | Skip `record` steps and speech, to check a script fast.       |
+| `--retake <take>`           | Record a cached take again (number, title or `all`).          |
+| `--retakes <n>`             | Try a failed take up to n times (default 1).                  |
 | `--frames <dir>`             | Save a PNG at each caption; with `--dry-run`, a contact sheet. |
 | `--init-script <file>`       | Run the JavaScript in every new document (repeatable).        |
 | `--narrate`                  | Speak captions while recording.                               |

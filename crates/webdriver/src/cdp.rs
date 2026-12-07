@@ -2,7 +2,7 @@
 
 use crate::dsl::{reading_ms, Edge, Emulation, Entrance, StorageOp};
 use crate::locator;
-use crate::record::{now_secs, Finished, Recorder};
+use crate::record::{now_secs, Finished, Recorder, Take};
 use local_common::{
     base64,
     json::{self, JsonValue},
@@ -333,8 +333,22 @@ pub struct CdpSession {
     scenes_shown: u32,
     /// `storage` changes, as JavaScript, for the next `goto` or `reload`.
     pending_storage: Vec<String>,
+    /// The next travelling scene opens a take on a black screen: it skips
+    /// its fade to black, which the join draws as a bridge.
+    take_open: bool,
+    /// Last `viewport`, and every `emulate` since launch, so a take can put
+    /// back the state the steps before it left.
+    viewport: Option<(u32, u32)>,
+    emulations: Vec<Emulation>,
     /// CSS media features set by `emulate`; Chrome replaces them all per call.
     media: Vec<(String, String)>,
+}
+
+/// Viewport and emulation to put back before each take.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Baseline {
+    viewport: Option<(u32, u32)>,
+    emulations: Vec<Emulation>,
 }
 
 /// An armed `scene` verb.
@@ -466,6 +480,9 @@ impl CdpSession {
             scene: None,
             scenes_shown: 0,
             media: Vec::new(),
+            take_open: false,
+            viewport: None,
+            emulations: Vec::new(),
         }
     }
 
@@ -552,7 +569,70 @@ impl CdpSession {
         if self.is_recording() {
             return Err("already recording; run 'record stop' first".to_string());
         }
-        let mut recorder = Recorder::start(path)?;
+        self.record_with(Recorder::start(path)?, crf)
+    }
+
+    /// Record a take into `dir`, for [`Self::stop_take`].
+    pub fn start_take(&mut self, dir: PathBuf, out: &str) -> Result<(), String> {
+        if self.is_recording() {
+            return Err("already recording; run 'record stop' first".to_string());
+        }
+        self.record_with(Recorder::start_in(dir, out)?, None)
+    }
+
+    /// Wait until the take holds a frame, so its first frame is the screen
+    /// as the take starts: the join draws the transition into it.
+    pub fn await_frame(&mut self, timeout_ms: u64) -> Result<(), String> {
+        let end = Instant::now() + Duration::from_millis(timeout_ms);
+        while self
+            .recording
+            .as_ref()
+            .is_some_and(|r| r.recorder.frame_count() == 0)
+            && Instant::now() < end
+        {
+            self.idle(10)?;
+        }
+        Ok(())
+    }
+
+    /// End a take's recording and seal it, without encoding.
+    pub fn stop_take(&mut self) -> Result<Take, String> {
+        if let Some(r) = self.recording.as_mut() {
+            r.recorder.end_drop(now_secs());
+        }
+        self.end_recording()
+            .ok_or_else(|| "not recording".to_string())?
+            .seal()
+    }
+
+    /// Drop a failed take's recording. Its frames stay for a look.
+    pub fn abandon_take(&mut self) {
+        let _ = self.end_recording();
+    }
+
+    /// Reset scene and caption state for take `first` or a later one, which
+    /// opens on a black screen with no fade out (the join draws that).
+    pub fn begin_take(&mut self, first: bool) -> Result<(), String> {
+        self.scene = None;
+        self.scenes_shown = u32::from(!first);
+        self.take_open = !first;
+        if self.caption.is_some() {
+            self.caption("", 0, None, false)?;
+        }
+        Ok(())
+    }
+
+    /// Cover the page in black, for a take that opens with a fade or card.
+    pub fn black_screen(&mut self) -> Result<(), String> {
+        self.cover(1.0, None)
+    }
+
+    /// A chapter at this moment of the recording.
+    pub fn chapter_now(&mut self, title: &str) {
+        self.mark_chapter(title);
+    }
+
+    fn record_with(&mut self, mut recorder: Recorder, crf: Option<u8>) -> Result<(), String> {
         if let Some(crf) = crf {
             recorder.set_crf(crf);
         }
@@ -891,6 +971,7 @@ impl CdpSession {
         let entrance = self.coerce(scene.entrance, true);
         self.mark_chapter(&scene.title);
         let over = scene.over_ms;
+        let take_open = std::mem::take(&mut self.take_open);
         match entrance {
             Entrance::Cut => {
                 let from = now_secs();
@@ -900,7 +981,7 @@ impl CdpSession {
             }
             Entrance::Fade => {
                 let opening = self.scenes_shown == 1;
-                if !opening {
+                if !opening && !take_open {
                     self.black_out(over / 2)?;
                 }
                 let from = now_secs();
@@ -939,7 +1020,9 @@ impl CdpSession {
                 self.slide_still(edge, over)
             }
             Entrance::Card => {
-                self.black_out(over / 2)?;
+                if !take_open {
+                    self.black_out(over / 2)?;
+                }
                 let from = now_secs();
                 if let Err(e) = nav(self) {
                     let _ = self.clear_overlay();
@@ -1524,6 +1607,7 @@ impl CdpSession {
             "Emulation.setDeviceMetricsOverride",
             JsonValue::Object(params),
         )?;
+        self.viewport = Some((width, height));
         Ok(())
     }
 
@@ -2568,6 +2652,88 @@ impl CdpSession {
 
     /// Override what the page sees for the rest of the run.
     pub fn emulate(&mut self, emulation: &Emulation) -> Result<(), String> {
+        self.apply_emulation(emulation)?;
+        self.emulations.push(emulation.clone());
+        Ok(())
+    }
+
+    /// The viewport and emulation now, for [`Self::restore`].
+    pub fn baseline(&self) -> Baseline {
+        Baseline {
+            viewport: self.viewport,
+            emulations: self.emulations.clone(),
+        }
+    }
+
+    /// Put back the viewport and emulation of `base`, so a take sees the
+    /// same browser whether it runs after other takes or alone.
+    pub fn restore(&mut self, base: &Baseline) -> Result<(), String> {
+        if self.viewport != base.viewport {
+            match base.viewport {
+                Some((w, h)) => self.set_viewport(w, h)?,
+                None => {
+                    self.call(
+                        "Emulation.clearDeviceMetricsOverride",
+                        JsonValue::Object(HashMap::new()),
+                    )?;
+                    self.viewport = None;
+                }
+            }
+        }
+        if self.emulations == base.emulations {
+            return Ok(());
+        }
+        // Undo every override, then apply the baseline's in order.
+        self.media.clear();
+        self.call(
+            "Emulation.setEmulatedMedia",
+            JsonValue::Object(HashMap::from([(
+                "features".to_string(),
+                JsonValue::Array(Vec::new()),
+            )])),
+        )?;
+        let empty = || JsonValue::Object(HashMap::new());
+        if self
+            .emulations
+            .iter()
+            .any(|e| matches!(e, Emulation::UserAgent(_)))
+        {
+            let ua = self
+                .call("Browser.getVersion", empty())?
+                .get("userAgent")
+                .and_then(|u| u.as_str())
+                .unwrap_or_default()
+                .to_string();
+            self.call(
+                "Emulation.setUserAgentOverride",
+                JsonValue::Object(HashMap::from([(
+                    "userAgent".to_string(),
+                    JsonValue::String(ua),
+                )])),
+            )?;
+        }
+        if self
+            .emulations
+            .iter()
+            .any(|e| matches!(e, Emulation::Geolocation { .. }))
+        {
+            self.call("Emulation.clearGeolocationOverride", empty())?;
+        }
+        if self
+            .emulations
+            .iter()
+            .any(|e| matches!(e, Emulation::Touch(_)))
+        {
+            self.apply_emulation(&Emulation::Touch(false))?;
+        }
+        for e in &base.emulations {
+            self.apply_emulation(e)?;
+        }
+        self.emulations = base.emulations.clone();
+        Ok(())
+    }
+
+    fn apply_emulation(&mut self, emulation: &Emulation) -> Result<(), String> {
         let obj = |pairs: Vec<(&str, JsonValue)>| {
             JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
         };
