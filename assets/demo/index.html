@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings · belt webdriver demo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light; font: 18px/1.5 system-ui, sans-serif; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f4f1ea; color: #1d1b16; }
+  main { width: 30rem; background: #fff; border-radius: 14px; padding: 2rem 2.25rem; box-shadow: 0 10px 30px #0001; }
+  h1 { margin: 0 0 1.25rem; font-size: 1.5rem; }
+  label { display: block; margin: 0 0 1rem; font-weight: 600; }
+  input[type=text], select { display: block; width: 100%; box-sizing: border-box; margin-top: .35rem; padding: .55rem .7rem; font: inherit; font-weight: 400; border: 1px solid #c9c3b6; border-radius: 8px; }
+  .row { display: flex; align-items: center; gap: .6rem; font-weight: 400; }
+  button { margin-top: .5rem; padding: .6rem 1.4rem; font: inherit; font-weight: 600; color: #fff; background: #b4502a; border: 0; border-radius: 8px; cursor: pointer; }
+  [role=status] { margin: 1rem 0 0; min-height: 1.5em; color: #2f6b3a; font-weight: 600; }
+  body.compact main { padding: 1rem 1.25rem; width: 24rem; }
+  body.compact h1::after { content: " · compact"; color: #8a8273; font-weight: 400; }
+</style>
+<script>if (localStorage.getItem('layout') === 'compact') document.documentElement.classList.add('compact');</script>
+</head>
+<body>
+<main>
+  <h1>Settings</h1>
+  <form id="f">
+    <label>Name <input type="text" name="name" placeholder="Your name"></label>
+    <label>Plan
+      <select id="plan"><option>Free</option><option>Pro</option><option>Team</option></select>
+    </label>
+    <label class="row"><input type="checkbox" id="email"> Email me updates</label>
+    <button type="submit">Save</button>
+    <p role="status" id="status"></p>
+  </form>
+</main>
+<script>
+  if (document.documentElement.classList.contains('compact')) document.body.classList.add('compact');
+  document.getElementById('f').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const s = document.getElementById('status');
+    s.textContent = 'Saving…';
+    setTimeout(() => { s.textContent = 'Saved ' + document.getElementById('plan').value + ' plan'; }, 400);
+  });
+</script>
+</body>
+</html>

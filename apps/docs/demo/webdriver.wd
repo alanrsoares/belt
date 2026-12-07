@@ -1,0 +1,33 @@
+# The docs demo: belt-webdriver records itself driving assets/demo/.
+# Re-record with scripts/record-docs-demo.sh. Each scene is a cached take.
+viewport 1280 720
+storage clear
+goto {{base}}/demo/
+record assets/demo/webdriver.mp4 takes crf 28
+
+scene "belt webdriver" card
+reload
+caption "fill role=textbox:Name Ada" top auto
+fill role=textbox:Name Ada
+caption "select #plan Pro" top auto
+select #plan Pro
+caption "check text=Email" top auto
+check text=Email
+caption "click role=button:Save" top auto
+click role=button:Save
+caption "expect-text role=status Saved" top auto
+expect-text role=status Saved
+zoom role=status 1.6
+caption
+zoom out
+
+scene "Seed state before the page loads" dissolve
+storage set layout compact
+reload
+caption "storage set layout compact, then reload" top auto
+highlight main 1s
+caption
+
+scene "brew install alanrsoares/tap/belt-webdriver" card
+reload
+stop

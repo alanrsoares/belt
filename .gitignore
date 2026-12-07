@@ -18,3 +18,4 @@ release/
 .claude/
 .serena/
 .scratch/
+assets/demo/*.takes/

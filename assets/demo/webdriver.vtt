@@ -1,0 +1,19 @@
+WEBVTT
+
+00:00:02.297 --> 00:00:03.797
+fill role=textbox:Name Ada
+
+00:00:04.467 --> 00:00:05.967
+select #plan Pro
+
+00:00:05.972 --> 00:00:07.472
+check text=Email
+
+00:00:07.997 --> 00:00:09.497
+click role=button:Save
+
+00:00:09.987 --> 00:00:11.487
+expect-text role=status Saved
+
+00:00:13.486 --> 00:00:15.286
+storage set layout compact, then reload

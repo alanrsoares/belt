@@ -12,6 +12,8 @@ BASE_URL="https://alanrsoares.github.io/belt"
 mkdir -p "$STATIC/icons"
 cp "$ROOT/assets/belt.svg" "$STATIC/belt.svg"
 cp "$ROOT/assets/icons/"*.svg "$STATIC/icons/"
+mkdir -p "$STATIC/demo"
+cp "$ROOT/assets/demo/index.html" "$ROOT/assets/demo/webdriver.mp4" "$ROOT/assets/demo/webdriver.vtt" "$STATIC/demo/"
 
 # Strip Zola TOML frontmatter (between leading +++ fences), raw tags, and
 # rewrite Zola internal `@/` links to published URLs outside fenced code blocks.
@@ -19,6 +21,8 @@ strip_frontmatter() {
   awk -v base="$BASE_URL" '
     NR == 1 && $0 == "+++" { in_fm = 1; next }
     in_fm && $0 == "+++" { in_fm = 0; next }
+    # A shortcode (the demo video) is page markup, not text for an LLM.
+    !in_fm && !in_code && /^\{\{ *[a-z_]+\(.*\) *\}\}$/ { next }
     !in_fm {
       if ($0 ~ /^[ \t]*(```|~~~)/) {
         in_code = !in_code

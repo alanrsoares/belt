@@ -797,3 +797,16 @@ pre code {
     align-items: stretch;
   }
 }
+
+.demo-video {
+  margin: 1.5rem 0;
+
+  video {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    border-radius: 10px;
+    background: #000;
+  }
+}
