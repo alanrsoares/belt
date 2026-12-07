@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/alanrsoares/belt/compare/fanout-v0.8.0...fanout-v0.8.1) (2026-12-07)
+
+
+### Performance Improvements
+
+* **fanout:** cut per-line and --since overhead ([#53](https://github.com/alanrsoares/belt/issues/53)) ([697f5d5](https://github.com/alanrsoares/belt/commit/697f5d551e5957220935e6a5854de46a07c3b3bd))
+
 ## [0.8.0](https://github.com/alanrsoares/belt/compare/fanout-v0.7.0...fanout-v0.8.0) (2026-12-07)
 
 
