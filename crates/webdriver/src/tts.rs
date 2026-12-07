@@ -9,6 +9,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 /// yappr's headless server, which speaks the ElevenLabs API with Kokoro.
 const YAPPR_URL: &str = "http://localhost:8000";
@@ -19,8 +20,13 @@ const ELEVENLABS_VOICE: &str = "21m00Tcm4TlvDq8ikWAM";
 const ELEVENLABS_MODEL: &str = "eleven_multilingual_v2";
 /// Raw 16-bit mono PCM at this rate: the one output with no decoder needed.
 const PCM_RATE: u32 = 24_000;
+/// Clips made by this process, so `--tts-refresh` remakes each one once.
+static REFRESHED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// Clips made at once before a run; a local model gains little past this.
 const PARALLEL: usize = 4;
+/// ElevenLabs' smaller plans allow 2 requests at once; more get a 429.
+/// `$ELEVENLABS_CONCURRENCY` raises it for a bigger plan.
+const ELEVENLABS_PARALLEL: usize = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tts {
@@ -96,14 +102,20 @@ impl Tts {
         Self::parse(name).expect("built-in backend parses")
     }
 
-    /// The cached clip for `text`, made now if missing.
-    pub fn synth(&self, text: &str) -> Result<Clip, String> {
-        let path = cache_dir()?.join(format!("{:016x}.wav", fnv1a(&self.key(text))));
-        if let Ok(secs) = fs::read(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|b| wav_secs(&b))
-        {
-            return Ok(Clip { path, secs });
+    /// The cached clip for `text`, made now if missing. `refresh` makes it
+    /// again once per process: the cache cannot see a change behind the
+    /// backend (yappr's engine). The old clip stays until the new one
+    /// replaces it, so another run that holds its path can still read it.
+    pub fn synth(&self, text: &str, refresh: bool) -> Result<Clip, String> {
+        let path = cache_dir()?.join(self.file_name(text));
+        let stale = refresh && !REFRESHED.lock().is_ok_and(|done| done.contains(&path));
+        if !stale {
+            if let Ok(secs) = fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| wav_secs(&b))
+            {
+                return Ok(Clip { path, secs });
+            }
         }
         // Per process: two runs making the same clip must not share a part file.
         let part = path.with_extension(format!("{}.part.wav", std::process::id()));
@@ -142,27 +154,60 @@ impl Tts {
         };
         fs::rename(&part, &path)
             .map_err(|e| format!("failed to store '{}': {e}", path.display()))?;
+        if let Ok(mut done) = REFRESHED.lock() {
+            done.push(path.clone());
+        }
         Ok(Clip { path, secs })
     }
 
     /// Make every clip up front, a few at a time, so no synthesis lands in
     /// the video and a broken backend fails before the browser starts.
-    pub fn warm(&self, texts: &[String]) -> Result<(), String> {
+    /// A failed clip does not stop the others, so one run caches every clip
+    /// it can and the next run asks only for the rest.
+    pub fn warm(&self, texts: &[String], refresh: bool) -> Result<(), String> {
         let mut unique: Vec<&String> = texts.iter().filter(|t| !t.is_empty()).collect();
         unique.sort();
         unique.dedup();
-        for chunk in unique.chunks(PARALLEL) {
+        let mut errors = Vec::new();
+        for chunk in unique.chunks(self.parallel()) {
             std::thread::scope(|s| {
-                let jobs: Vec<_> = chunk.iter().map(|t| s.spawn(|| self.synth(t))).collect();
-                jobs.into_iter()
-                    .map(|j| {
-                        j.join()
-                            .unwrap_or_else(|_| Err("tts thread panicked".to_string()))
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            })?;
+                let jobs: Vec<_> = chunk
+                    .iter()
+                    .map(|t| s.spawn(|| self.synth(t, refresh)))
+                    .collect();
+                for j in jobs {
+                    if let Err(e) = j
+                        .join()
+                        .unwrap_or_else(|_| Err("tts thread panicked".to_string()))
+                    {
+                        errors.push(e);
+                    }
+                }
+            });
         }
-        Ok(())
+        match errors.len() {
+            0 => Ok(()),
+            n => Err(format!(
+                "{n} of {} clips failed (the rest are cached): {}",
+                unique.len(),
+                errors.join("; ")
+            )),
+        }
+    }
+
+    fn parallel(&self) -> usize {
+        match self {
+            Tts::Command(_) => PARALLEL,
+            Tts::ElevenLabs { .. } => std::env::var("ELEVENLABS_CONCURRENCY")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(ELEVENLABS_PARALLEL),
+        }
+    }
+
+    fn file_name(&self, text: &str) -> String {
+        format!("{:016x}.wav", fnv1a(&self.key(text)))
     }
 
     fn key(&self, text: &str) -> String {
@@ -262,14 +307,15 @@ fn curl_quote(s: &str) -> String {
 }
 
 /// POST JSON `body` to `url` and write the reply to `out`, through curl for
-/// HTTPS. The config (and so any API key) goes over stdin, never argv.
+/// HTTPS. curl retries a 429 or 5xx with backoff, honouring `Retry-After`. The config (and so any API key) goes over stdin, never argv.
 fn post(url: &str, headers: &[String], body: &str, out: &Path) -> Result<(), String> {
     let body_file = out.with_extension("json");
     fs::write(&body_file, body)
         .map_err(|e| format!("failed to write '{}': {e}", body_file.display()))?;
     let mut cfg = format!(
         "url = {}\nheader = \"Content-Type: application/json\"\ndata-binary = {}\noutput = {}\n\
-         silent\nshow-error\nfail-with-body\nmax-time = 300\n",
+         silent\nshow-error\nfail-with-body\nmax-time = 300\n\
+         retry = 5\nretry-max-time = 300\n",
         curl_quote(url),
         curl_quote(&format!("@{}", body_file.display())),
         curl_quote(&out.display().to_string()),
@@ -395,6 +441,27 @@ mod tests {
     #[test]
     fn pcm_wraps_into_a_wav_of_the_same_length() {
         assert_eq!(wav_secs(&pcm_wav(&[0; 48_000], 24_000)), Ok(1.0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refresh_remakes_a_clip_once_per_process() {
+        let src = std::env::temp_dir().join(format!("wd-tts-src-{}.wav", std::process::id()));
+        let tts = Tts::Command(vec!["cp".into(), src.display().to_string(), "{out}".into()]);
+        let text = format!("refresh test {}", std::process::id());
+        let secs = |refresh| tts.synth(&text, refresh).unwrap().secs;
+
+        // A clip an earlier run cached.
+        let cached = cache_dir().unwrap().join(tts.file_name(&text));
+        fs::write(&cached, pcm_wav(&[0; 48_000], 24_000)).unwrap();
+        fs::write(&src, pcm_wav(&[0; 24_000], 24_000)).unwrap();
+        assert_eq!(secs(false), 1.0, "cached");
+        assert_eq!(secs(true), 0.5, "remade");
+        fs::write(&src, pcm_wav(&[0; 48_000], 24_000)).unwrap();
+        assert_eq!(secs(true), 0.5, "remade only once");
+
+        let _ = fs::remove_file(cached);
+        let _ = fs::remove_file(src);
     }
 
     #[test]

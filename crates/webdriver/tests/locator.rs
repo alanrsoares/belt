@@ -80,3 +80,22 @@ fn a_hidden_first_match_yields_to_a_visible_one() {
     let err = cdp.wait_for("text=Only", 300).unwrap_err();
     assert!(err.contains("matched but is not visible"), "{err}");
 }
+
+/// #57: names follow Chrome's order, so `role=` agrees with `snapshot`.
+/// Content beats a `title` tooltip, and a `placeholder` names a bare field.
+#[test]
+fn role_names_follow_chromes_order() {
+    if find_browser(None).is_err() {
+        eprintln!("skipped: no Chromium-family browser found");
+        return;
+    }
+    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
+    cdp.navigate(
+        "data:text/html,<button title='Insert the date'>{{RELEASE_DATE}}</button>\
+         <input placeholder='Find a variable'>",
+        10_000,
+    )
+    .unwrap();
+    cdp.wait_for("role=button:{{RELEASE_DATE}}", 2_000).unwrap();
+    cdp.wait_for("role=textbox:Find a variable", 2_000).unwrap();
+}

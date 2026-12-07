@@ -69,8 +69,14 @@ across separate CLI invocations).
 | `--end-marker <line>`        | In `--repl`, print this line after each command's output.     |
 | `-f, --file <path>`          | Read steps from a script file instead of CLI verbs.           |
 | `--var <name=value>`         | Fill `{% raw %}{{name}}{% endraw %}` in a `--file` script template. |
+| `--dry-run`                  | Skip `record` steps and speech, to check a script fast.       |
+| `--retake <take>`           | Record a cached take again (number, title or `all`).          |
+| `--retakes <n>`             | Try a failed take up to n times (default 1).                  |
+| `--frames <dir>`             | Save a PNG at each caption; with `--dry-run`, a contact sheet. |
+| `--init-script <file>`       | Run the JavaScript in every new document (repeatable).        |
 | `--narrate`                  | Speak captions while recording.                               |
 | `--tts <backend>`            | Narrate with say, espeak, yappr or elevenlabs.                |
+| `--tts-refresh`              | Make the run's speech again instead of using the cache.       |
 | `-q, --quiet`                | Print only steps that carry a payload.                        |
 | `-v, --verbose`              | Print step numbers and timings.                               |
 | `-h, --help`                 | Print help.                                                   |
@@ -102,6 +108,21 @@ Verb-specific options:
 | `--all`                         | With `snapshot`: print the full accessibility tree.         |
 | `--errors`, `--full`, `--clear` | With `console`: show buffered errors, everything, or clear. |
 | `--full-page`, `--selector`     | With `screenshot`: capture the whole page or one element.   |
+| `--say <words>`                 | With `caption`: speak these words instead of the caption.   |
+
+Checks fail the run when the page does not get there in time:
+
+```sh
+belt webdriver http://localhost:3000/cart \
+  select 'role=combobox:Size' Large \
+  check 'text=Gift wrap' \
+  expect-text 'role=status' 'Added' \
+  expect-count 'role=listitem' 3
+```
+
+`emulate` overrides what the page sees for the rest of the run:
+`color-scheme dark`, `reduced-motion reduce`, `user-agent <text>`,
+`geolocation <lat> <lon>`, `touch on`.
 
 ## Agent skills
 

@@ -6,6 +6,7 @@ pub mod cli;
 pub mod dsl;
 pub mod locator;
 pub mod record;
+mod takes;
 pub mod tts;
 
 use browser::BrowserInstance;
@@ -27,6 +28,9 @@ const NEAR_BLANK_PNG_BYTES: usize = 5_000;
 const SNAPSHOT_NODE_LIMIT: usize = 200;
 /// Most matches `find` prints.
 const FIND_LIMIT: usize = 20;
+
+/// Longest `eval` result printed, in chars.
+const EVAL_LIMIT: usize = 20_000;
 
 /// Silence after a narrated caption before the next step.
 const NARRATION_TAIL_MS: u64 = 250;
@@ -127,7 +131,25 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
     if let Some(tts) = &opts.tts {
         let mut texts = Vec::new();
         caption_texts(&opts.steps, &mut texts);
-        tts.warm(&texts)?;
+        tts.warm(&texts, opts.tts_refresh)?;
+    }
+
+    // Checked before launch: a bad --retake or a takes script in --repl
+    // should not cost a browser start.
+    let plan = takes::plan(&opts.steps)?;
+    match &plan {
+        Some(p) => {
+            p.forced(&opts.retake)?;
+            if opts.stream_stdin {
+                return Err(
+                    "'record … takes' needs a script: run it with -f, not --repl".to_string(),
+                );
+            }
+        }
+        None if !opts.retake.is_empty() => {
+            return Err("--retake needs a script with 'record <path> takes'".to_string());
+        }
+        None => {}
     }
 
     let target_dir = if let Some(ref dir) = opts.user_data_dir {
@@ -155,9 +177,30 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
         opts.webgl,
     )?;
     session.set_default_timeout(opts.default_timeout_ms);
+    // A session keeps its last `viewport`: Chrome's default window folds
+    // responsive apps into their narrow layout between runs.
+    if let Some((w, h)) = opts.session_name.as_deref().and_then(saved_viewport) {
+        if let Err(e) = session.set_viewport(w, h) {
+            instance.shutdown(&mut session);
+            return Err(format!("saved viewport {w}x{h}: {e}"));
+        }
+    }
+    for source in &opts.init_scripts {
+        if let Err(e) = session.add_init_script(source) {
+            instance.shutdown(&mut session);
+            return Err(format!("--init-script: {e}"));
+        }
+    }
 
     let mut failures = 0;
     let mut step_num = 0;
+
+    if let Some(plan) = &plan {
+        let ran = takes::run(&mut session, plan, opts, &mut step_num, out, &c);
+        instance.shutdown(&mut session);
+        failures += ran?;
+        return Ok(finish(failures, opts, overall_start, out, &c));
+    }
 
     match execute_steps(
         &mut session,
@@ -192,7 +235,9 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
                 continue;
             }
 
-            let parsed = match dsl::parse_script(trimmed, opts.default_timeout_ms) {
+            let parsed = match dsl::tokenize_line(trimmed)
+                .and_then(|t| dsl::parse_tokens(&t, opts.default_timeout_ms))
+            {
                 Ok(steps) => steps,
                 Err(e) => {
                     failures += 1;
@@ -317,13 +362,29 @@ fn run_step(
     // plays on this page, before that step.
     if !matches!(
         step,
-        Step::Close | Step::Goto(_) | Step::Reload { .. } | Step::Scene { .. }
+        Step::Close
+            | Step::Goto(_)
+            | Step::Reload { .. }
+            | Step::Scene { .. }
+            | Step::Storage(_)
+            | Step::Setup(_)
     ) {
         session.play_scene_here()?;
     }
 
     let outcome: Outcome = match step {
         Step::Close => return Ok(Flow::Stop),
+        Step::Setup(inner) => return run_step(session, inner, step_num, opts, out, c),
+        Step::RecordTakes { .. } => {
+            return Err(
+                "'record … takes' must be in the script itself, not in --repl or a nested step"
+                    .to_string(),
+            );
+        }
+
+        Step::Record { .. } | Step::RecordSpeed { .. } | Step::RecordDrop if opts.dry_run => {
+            Outcome::with("skipped: dry run")
+        }
 
         Step::Goto(url) => {
             session.navigate(url, opts.default_timeout_ms)?;
@@ -340,6 +401,9 @@ fn run_step(
         }
         Step::Viewport { width, height } => {
             session.set_viewport(*width, *height)?;
+            if let Some(name) = &opts.session_name {
+                save_viewport(name, *width, *height)?;
+            }
             Outcome::with(format!("{width}x{height}"))
         }
         Step::WaitFor {
@@ -400,13 +464,14 @@ fn run_step(
             duration_ms,
             hold,
             top,
+            say,
         } => {
             // Narrate only what a recording keeps. A clip made here (not
             // warmed up front, e.g. in --repl) is cut out of the video.
             let clip = match &opts.tts {
                 Some(tts) if session.is_recording() && !text.is_empty() => {
                     let from = record::now_secs();
-                    let clip = tts.synth(text);
+                    let clip = tts.synth(say.as_deref().unwrap_or(text), opts.tts_refresh);
                     // Cut even on failure: --keep-going records on.
                     session.cut_recording(from);
                     Some(clip?)
@@ -422,8 +487,16 @@ fn run_step(
                 0
             };
             session.caption(text, shown, clip.map(|c| c.path), *top)?;
+            // Before the hold: a timed caption may be gone after it.
+            let frame = match &opts.frames {
+                Some(dir) if !text.is_empty() => Some(save_frame(session, dir, step_num, text)?),
+                _ => None,
+            };
             session.hold(if *hold { shown.max(spoken) } else { spoken })?;
-            Outcome::ok()
+            match frame {
+                Some(path) => Outcome::with(linked(c, &path)),
+                None => Outcome::ok(),
+            }
         }
         Step::Highlight {
             selector,
@@ -531,17 +604,26 @@ fn run_step(
             session.type_text(selector, &text, *clear, opts.default_timeout_ms)?;
             Outcome::ok()
         }
-        Step::Eval { expr } => Outcome::with(session.evaluate(expr)?.to_json_string()),
+        Step::Eval { expr } => Outcome::with(cap(&session.evaluate(expr)?.to_json_string())),
         Step::Snapshot { all } => {
-            let nodes = session.snapshot(*all, SNAPSHOT_NODE_LIMIT)?;
+            // One extra node tells a full page from one that just fits.
+            let mut nodes = session.snapshot(*all, SNAPSHOT_NODE_LIMIT + 1)?;
+            let cut = nodes.len() > SNAPSHOT_NODE_LIMIT;
+            nodes.truncate(SNAPSHOT_NODE_LIMIT);
             for node in &nodes {
                 let _ = writeln!(out, "{} {} \"{}\"", node.reference, node.role, node.name);
             }
-            Outcome::with(format!(
-                "{} node{}",
-                nodes.len(),
-                if nodes.len() == 1 { "" } else { "s" }
-            ))
+            if cut {
+                Outcome::warn(format!(
+                    "first {SNAPSHOT_NODE_LIMIT} nodes shown; use find <text> for the rest"
+                ))
+            } else {
+                Outcome::with(format!(
+                    "{} node{}",
+                    nodes.len(),
+                    if nodes.len() == 1 { "" } else { "s" }
+                ))
+            }
         }
         Step::Find { query } => {
             // The whole tree is numbered, so a match keeps a ref `click` accepts.
@@ -628,6 +710,46 @@ fn run_step(
                 format_size(bytes.len() as u64)
             ))
         }
+        Step::ExpectText {
+            selector,
+            text,
+            timeout_ms,
+        } => {
+            session.expect_text(selector, text, *timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::ExpectAttr {
+            selector,
+            name,
+            value,
+            timeout_ms,
+        } => {
+            session.expect_attr(selector, name, value, *timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::ExpectCount {
+            selector,
+            count,
+            timeout_ms,
+        } => {
+            session.expect_count(selector, *count, *timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::Select { selector, option } => {
+            Outcome::with(session.select_option(selector, option, opts.default_timeout_ms)?)
+        }
+        Step::Check { selector, on } => {
+            session.set_checked(selector, *on, opts.default_timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::Storage(op) => {
+            session.queue_storage(op);
+            Outcome::with("applies at the next goto or reload")
+        }
+        Step::Emulate(emulation) => {
+            session.emulate(emulation)?;
+            Outcome::ok()
+        }
         Step::Html { path } => match path {
             Some(p) => {
                 let html = session.get_html()?;
@@ -648,7 +770,7 @@ fn run_step(
     if !silent {
         let word = status_word(&outcome.status, c);
         let prefix = if opts.verbose {
-            format!("[{step_num}] {} ", verb_of(step))
+            format!("[{step_num}] {} ", step.verb())
         } else {
             String::new()
         };
@@ -679,8 +801,9 @@ fn run_step(
 fn caption_texts(steps: &[Step], texts: &mut Vec<String>) {
     for step in steps {
         match step {
-            Step::Caption { text, .. } => texts.push(text.clone()),
+            Step::Caption { text, say, .. } => texts.push(say.clone().unwrap_or(text.clone())),
             Step::If { then, .. } => caption_texts(std::slice::from_ref(then), texts),
+            Step::Setup(inner) => caption_texts(std::slice::from_ref(inner), texts),
             _ => {}
         }
     }
@@ -690,53 +813,6 @@ fn pointer(at: &Point) -> cdp::PointerAt<'_> {
     match at {
         Point::Locator(spec) => cdp::PointerAt::Locator(spec),
         Point::At { x, y } => cdp::PointerAt::Xy(*x, *y),
-    }
-}
-
-fn verb_of(step: &Step) -> &'static str {
-    match step {
-        Step::Goto(_) => "goto",
-        Step::Viewport { .. } => "viewport",
-        Step::WaitFor { .. } => "wait-for",
-        Step::WaitForUrl { .. } => "wait-for-url",
-        Step::WaitForHydration { .. } => "wait-for-hydration",
-        Step::Wait { .. } => "wait",
-        Step::Record { .. } | Step::RecordSpeed { .. } | Step::RecordDrop => "record",
-        Step::If { visible: true, .. } => "if",
-        Step::If { .. } => "unless",
-        Step::Caption { .. } => "caption",
-        Step::Highlight { .. } => "highlight",
-        Step::Scroll { .. } => "scroll",
-        Step::Zoom { .. } => "zoom",
-        Step::ZoomOut { .. } => "zoom",
-        Step::Scene { .. } => "scene",
-        Step::Reload { .. } => "reload",
-        Step::Click { .. } => "click",
-        Step::Hover { .. } => "hover",
-        Step::MouseDown { .. } => "mouse-down",
-        Step::MouseMove { .. } => "mouse-move",
-        Step::MouseUp => "mouse-up",
-        Step::Drag { .. } => "drag",
-        Step::Upload { .. } => "upload",
-        Step::Press { .. } => "press",
-        Step::Type { clear: true, .. } => "fill",
-        Step::Type { .. } => "type",
-        Step::TypeEnv { clear: true, .. } => "fill-env",
-        Step::TypeEnv { .. } => "type-env",
-        Step::Eval { .. } => "eval",
-        Step::Snapshot { .. } => "snapshot",
-        Step::Frame { .. } => "frame",
-        Step::Url => "url",
-        Step::Title => "title",
-        Step::A11y => "a11y",
-        Step::Dialog { .. } => "dialog",
-        Step::Find { .. } => "find",
-        Step::Text { .. } => "text",
-        Step::Console { .. } => "console",
-        Step::Screenshot { .. } => "screenshot",
-        Step::Pdf { .. } => "pdf",
-        Step::Html { .. } => "html",
-        Step::Close => "close",
     }
 }
 
@@ -913,6 +989,66 @@ fn render_console(entries: &[ConsoleEntry], mode: ConsoleMode) -> RenderedConsol
     }
 }
 
+/// Screenshot for `--frames`: `<dir>/<step>-<first words>.png`, sorted in
+/// script order.
+fn save_frame(
+    session: &mut CdpSession,
+    dir: &str,
+    step: usize,
+    text: &str,
+) -> Result<String, String> {
+    let slug: Vec<String> = text
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .take(6)
+        .map(str::to_lowercase)
+        .collect();
+    fs::create_dir_all(dir).map_err(|e| format!("failed to create '{dir}': {e}"))?;
+    let path = format!(
+        "{}/{step:03}-{}.png",
+        dir.trim_end_matches('/'),
+        slug.join("-")
+    );
+    let png = session.capture_screenshot(false, None)?;
+    fs::write(&path, png).map_err(|e| format!("failed to save frame '{path}': {e}"))?;
+    Ok(path)
+}
+
+/// The file in a session's profile that keeps its last `viewport`.
+fn viewport_file(session: &str) -> Option<std::path::PathBuf> {
+    browser::resolve_session_path(session)
+        .ok()
+        .map(|d| d.join("belt-viewport"))
+}
+
+fn saved_viewport(session: &str) -> Option<(u32, u32)> {
+    let text = fs::read_to_string(viewport_file(session)?).ok()?;
+    let (w, h) = text.trim().split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+fn save_viewport(session: &str, width: u32, height: u32) -> Result<(), String> {
+    let Some(path) = viewport_file(session) else {
+        return Ok(());
+    };
+    // With --user-data-dir the session folder may not exist yet.
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    fs::write(&path, format!("{width}x{height}"))
+        .map_err(|e| format!("failed to save the viewport to '{}': {e}", path.display()))
+}
+
+/// `eval` output capped at `EVAL_LIMIT`, naming how much was cut.
+fn cap(s: &str) -> String {
+    let n = s.chars().count();
+    if n <= EVAL_LIMIT {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(EVAL_LIMIT).collect();
+    format!("{head}\n[truncated {} chars]", n - EVAL_LIMIT)
+}
+
 fn truncate(s: &str, limit: usize) -> String {
     if s.chars().count() <= limit {
         return s.to_string();
@@ -928,6 +1064,13 @@ mod tests {
     use std::io::Read;
     use std::net::TcpListener;
     use std::thread;
+
+    #[test]
+    fn cap_names_what_it_cut() {
+        assert_eq!(cap("abc"), "abc");
+        let long = "x".repeat(EVAL_LIMIT + 5);
+        assert!(cap(&long).ends_with("\n[truncated 5 chars]"));
+    }
 
     #[test]
     fn origin_is_scheme_host_and_port() {
@@ -1041,6 +1184,12 @@ mod tests {
             stream_stdin: false,
             end_marker: None,
             tts: None,
+            tts_refresh: false,
+            dry_run: false,
+            init_scripts: Vec::new(),
+            frames: None,
+            retake: Vec::new(),
+            retakes: 1,
         };
 
         let mut step_num = 0;

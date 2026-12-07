@@ -1,8 +1,8 @@
 //! Zero-dependency Chrome DevTools Protocol (CDP) WebSocket client.
 
-use crate::dsl::{reading_ms, Edge, Entrance};
+use crate::dsl::{reading_ms, Edge, Emulation, Entrance, StorageOp};
 use crate::locator;
-use crate::record::{now_secs, Finished, Recorder};
+use crate::record::{now_secs, Finished, Recorder, Take};
 use local_common::{
     base64,
     json::{self, JsonValue},
@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub struct WebSocketClient {
     stream: TcpStream,
@@ -325,10 +325,37 @@ pub struct CdpSession {
     gpu_notes: Arc<Mutex<Vec<String>>>,
     /// Page scale. `1` means `body` has no camera transform.
     camera: f64,
+    /// Viewport point the camera scales about; `None` is the centre.
+    zoom_origin: Option<(f64, f64)>,
     /// A scene entrance waiting for the next `goto` or `reload`.
     scene: Option<ArmedScene>,
     /// Scenes already played. The first one fades up from black.
     scenes_shown: u32,
+    /// `storage` changes, as JavaScript, for the next `goto` or `reload`.
+    pending_storage: Vec<String>,
+    /// The next travelling scene opens a take on a black screen: it skips
+    /// its fade to black, which the join draws as a bridge.
+    take_open: bool,
+    /// Last `viewport`, and every `emulate` since launch, so a take can put
+    /// back the state the steps before it left.
+    viewport: Option<(u32, u32)>,
+    emulations: Vec<Emulation>,
+    /// CSS media features set by `emulate`; Chrome replaces them all per call.
+    media: Vec<(String, String)>,
+}
+
+/// Viewport and emulation to put back before each take.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Baseline {
+    viewport: Option<(u32, u32)>,
+    emulations: Vec<Emulation>,
+}
+
+/// Queued storage changes installed for the next document: the init
+/// script's id, and the mark the document sets once it has run them.
+struct Seed {
+    id: String,
+    mark: String,
 }
 
 /// An armed `scene` verb.
@@ -399,6 +426,10 @@ const PRESS_BEAT_MS: u64 = 120;
 const STOP_SETTLE_MS: u64 = 100;
 /// Screencast JPEG quality (0-100).
 const JPEG_QUALITY: f64 = 85.0;
+/// Characters of an element's text an `expect-text` failure quotes.
+const TEXT_PREVIEW: usize = 120;
+/// How long `check` waits for a clicked control to show its new state.
+const CHECK_SETTLE_MS: u64 = 1_000;
 
 /// Milliseconds to wait before sample `i` (1-based) so the waits sum to
 /// `over_ms`. A duration shorter than `steps` still spends those milliseconds
@@ -451,8 +482,14 @@ impl CdpSession {
             caption: None,
             gpu_notes: Arc::new(Mutex::new(Vec::new())),
             camera: 1.0,
+            zoom_origin: None,
+            pending_storage: Vec::new(),
             scene: None,
             scenes_shown: 0,
+            media: Vec::new(),
+            take_open: false,
+            viewport: None,
+            emulations: Vec::new(),
         }
     }
 
@@ -539,7 +576,75 @@ impl CdpSession {
         if self.is_recording() {
             return Err("already recording; run 'record stop' first".to_string());
         }
-        let mut recorder = Recorder::start(path)?;
+        self.record_with(Recorder::start(path)?, crf)
+    }
+
+    /// Record a take into `dir`, for [`Self::stop_take`].
+    pub fn start_take(&mut self, dir: PathBuf, out: &str) -> Result<(), String> {
+        if self.is_recording() {
+            return Err("already recording; run 'record stop' first".to_string());
+        }
+        self.record_with(Recorder::start_in(dir, out)?, None)
+    }
+
+    /// Wait until the take holds a frame, so its first frame is the screen
+    /// as the take starts: the join draws the transition into it.
+    pub fn await_frame(&mut self, timeout_ms: u64) -> Result<(), String> {
+        let end = Instant::now() + Duration::from_millis(timeout_ms);
+        while self
+            .recording
+            .as_ref()
+            .is_some_and(|r| r.recorder.frame_count() == 0)
+            && Instant::now() < end
+        {
+            self.idle(10)?;
+        }
+        match &self.recording {
+            Some(r) if r.recorder.frame_count() == 0 => Err(format!(
+                "no frame within {timeout_ms}ms, so the take has no opening screen"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// End a take's recording and seal it, without encoding.
+    pub fn stop_take(&mut self) -> Result<Take, String> {
+        if let Some(r) = self.recording.as_mut() {
+            r.recorder.end_drop(now_secs());
+        }
+        self.end_recording()
+            .ok_or_else(|| "not recording".to_string())?
+            .seal()
+    }
+
+    /// Drop a failed take's recording. Its frames stay for a look.
+    pub fn abandon_take(&mut self) {
+        let _ = self.end_recording();
+    }
+
+    /// Reset scene and caption state for take `first` or a later one, which
+    /// opens on a black screen with no fade out (the join draws that).
+    pub fn begin_take(&mut self, first: bool) -> Result<(), String> {
+        self.scene = None;
+        self.scenes_shown = u32::from(!first);
+        self.take_open = !first;
+        if self.caption.is_some() {
+            self.caption("", 0, None, false)?;
+        }
+        Ok(())
+    }
+
+    /// Cover the page in black, for a take that opens with a fade or card.
+    pub fn black_screen(&mut self) -> Result<(), String> {
+        self.cover(1.0, None)
+    }
+
+    /// A chapter at this moment of the recording.
+    pub fn chapter_now(&mut self, title: &str) {
+        self.mark_chapter(title);
+    }
+
+    fn record_with(&mut self, mut recorder: Recorder, crf: Option<u8>) -> Result<(), String> {
         if let Some(crf) = crf {
             recorder.set_crf(crf);
         }
@@ -556,20 +661,7 @@ impl CdpSession {
             cursor_script: String::new(),
         });
         let started = (|| -> Result<(), String> {
-            let mut src = HashMap::new();
-            src.insert(
-                "source".to_string(),
-                JsonValue::String(CURSOR_JS.to_string()),
-            );
-            let id = self
-                .call(
-                    "Page.addScriptToEvaluateOnNewDocument",
-                    JsonValue::Object(src),
-                )?
-                .get("identifier")
-                .and_then(|i| i.as_str())
-                .unwrap_or_default()
-                .to_string();
+            let id = self.add_init_script(CURSOR_JS)?;
             if let Some(r) = self.recording.as_mut() {
                 r.cursor_script = id;
             }
@@ -783,7 +875,7 @@ impl CdpSession {
     c.setAttribute('aria-hidden', 'true');\n\
     wdHud().appendChild(c);\n\
   }}\n\
-  c.style.cssText = 'all:initial;box-sizing:content-box;position:fixed;left:50%;{anchor};transform:translateX(-50%);max-width:80vw;padding:.6em 1.1em;border-radius:.5em;background:rgba(0,0,0,.78);color:#fff;font:600 22px/1.35 system-ui,sans-serif;text-align:center;pointer-events:none;z-index:2';\n\
+  c.style.cssText = 'all:initial;box-sizing:content-box;position:fixed;left:50%;{anchor};transform:translateX(-50%);width:max-content;max-width:80vw;padding:.6em 1.1em;border-radius:.5em;background:rgba(0,0,0,.78);color:#fff;font:600 22px/1.35 system-ui,sans-serif;text-align:center;pointer-events:none;z-index:2';\n\
   c.textContent = {text};\n\
   c.style.display = c.textContent ? 'block' : 'none';\n\
   clearTimeout(window.__wdCaptionTimer);\n\
@@ -821,6 +913,23 @@ impl CdpSession {
         }
         self.scroll_to(spec, sample_wait(over_ms, parts, phase), timeout_ms)?;
         phase += 1;
+        // A target the scroll could not centre (a side panel that does not
+        // scroll sideways) would leave the frame if scaled about the centre.
+        let at = self.evaluate(
+            "(() => { const e = document.__wdScroll && document.__wdScroll.el; \
+              if (!e || !e.isConnected) return null; const r = e.getBoundingClientRect(); \
+              return [r.left + r.width / 2, r.top + r.height / 2, innerWidth, innerHeight]; })()",
+        )?;
+        self.zoom_origin = match at
+            .as_array()
+            .map(|a| a.iter().filter_map(JsonValue::as_f64).collect::<Vec<_>>())
+        {
+            Some(v) if v.len() == 4 => Some((
+                zoom_origin(v[0], v[2], scale),
+                zoom_origin(v[1], v[3], scale),
+            )),
+            _ => None,
+        };
         self.ease_scale(scale, sample_wait(over_ms, parts, phase))
     }
 
@@ -874,6 +983,7 @@ impl CdpSession {
         let entrance = self.coerce(scene.entrance, true);
         self.mark_chapter(&scene.title);
         let over = scene.over_ms;
+        let take_open = std::mem::take(&mut self.take_open);
         match entrance {
             Entrance::Cut => {
                 let from = now_secs();
@@ -883,7 +993,7 @@ impl CdpSession {
             }
             Entrance::Fade => {
                 let opening = self.scenes_shown == 1;
-                if !opening {
+                if !opening && !take_open {
                     self.black_out(over / 2)?;
                 }
                 let from = now_secs();
@@ -922,7 +1032,9 @@ impl CdpSession {
                 self.slide_still(edge, over)
             }
             Entrance::Card => {
-                self.black_out(over / 2)?;
+                if !take_open {
+                    self.black_out(over / 2)?;
+                }
                 let from = now_secs();
                 if let Err(e) = nav(self) {
                     let _ = self.clear_overlay();
@@ -1003,7 +1115,7 @@ impl CdpSession {
               this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
               const end = read();
               ports.forEach((n, i) => n.scrollTo({ left: start[i][0], top: start[i][1], behavior: "instant" }));
-              doc.__wdScroll = { ports, start, end };
+              doc.__wdScroll = { ports, start, end, el: this };
             }"#,
         );
         self.release(&object_id);
@@ -1026,6 +1138,10 @@ impl CdpSession {
             1.0
         } else {
             scale
+        };
+        let (ox, oy) = match self.zoom_origin {
+            Some((x, y)) => (x.to_string(), y.to_string()),
+            None => ("innerWidth / 2".to_string(), "innerHeight / 2".to_string()),
         };
         let css = if self.camera == 1.0 {
             "null".to_string()
@@ -1061,8 +1177,8 @@ impl CdpSession {
                 }} \
                 body.setAttribute('data-wd-zoom', ''); \
               }} \
-              const x = window.scrollX + innerWidth / 2; \
-              const y = window.scrollY + innerHeight / 2; \
+              const x = window.scrollX + {ox}; \
+              const y = window.scrollY + {oy}; \
               body.style.transition = 'none'; \
               body.style.transformOrigin = x + 'px ' + y + 'px'; \
               body.style.transform = {css}; }})()"
@@ -1172,7 +1288,7 @@ impl CdpSession {
                 const p = document.createElement('div'); \
                 p.dataset.wdOverlay = ''; \
                 p.textContent = {title}; \
-                p.style.cssText = 'all:initial;box-sizing:content-box;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font:600 48px/1.2 system-ui,sans-serif;text-align:center;max-width:70vw'; \
+                p.style.cssText = 'all:initial;box-sizing:content-box;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font:600 48px/1.2 system-ui,sans-serif;text-align:center;width:max-content;max-width:70vw'; \
                 n.appendChild(p); \
               }} \
             }})()"
@@ -1456,13 +1572,18 @@ impl CdpSession {
     }
 
     fn navigate_raw(&mut self, url: &str, timeout_ms: u64) -> Result<(), String> {
+        let storage = self.arm_storage()?;
         let mut params = HashMap::new();
         params.insert("url".to_string(), JsonValue::String(url.to_string()));
-        self.call("Page.navigate", JsonValue::Object(params))?;
-
-        self.await_ready(timeout_ms);
+        let navigated = self.call("Page.navigate", JsonValue::Object(params));
+        if let Err(e) = navigated {
+            self.disarm_storage(storage);
+            return Err(e);
+        }
+        self.land(storage, timeout_ms);
         // The new document has no camera transform.
         self.camera = 1.0;
+        self.zoom_origin = None;
         self.restore_overlays()
     }
 
@@ -1495,6 +1616,7 @@ impl CdpSession {
             "Emulation.setDeviceMetricsOverride",
             JsonValue::Object(params),
         )?;
+        self.viewport = Some((width, height));
         Ok(())
     }
 
@@ -1670,7 +1792,9 @@ impl CdpSession {
                 Ok(Err(reason)) | Err(reason) => reason,
             };
             if start.elapsed() >= timeout {
-                return Err(format!("{reason} after {timeout_ms}ms"));
+                // A miss is usually followed by `snapshot`; name the likely targets now.
+                let hint = self.miss_hint(spec, &reason);
+                return Err(format!("{reason} after {timeout_ms}ms{hint}"));
             }
             let _ = self.idle(50);
         }
@@ -1707,6 +1831,42 @@ impl CdpSession {
         self.release(&object_id);
         // A probe that failed says nothing about visibility.
         visible.map(|_| Err(format!("'{spec}' matched but is not visible")))
+    }
+
+    /// What to add to a locator miss: no page at all, the viewport for a
+    /// hidden match (a narrow window folds responsive layouts), or nodes
+    /// with a similar name.
+    fn miss_hint(&mut self, spec: &str, reason: &str) -> String {
+        if self.current_url().is_ok_and(|u| u == "about:blank") {
+            return "; no page loaded: give a URL or goto".to_string();
+        }
+        if reason.ends_with("is not visible") {
+            let size = self.evaluate("innerWidth + 'x' + innerHeight").ok();
+            return size
+                .and_then(|v| v.as_str().map(|s| format!("; viewport {s}")))
+                .unwrap_or_default();
+        }
+        if reason.starts_with("no element matched") {
+            return self.near_misses(spec);
+        }
+        String::new()
+    }
+
+    /// `; did you mean …` with up to three snapshot nodes that share a word
+    /// with the locator's text, or nothing when none do or the tree fails.
+    fn near_misses(&mut self, spec: &str) -> String {
+        let Ok(nodes) = self.snapshot(false, usize::MAX) else {
+            return String::new();
+        };
+        let picks: Vec<String> = suggest(spec, &nodes)
+            .into_iter()
+            .map(|n| format!("{} {} \"{}\"", n.reference, n.role, n.name))
+            .collect();
+        if picks.is_empty() {
+            String::new()
+        } else {
+            format!("; did you mean {}", picks.join(", "))
+        }
     }
 
     fn resolve_reference(&mut self, reference: &str) -> Result<Option<String>, String> {
@@ -1954,9 +2114,15 @@ impl CdpSession {
     }
 
     fn reload_raw(&mut self, timeout_ms: u64) -> Result<(), String> {
-        self.call("Page.reload", JsonValue::Object(HashMap::new()))?;
-        self.await_ready(timeout_ms);
+        let storage = self.arm_storage()?;
+        let reloaded = self.call("Page.reload", JsonValue::Object(HashMap::new()));
+        if let Err(e) = reloaded {
+            self.disarm_storage(storage);
+            return Err(e);
+        }
+        self.land(storage, timeout_ms);
         self.camera = 1.0;
+        self.zoom_origin = None;
         self.restore_overlays()
     }
 
@@ -2220,6 +2386,11 @@ impl CdpSession {
                         const end = (this.value || "").length;
                         if (typeof this.setSelectionRange === "function") {
                             try { this.setSelectionRange(end, end); } catch (_) {}
+                        } else if (this.isContentEditable) {
+                            // The click put the caret mid-text; `type` appends.
+                            const sel = this.ownerDocument.getSelection();
+                            sel.selectAllChildren(this);
+                            sel.collapseToEnd();
                         }
                     }"#
                 },
@@ -2249,6 +2420,434 @@ impl CdpSession {
 
         self.release(&object_id);
         result
+    }
+
+    /// Queue a `localStorage` change for the next `goto` or `reload`.
+    pub fn queue_storage(&mut self, op: &StorageOp) {
+        let q = |s: &str| JsonValue::String(s.to_string()).to_json_string();
+        self.pending_storage.push(match op {
+            StorageOp::Set { key, value } => format!("localStorage.setItem({}, {});", q(key), q(value)),
+            StorageOp::Clear { prefix: None } => "localStorage.clear();".to_string(),
+            StorageOp::Clear { prefix: Some(p) } => format!(
+                "Object.keys(localStorage).filter(k => k.startsWith({})).forEach(k => localStorage.removeItem(k));",
+                q(p)
+            ),
+        });
+    }
+
+    /// Install the queued storage changes for the document about to load,
+    /// top frame only, before its scripts. The queue stays until the
+    /// navigation is sent, so a failed one keeps it for the next.
+    fn arm_storage(&mut self) -> Result<Option<Seed>, String> {
+        if self.pending_storage.is_empty() {
+            return Ok(None);
+        }
+        // Unique per seed, even against a document an earlier run seeded.
+        let mark = format!(
+            "{:x}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let body = self.pending_storage.join(" ");
+        let id = self.add_init_script(&format!(
+            "if (window.top === window) {{ window.__wdSeed = '{mark}'; try {{ {body} }} catch (e) {{ console.error('storage: ' + e); }} }}"
+        ))?;
+        Ok(Some(Seed { id, mark }))
+    }
+
+    /// Wait for the document a navigation loads, then drop its storage seed.
+    /// `readyState` alone can answer from the old document of a reload, so
+    /// a seed waits until the new document says it ran it.
+    fn land(&mut self, seed: Option<Seed>, timeout_ms: u64) {
+        if let Some(seed) = &seed {
+            self.pending_storage.clear();
+            let start = Instant::now();
+            let seeded = |s: &mut Self| {
+                s.evaluate("window.__wdSeed")
+                    .is_ok_and(|v| v.as_str() == Some(seed.mark.as_str()))
+            };
+            while start.elapsed() < Duration::from_millis(timeout_ms) && !seeded(self) {
+                let _ = self.idle(50);
+            }
+        }
+        self.await_ready(timeout_ms);
+        self.disarm_storage(seed);
+    }
+
+    /// The changes apply once: a later navigation keeps what the page wrote.
+    fn disarm_storage(&mut self, seed: Option<Seed>) {
+        if let Some(Seed { id, .. }) = seed {
+            let mut p = HashMap::new();
+            p.insert("identifier".to_string(), JsonValue::String(id));
+            let _ = self.call(
+                "Page.removeScriptToEvaluateOnNewDocument",
+                JsonValue::Object(p),
+            );
+        }
+    }
+
+    /// Run `source` in every new document, before the page's own scripts.
+    /// Returns the script's id.
+    pub fn add_init_script(&mut self, source: &str) -> Result<String, String> {
+        let mut params = HashMap::new();
+        params.insert("source".to_string(), JsonValue::String(source.to_string()));
+        Ok(self
+            .call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                JsonValue::Object(params),
+            )?
+            .get("identifier")
+            .and_then(|i| i.as_str())
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    /// Retry `check` every 50ms until it passes or `timeout_ms` runs out; the
+    /// error is the last failure's reason. A failed lookup (`Err`) is retried
+    /// too, as in `resolve_with`: a frame that is navigating has no context yet.
+    fn poll(
+        &mut self,
+        timeout_ms: u64,
+        mut check: impl FnMut(&mut Self) -> Result<Result<(), String>, String>,
+    ) -> Result<(), String> {
+        let start = Instant::now();
+        loop {
+            let reason = match check(self) {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(reason)) | Err(reason) => reason,
+            };
+            if start.elapsed() >= Duration::from_millis(timeout_ms) {
+                return Err(format!("{reason} after {timeout_ms}ms"));
+            }
+            self.idle(50)?;
+        }
+    }
+
+    /// Wait until `spec`'s visible text contains `want` (spaces collapsed).
+    /// Wait until attribute `name` reads exactly `want`. A click can report
+    /// `ok` while the app refuses it; `aria-expanded` and friends tell.
+    pub fn expect_attr(
+        &mut self,
+        spec: &str,
+        name: &str,
+        want: &str,
+        timeout_ms: u64,
+    ) -> Result<(), String> {
+        let read = format!(
+            "function() {{ return this.getAttribute({}); }}",
+            JsonValue::String(name.to_string()).to_json_string()
+        );
+        self.poll(timeout_ms, |s| {
+            let object_id = match s.probe(spec, false)? {
+                Ok(id) => id,
+                Err(reason) => return Ok(Err(reason)),
+            };
+            let got = s.call_on(&object_id, &read);
+            s.release(&object_id);
+            match got? {
+                JsonValue::String(v) if v == want => Ok(Ok(())),
+                JsonValue::String(v) => {
+                    Ok(Err(format!("'{spec}' has {name}=\"{v}\", not \"{want}\"")))
+                }
+                _ => Ok(Err(format!("'{spec}' has no {name} attribute"))),
+            }
+        })
+    }
+
+    pub fn expect_text(&mut self, spec: &str, want: &str, timeout_ms: u64) -> Result<(), String> {
+        let collapse = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let want = collapse(want);
+        // `contains("")` always passes, so an empty value would assert nothing.
+        if want.is_empty() {
+            return Err("expect-text needs non-empty text to look for".into());
+        }
+        self.poll(timeout_ms, |s| {
+            let object_id = match s.probe(spec, true)? {
+                Ok(id) => id,
+                Err(reason) => return Ok(Err(reason)),
+            };
+            let text = s.call_on(
+                &object_id,
+                "function() { return this.innerText || this.value || ''; }",
+            );
+            s.release(&object_id);
+            let text = collapse(text?.as_str().unwrap_or_default());
+            if text.contains(&want) {
+                return Ok(Ok(()));
+            }
+            let shown: String = text.chars().take(TEXT_PREVIEW).collect();
+            let more = if text.chars().count() > TEXT_PREVIEW {
+                "…"
+            } else {
+                ""
+            };
+            Ok(Err(format!(
+                "'{spec}' does not contain '{want}'; it reads '{shown}{more}'"
+            )))
+        })
+    }
+
+    /// Wait until exactly `count` visible elements match `spec`.
+    pub fn expect_count(
+        &mut self,
+        spec: &str,
+        count: usize,
+        timeout_ms: u64,
+    ) -> Result<(), String> {
+        if spec.starts_with("ref=") {
+            return Err("expect-count needs a locator that can match many; ref= names one".into());
+        }
+        let js = locator::with_prelude(&format!(
+            "window.__wd.findAll(\"{}\", true).filter(window.__wd.visible).length",
+            json::escape_str(spec)
+        ));
+        self.poll(timeout_ms, |s| {
+            let found = s.evaluate(&js)?.as_f64().unwrap_or(0.0) as usize;
+            Ok(if found == count {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected {count} visible matches of '{spec}', found {found}"
+                ))
+            })
+        })
+    }
+
+    /// Choose the `<select>` option whose value or label is `want`, as a
+    /// person would, firing `input` and `change`. Returns the option's label.
+    /// The locator may name the select, its `<label>`, or an element that holds it.
+    pub fn select_option(
+        &mut self,
+        spec: &str,
+        want: &str,
+        timeout_ms: u64,
+    ) -> Result<String, String> {
+        let object_id = self.resolve(spec, timeout_ms)?;
+        let picked = self.call_on(
+            &object_id,
+            &format!(
+                r#"function() {{
+                  const want = {};
+                  const norm = (s) => String(s).replace(/\s+/g, ' ').trim();
+                  const sel = this.tagName === 'SELECT' ? this : (this.control || this.querySelector('select'));
+                  if (!sel || sel.tagName !== 'SELECT') return {{ error: 'is not a <select>, its label, or a box that holds one' }};
+                  const opts = Array.from(sel.options);
+                  const opt = opts.find((o) => o.value === want) || opts.find((o) => norm(o.label) === norm(want));
+                  if (!opt) return {{ error: 'has no option ' + JSON.stringify(want) + '; it has: ' + opts.map((o) => norm(o.label)).join(', ') }};
+                  // `:disabled` also covers a disabled <optgroup> or <fieldset>.
+                  if (opt.matches(':disabled') || sel.matches(':disabled')) return {{ error: 'option ' + JSON.stringify(norm(opt.label)) + ' is disabled' }};
+                  sel.focus();
+                  // By index: two options may share a value.
+                  sel.selectedIndex = opt.index;
+                  sel.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                  sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                  return {{ label: norm(opt.label) }};
+                }}"#,
+                JsonValue::String(want.to_string()).to_json_string()
+            ),
+        );
+        self.release(&object_id);
+        let picked = picked?;
+        match (picked.get("label"), picked.get("error")) {
+            (Some(label), _) => Ok(label.as_str().unwrap_or_default().to_string()),
+            (_, Some(e)) => Err(format!("'{spec}' {}", e.as_str().unwrap_or_default())),
+            _ => Err(format!("'{spec}': select returned nothing")),
+        }
+    }
+
+    /// Click a checkbox, radio or switch (or its label) unless it is already
+    /// in the `on` state, then confirm the page took the click.
+    pub fn set_checked(&mut self, spec: &str, on: bool, timeout_ms: u64) -> Result<(), String> {
+        const STATE: &str = r#"function() {
+          const box = (e) => e && (e.matches('input[type=checkbox], input[type=radio]') || e.hasAttribute('aria-checked'));
+          const el = [this, this.control, this.querySelector('input[type=checkbox], input[type=radio], [aria-checked]')].find(box);
+          if (!el) return null;
+          return el.tagName === 'INPUT' ? el.checked : el.getAttribute('aria-checked') === 'true';
+        }"#;
+        let object_id = self.resolve(spec, timeout_ms)?;
+        let result = (|| {
+            let before = self.call_on(&object_id, STATE)?;
+            let Some(state) = before.as_bool() else {
+                return Err(format!(
+                    "'{spec}' is not a checkbox, radio or switch, or a label for one"
+                ));
+            };
+            if state == on {
+                return Ok(());
+            }
+            self.click_object(&object_id)?;
+            // A custom switch may render its new state a beat later, or
+            // replace its node: read the control the locator finds now.
+            self.poll(CHECK_SETTLE_MS, |s| {
+                let now = if spec.starts_with("ref=") {
+                    None
+                } else {
+                    s.probe(spec, true)?.ok()
+                };
+                let state = s.call_on(now.as_deref().unwrap_or(&object_id), STATE);
+                if let Some(id) = &now {
+                    s.release(id);
+                }
+                Ok(if state?.as_bool() == Some(on) {
+                    Ok(())
+                } else {
+                    Err(format!("'{spec}' did not change state on click"))
+                })
+            })
+        })();
+        self.release(&object_id);
+        result
+    }
+
+    /// Override what the page sees for the rest of the run.
+    pub fn emulate(&mut self, emulation: &Emulation) -> Result<(), String> {
+        self.apply_emulation(emulation)?;
+        self.emulations.push(emulation.clone());
+        Ok(())
+    }
+
+    /// The viewport and emulation now, for [`Self::restore`].
+    pub fn baseline(&self) -> Baseline {
+        Baseline {
+            viewport: self.viewport,
+            emulations: self.emulations.clone(),
+        }
+    }
+
+    /// Put back the viewport and emulation of `base`, so a take sees the
+    /// same browser whether it runs after other takes or alone.
+    pub fn restore(&mut self, base: &Baseline) -> Result<(), String> {
+        if self.viewport != base.viewport {
+            match base.viewport {
+                Some((w, h)) => self.set_viewport(w, h)?,
+                None => {
+                    self.call(
+                        "Emulation.clearDeviceMetricsOverride",
+                        JsonValue::Object(HashMap::new()),
+                    )?;
+                    self.viewport = None;
+                }
+            }
+        }
+        if self.emulations == base.emulations {
+            return Ok(());
+        }
+        // Undo every override, then apply the baseline's in order.
+        self.media.clear();
+        self.call(
+            "Emulation.setEmulatedMedia",
+            JsonValue::Object(HashMap::from([(
+                "features".to_string(),
+                JsonValue::Array(Vec::new()),
+            )])),
+        )?;
+        let empty = || JsonValue::Object(HashMap::new());
+        if self
+            .emulations
+            .iter()
+            .any(|e| matches!(e, Emulation::UserAgent(_)))
+        {
+            let ua = self
+                .call("Browser.getVersion", empty())?
+                .get("userAgent")
+                .and_then(|u| u.as_str())
+                .unwrap_or_default()
+                .to_string();
+            self.call(
+                "Emulation.setUserAgentOverride",
+                JsonValue::Object(HashMap::from([(
+                    "userAgent".to_string(),
+                    JsonValue::String(ua),
+                )])),
+            )?;
+        }
+        if self
+            .emulations
+            .iter()
+            .any(|e| matches!(e, Emulation::Geolocation { .. }))
+        {
+            self.call("Emulation.clearGeolocationOverride", empty())?;
+        }
+        if self
+            .emulations
+            .iter()
+            .any(|e| matches!(e, Emulation::Touch(_)))
+        {
+            self.apply_emulation(&Emulation::Touch(false))?;
+        }
+        for e in &base.emulations {
+            self.apply_emulation(e)?;
+        }
+        self.emulations = base.emulations.clone();
+        Ok(())
+    }
+
+    fn apply_emulation(&mut self, emulation: &Emulation) -> Result<(), String> {
+        let obj = |pairs: Vec<(&str, JsonValue)>| {
+            JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        };
+        match emulation {
+            Emulation::Media { feature, value } => {
+                self.media.retain(|(f, _)| f != feature);
+                self.media.push((feature.clone(), value.clone()));
+                let features = self
+                    .media
+                    .iter()
+                    .map(|(f, v)| {
+                        obj(vec![
+                            ("name", JsonValue::String(f.clone())),
+                            ("value", JsonValue::String(v.clone())),
+                        ])
+                    })
+                    .collect();
+                self.call(
+                    "Emulation.setEmulatedMedia",
+                    obj(vec![("features", JsonValue::Array(features))]),
+                )?;
+            }
+            Emulation::UserAgent(ua) => {
+                self.call(
+                    "Emulation.setUserAgentOverride",
+                    obj(vec![("userAgent", JsonValue::String(ua.clone()))]),
+                )?;
+            }
+            Emulation::Geolocation {
+                latitude,
+                longitude,
+            } => {
+                // Without the grant, a headless page's request is denied.
+                self.call(
+                    "Browser.grantPermissions",
+                    obj(vec![(
+                        "permissions",
+                        JsonValue::Array(vec![JsonValue::String("geolocation".into())]),
+                    )]),
+                )?;
+                self.call(
+                    "Emulation.setGeolocationOverride",
+                    obj(vec![
+                        ("latitude", JsonValue::Number(*latitude)),
+                        ("longitude", JsonValue::Number(*longitude)),
+                        ("accuracy", JsonValue::Number(10.0)),
+                    ]),
+                )?;
+            }
+            Emulation::Touch(on) => {
+                self.call(
+                    "Emulation.setTouchEmulationEnabled",
+                    obj(vec![
+                        ("enabled", JsonValue::Bool(*on)),
+                        (
+                            "maxTouchPoints",
+                            JsonValue::Number(if *on { 5.0 } else { 1.0 }),
+                        ),
+                    ]),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub fn capture_screenshot(
@@ -2524,8 +3123,56 @@ fn throw_if_exception(resp: &JsonValue) -> Result<(), String> {
     Ok(())
 }
 
-/// Roles worth listing by default: the things an agent can act on, plus the
-/// landmarks it needs to know where it is.
+/// Up to three nodes ranked by how many of the locator's words (3+ chars,
+/// any case) their name shares as whole words, then by the locator's role. Words come
+/// first: the wrong role with the right name is the usual miss (a
+/// `combobox` taken for a `button`). Only the last `>>` part counts.
+fn suggest<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
+    let last = spec.rsplit(">>").next().unwrap_or(spec).trim();
+    let role = last.strip_prefix("role=").map(|r| {
+        r.split_once(':')
+            .map_or(r, |(r, _)| r)
+            .trim()
+            .to_lowercase()
+    });
+    let text = last
+        .strip_prefix("text=")
+        .or_else(|| {
+            last.strip_prefix("role=")
+                .map(|r| r.split_once(':').map_or(r, |(_, n)| n))
+        })
+        .or_else(|| last.strip_prefix("sel="))
+        .unwrap_or(last)
+        .to_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .collect();
+    let mut scored: Vec<((usize, bool), &SnapshotNode)> = nodes
+        .iter()
+        .filter_map(|n| {
+            let name = n.name.to_lowercase();
+            let name_words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).collect();
+            let hits = words.iter().filter(|w| name_words.contains(w)).count();
+            let same_role = role.as_deref() == Some(n.role.as_str());
+            (hits > 0).then_some(((hits, same_role), n))
+        })
+        .collect();
+    // Stable sort keeps reading order among equal scores.
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+    scored.into_iter().take(3).map(|(_, n)| n).collect()
+}
+
+/// Origin on one axis (viewport px) for scaling by `scale`, so the point at
+/// `at` lands as near the middle of `len` as it can. Kept within the
+/// viewport: any origin there keeps the scaled page over the whole frame.
+fn zoom_origin(at: f64, len: f64, scale: f64) -> f64 {
+    if scale <= 1.0 {
+        return len / 2.0;
+    }
+    ((at * scale - len / 2.0) / (scale - 1.0)).clamp(0.0, len)
+}
+
 fn is_interesting_role(role: &str) -> bool {
     matches!(
         role,
@@ -2616,6 +3263,58 @@ mod tests {
         assert_eq!(sample_wait(300, 500, 1), 1);
         assert_eq!(sample_wait(300, 500, 300), 1);
         assert_eq!(sample_wait(300, 500, 301), 0);
+    }
+
+    #[test]
+    fn zoom_origin_centres_the_target_without_leaving_the_frame() {
+        // Centred target: scale about the centre.
+        assert_eq!(zoom_origin(800.0, 1600.0, 2.0), 800.0);
+        // Off-centre target that fits: it lands in the middle.
+        let o = zoom_origin(600.0, 1600.0, 2.0);
+        assert_eq!(o + (600.0 - o) * 2.0, 800.0);
+        // #57: a side-panel target at x=1444 stays in frame at 1.6x.
+        let o = zoom_origin(1444.0, 1600.0, 1.6);
+        assert_eq!(o, 1600.0);
+        let lands = o + (1444.0 - o) * 1.6;
+        assert!((0.0..1600.0).contains(&lands), "{lands}");
+    }
+
+    #[test]
+    fn suggest_ranks_by_shared_words() {
+        let node = |r: &str, role: &str, name: &str| SnapshotNode {
+            reference: r.into(),
+            role: role.into(),
+            name: name.into(),
+            backend_node_id: 0,
+        };
+        let nodes = [
+            node("e1", "link", "Home"),
+            node("e2", "button", "Save draft"),
+            node("e3", "button", "Save changes"),
+        ];
+        let refs = |spec| {
+            suggest(spec, &nodes)
+                .iter()
+                .map(|n| n.reference.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(refs("role=button:Save changes now"), ["e3", "e2"]);
+        // Same words, so the locator's role breaks the tie.
+        assert_eq!(refs("role=link:save"), ["e2", "e3"]);
+        // Whole words only: "all" is not a word of "Install".
+        let install = [node("e6", "button", "Install")];
+        assert!(suggest("role=button:Save all", &install).is_empty());
+        let combo = [
+            node("e4", "button", "Version"),
+            node("e5", "combobox", "PRODUCT_VERSION: Not set"),
+        ];
+        let picks: Vec<_> = suggest("role=button:Preview with PRODUCT_VERSION", &combo)
+            .iter()
+            .map(|n| n.reference.clone())
+            .collect();
+        assert_eq!(picks, ["e5", "e4"]);
+        assert_eq!(refs("dialog >> text=save"), ["e2", "e3"]);
+        assert!(refs("#go").is_empty());
     }
 
     #[test]

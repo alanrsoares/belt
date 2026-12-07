@@ -19,15 +19,23 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
     const s = getComputedStyle(el);
     return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0;
   },
-  // Labels come before `value`, so a filled field still matches its label.
+  // Chrome's order: labels, then content, then `title` (a tooltip) and
+  // `placeholder`. Labels come before `value`, so a filled field still
+  // matches its label.
   name(el) {
     const text = (e) => ((e && e.textContent) || '').trim();
     const join = (els) => els.map(text).filter(Boolean).join(' ');
     const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-    const v = el.getAttribute('aria-label') ||
-      join(ids.map((id) => document.getElementById(id))) ||
+    // A field's text is its options or initial value, never its name.
+    const field = /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
+    const pressable = el.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(el.type);
+    const v = join(ids.map((id) => document.getElementById(id))) ||
+      el.getAttribute('aria-label') ||
       join(Array.from(el.labels || [])) ||
-      el.getAttribute('title') || el.getAttribute('alt') || el.value || el.textContent || '';
+      el.getAttribute('alt') ||
+      (field ? '' : text(el)) ||
+      (pressable ? el.value : '') ||
+      el.getAttribute('title') || el.getAttribute('placeholder') || el.value || '';
     // Accessible names collapse formatting whitespace, line breaks included.
     return String(v).replace(/\s+/g, ' ').trim().toLowerCase();
   },
@@ -56,13 +64,19 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
   // controls (a toolbar `Delete` and a dialog `Delete`) can be told apart.
   // `visible` prefers the first visible match: responsive apps often render a
   // control twice and hide one copy with CSS.
+  // With none visible, the first hidden match still comes back, so a miss
+  // can say "matched but is not visible".
   find(spec, visible) {
-    const hits = window.__wd.findAll(spec);
-    return (visible && hits.find(window.__wd.visible)) || hits[0] || null;
+    const shown = visible && window.__wd.findAll(spec, true).find(window.__wd.visible);
+    return shown || window.__wd.findAll(spec, false)[0] || null;
   },
-  findAll(spec) {
-    return window.__wd.split(spec).reduce(
-      (roots, part) => Array.from(new Set(roots.flatMap((r) => window.__wd.findIn(r, part.trim())))),
+  // `visible` drops hidden `text=` matches of the last part before the
+  // innermost pick, so a hidden inner copy never shadows a visible button.
+  findAll(spec, visible) {
+    const parts = window.__wd.split(spec);
+    return parts.reduce(
+      (roots, part, i) => Array.from(new Set(roots.flatMap((r) =>
+        window.__wd.findIn(r, part.trim(), visible && i === parts.length - 1)))),
       [document]
     );
   },
@@ -101,12 +115,13 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
     parts.push(spec.slice(from));
     return parts;
   },
-  findIn(root, spec) {
+  findIn(root, spec, visible) {
     const all = () => (root === document ? document.body : root).querySelectorAll('*:not([data-wd-overlay])');
     const filter = (f) => Array.prototype.filter.call(all(), f);
     if (spec.startsWith('text=')) {
       const want = spec.slice(5).trim().toLowerCase();
-      const hits = filter((e) => (e.textContent || '').trim().toLowerCase().includes(want));
+      const hits = filter((e) => (e.textContent || '').trim().toLowerCase().includes(want) &&
+        (!visible || window.__wd.visible(e)));
       // Innermost match wins, so a wrapper div never shadows its own button.
       return hits.filter((e) => !hits.some((o) => o !== e && e.contains(o)));
     }

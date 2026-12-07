@@ -70,3 +70,31 @@ fn scroll_zoom_and_a_scene_wipe() {
         JsonValue::Null
     );
 }
+
+/// #57: a target in a right-hand panel the scroll cannot centre stays in
+/// frame once zoomed, instead of being scaled off the right edge.
+#[test]
+fn zoom_keeps_a_side_panel_target_in_frame() {
+    if find_browser(None).is_err() {
+        eprintln!("skipped: no Chromium-family browser found");
+        return;
+    }
+    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
+    cdp.set_viewport(1600, 900).unwrap();
+    cdp.navigate(
+        "data:text/html,<body style='margin:0;display:flex;height:100vh'>\
+         <main style='flex:1'>tree</main>\
+         <aside style='width:300px;overflow:auto'><div style='height:520px'></div>\
+         <input id='t' style='width:277px;height:32px' value='Default'>\
+         <div style='height:2000px'></div></aside></body>",
+        10_000,
+    )
+    .unwrap();
+    cdp.zoom_to("#t", 1.6, 0, 3_000).unwrap();
+    let r = cdp
+        .evaluate("(() => { const r = document.getElementById('t').getBoundingClientRect(); return [r.left, r.right, r.top, r.bottom]; })()")
+        .unwrap();
+    let v: Vec<f64> = r.as_array().unwrap().iter().map(num).collect();
+    assert!(v[0] >= 0.0 && v[1] <= 1600.0, "x out of frame: {v:?}");
+    assert!(v[2] >= 0.0 && v[3] <= 900.0, "y out of frame: {v:?}");
+}
