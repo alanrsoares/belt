@@ -3,7 +3,7 @@
 # llms.txt + llms-full.txt from apps/docs/content/ before `zola build`.
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 DOCS="$ROOT/apps/docs"
 STATIC="$DOCS/static"
 CONTENT="$DOCS/content"
@@ -73,9 +73,11 @@ append_page() {
   if [ "$list_in_index" = "1" ]; then
     printf '%s\n' "- [$title]($BASE_URL/$url_path): $desc" >> "$LLMS"
   fi
-  printf '%s\n\n# %s\n\n> %s\n> URL: %s/%s\n\n' '---' "$title" "$desc" "$BASE_URL" "$url_path" >> "$LLMS_FULL"
-  strip_frontmatter "$file" >> "$LLMS_FULL"
-  printf '\n' >> "$LLMS_FULL"
+  {
+    printf '%s\n\n# %s\n\n> %s\n> URL: %s/%s\n\n' '---' "$title" "$desc" "$BASE_URL" "$url_path"
+    strip_frontmatter "$file"
+    printf '\n'
+  } >> "$LLMS_FULL"
 }
 
 append_page "$CONTENT/install.md" "install/" 0
