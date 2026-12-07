@@ -1,8 +1,0 @@
-{#- A muted, looping demo video with its WebVTT captions. -#}
-<figure class="demo-video">
-  <video src="{{ get_url(path=src) }}" autoplay muted loop playsinline controls preload="metadata"{% if label %} aria-label="{{ label }}"{% endif %}>
-    {%- if captions %}
-    <track kind="captions" src="{{ get_url(path=captions) }}" srclang="en" label="English" default>
-    {%- endif %}
-  </video>
-</figure>

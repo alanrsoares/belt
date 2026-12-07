@@ -1,0 +1,10 @@
+{# Tera components, usable from templates and from Markdown content. #}
+
+{# A muted, looping demo video with its WebVTT captions. #}
+{% component demo_video(src, captions, label) %}
+<figure class="demo-video">
+  <video src="{{ get_url(path=src) }}" autoplay muted loop playsinline controls preload="metadata" aria-label="{{ label }}">
+    <track kind="captions" src="{{ get_url(path=captions) }}" srclang="en" label="English" default>
+  </video>
+</figure>
+{% endcomponent demo_video %}

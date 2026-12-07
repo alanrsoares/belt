@@ -21,8 +21,8 @@ strip_frontmatter() {
   awk -v base="$BASE_URL" '
     NR == 1 && $0 == "+++" { in_fm = 1; next }
     in_fm && $0 == "+++" { in_fm = 0; next }
-    # A shortcode (the demo video) is page markup, not text for an LLM.
-    !in_fm && !in_code && /^\{\{ *[a-z_]+\(.*\) *\}\}$/ { next }
+    # A component call (the demo video) is page markup, not text for an LLM.
+    !in_fm && !in_code && /^\{\{ *<[a-z_]+ .*\/> *\}\}$/ { next }
     !in_fm {
       if ($0 ~ /^[ \t]*(```|~~~)/) {
         in_code = !in_code
