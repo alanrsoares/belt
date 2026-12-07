@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/alanrsoares/belt/compare/belt-v0.7.0...belt-v0.7.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **belt:** retry ETXTBSY in local_version ([5aa9d97](https://github.com/alanrsoares/belt/commit/5aa9d97a432d2a9b4568d3e3559b092df222cc00))
+
 ## [0.7.0](https://github.com/alanrsoares/belt/compare/belt-v0.6.0...belt-v0.7.0) (2026-12-07)
 
 
