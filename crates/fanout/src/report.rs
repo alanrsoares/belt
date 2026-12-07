@@ -39,6 +39,11 @@ pub fn escape_property(s: &str) -> String {
 }
 
 fn workflow_command(line: &str) -> Option<String> {
+    // Hot path (every output line): skip the `strip_ansi` allocation. One
+    // colon, not `::`: an escape can sit between a marker's colons.
+    if !line.contains(':') {
+        return None;
+    }
     let plain = strip_ansi(line);
     let trimmed = plain.trim_start();
     trimmed.starts_with("::").then(|| trimmed.to_string())
@@ -223,6 +228,7 @@ mod tests {
     fn child_groups_are_dropped_from_the_tail() {
         assert!(!keep_in_tail("::group::inner"));
         assert!(!keep_in_tail("\x1b[90m  ::endgroup::"));
+        assert!(!keep_in_tail(":\x1b[0m:group:\x1b[0m:split"));
         assert!(keep_in_tail("::error::kept"));
         assert!(keep_in_tail("plain"));
     }

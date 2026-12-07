@@ -123,18 +123,22 @@ pub fn resolve_affected_packages(
         }
     }
 
-    let mut directly_changed = HashSet::new();
-
+    // Look up each changed file's ancestor dirs, not every file per package:
+    // O(files × depth), not O(files × packages).
+    let mut by_dir: HashMap<&Path, Vec<&str>> = HashMap::new();
     for pkg in pkgs {
         let rel_pkg_dir = match pkg.dir.strip_prefix(root_dir) {
             Ok(rel) => rel,
             Err(_) => Path::new(&pkg.name),
         };
+        by_dir.entry(rel_pkg_dir).or_default().push(&pkg.name);
+    }
 
-        for file in changed_files {
-            if file.starts_with(rel_pkg_dir) {
-                directly_changed.insert(pkg.name.clone());
-                break;
+    let mut directly_changed = HashSet::new();
+    for dir in changed_files.iter().flat_map(|f| f.ancestors()) {
+        for &name in by_dir.get(dir).into_iter().flatten() {
+            if !directly_changed.contains(name) {
+                directly_changed.insert(name.to_string());
             }
         }
     }
@@ -238,6 +242,24 @@ mod tests {
         // With dependents: @app/core and @app/ui (docs is unaffected)
         let with_deps = resolve_affected_packages(&pkgs, &changed, Path::new("/root"), true);
         assert_eq!(with_deps, vec!["@app/core", "@app/ui"]);
+    }
+
+    #[test]
+    fn files_match_every_enclosing_package_by_whole_dir() {
+        let pkg = |name: &str, dir: &str| WorkspacePkg {
+            name: name.into(),
+            dir: PathBuf::from(dir),
+            scripts: vec![],
+            internal_deps: vec![],
+        };
+        let pkgs = vec![
+            pkg("core", "/root/packages/core"),
+            pkg("core-ui", "/root/packages/core-ui"),
+            pkg("nested", "/root/packages/core/nested"),
+        ];
+        let changed = vec![PathBuf::from("packages/core/nested/a.ts")];
+        let got = resolve_affected_packages(&pkgs, &changed, Path::new("/root"), false);
+        assert_eq!(got, vec!["core", "nested"]);
     }
 
     #[test]
