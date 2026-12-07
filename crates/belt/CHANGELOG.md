@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/alanrsoares/belt/compare/belt-v0.6.0...belt-v0.7.0) (2026-12-07)
+
+
+### Features
+
+* **docs:** migrate docs to zola and tighten perf ([#51](https://github.com/alanrsoares/belt/issues/51)) ([8db1ccf](https://github.com/alanrsoares/belt/commit/8db1ccfef684ea21f62f1b7e0317cd96b32d9177))
+
 ## [0.6.0](https://github.com/alanrsoares/belt/compare/belt-v0.5.0...belt-v0.6.0) (2026-12-06)
 
 

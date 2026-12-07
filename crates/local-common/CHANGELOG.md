@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.5.0](https://github.com/alanrsoares/belt/compare/local-common-v0.4.1...local-common-v0.5.0) (2026-12-07)
+
+
+### Features
+
+* **docs:** add starlight docs site ([#50](https://github.com/alanrsoares/belt/issues/50)) ([a3666f3](https://github.com/alanrsoares/belt/commit/a3666f359b9fc8b7be986439111fb722628de21f))
+* **docs:** migrate docs to zola and tighten perf ([#51](https://github.com/alanrsoares/belt/issues/51)) ([8db1ccf](https://github.com/alanrsoares/belt/commit/8db1ccfef684ea21f62f1b7e0317cd96b32d9177))
+
+
+### Bug Fixes
+
+* **local-common:** advance past multibyte chars in strings ([b433a82](https://github.com/alanrsoares/belt/commit/b433a824acc07117229480aa16b8a1bd202d1436))
+
+
+### Performance Improvements
+
+* **local-common:** decode base64 in one table-driven pass ([d274c0d](https://github.com/alanrsoares/belt/commit/d274c0da3b665b0708c40c0e39f94af4ffa5fb35))
+* **local-common:** parse JSON over bytes, not Vec&lt;char&gt; ([bd6c380](https://github.com/alanrsoares/belt/commit/bd6c38072dbb18026859be8c34dc441c3c1872a7))
+
 ## [0.4.1](https://github.com/alanrsoares/belt/compare/local-common-v0.4.0...local-common-v0.4.1) (2026-12-01)
 
 
