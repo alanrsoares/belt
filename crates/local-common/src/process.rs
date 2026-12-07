@@ -27,16 +27,30 @@ pub fn own_process_group(cmd: &mut Command) {
     }
 }
 
+/// Send `sig` to the process group `pgid` (a negative PID). A group that is
+/// already gone is expected; any other failure (such as a permission error)
+/// gets a warning, since the tree may still be running.
+#[cfg(unix)]
+fn signal_group(sig: &str, pgid: &str) {
+    match Command::new("kill").args([sig, pgid]).output() {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            if !err.contains("No such process") {
+                eprintln!("warning: kill {sig} {pgid} failed: {}", err.trim());
+            }
+        }
+        Err(e) => eprintln!("warning: kill {sig} {pgid} failed: {e}"),
+    }
+}
+
 /// Immediately SIGKILL (or `taskkill /F /T`) the process group whose leader is
 /// `pid`, without waiting. For last-resort exits where [`terminate`]'s polite
 /// TERM-then-KILL sequence has no time to run.
 pub fn kill_group(pid: u32) {
     #[cfg(unix)]
     {
-        let _ = Command::new("kill")
-            .args(["-KILL", &format!("-{pid}")])
-            .stderr(std::process::Stdio::null())
-            .status();
+        signal_group("-KILL", &format!("-{pid}"));
     }
     #[cfg(windows)]
     {
@@ -62,21 +76,14 @@ pub fn terminate(child: &mut Child) {
     {
         let pgid = format!("-{}", child.id());
         // A negative PID targets the process group created at spawn.
-        // stderr off: a group that is already gone is not worth a line.
-        let _ = Command::new("kill")
-            .args(["-TERM", &pgid])
-            .stderr(std::process::Stdio::null())
-            .status();
+        signal_group("-TERM", &pgid);
         for _ in 0..10 {
             if let Ok(Some(_)) = child.try_wait() {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let _ = Command::new("kill")
-            .args(["-KILL", &pgid])
-            .stderr(std::process::Stdio::null())
-            .status();
+        signal_group("-KILL", &pgid);
     }
     #[cfg(windows)]
     {
