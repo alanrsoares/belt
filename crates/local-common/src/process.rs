@@ -27,20 +27,21 @@ pub fn own_process_group(cmd: &mut Command) {
     }
 }
 
-/// Send `sig` to the process group `pgid` (a negative PID). A group that is
-/// already gone is expected; any other failure (such as a permission error)
-/// gets a warning, since the tree may still be running.
+/// Send `sig` to the process group `pgid` (a negative PID). With `warn`, a
+/// failure other than a group already gone (a permission error, say) gets a
+/// line, since the tree may still run.
 #[cfg(unix)]
-fn signal_group(sig: &str, pgid: &str) {
+fn signal_group(sig: &str, pgid: &str, warn: bool) {
     match Command::new("kill").args([sig, pgid]).output() {
-        Ok(out) if out.status.success() => {}
+        Ok(out) if out.status.success() || !warn => {}
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr);
             if !err.contains("No such process") {
                 eprintln!("warning: kill {sig} {pgid} failed: {}", err.trim());
             }
         }
-        Err(e) => eprintln!("warning: kill {sig} {pgid} failed: {e}"),
+        Err(e) if warn => eprintln!("warning: kill {sig} {pgid} failed: {e}"),
+        Err(_) => {}
     }
 }
 
@@ -50,7 +51,7 @@ fn signal_group(sig: &str, pgid: &str) {
 pub fn kill_group(pid: u32) {
     #[cfg(unix)]
     {
-        signal_group("-KILL", &format!("-{pid}"));
+        signal_group("-KILL", &format!("-{pid}"), true);
     }
     #[cfg(windows)]
     {
@@ -75,15 +76,17 @@ pub fn terminate(child: &mut Child) {
     #[cfg(unix)]
     {
         let pgid = format!("-{}", child.id());
-        // A negative PID targets the process group created at spawn.
-        signal_group("-TERM", &pgid);
+        // A negative PID targets the process group created at spawn. Quiet:
+        // macOS can answer EPERM while a group shuts down (seen with Chrome),
+        // the usual case here, and `child.kill()` below reaps the leader.
+        signal_group("-TERM", &pgid, false);
         for _ in 0..10 {
             if let Ok(Some(_)) = child.try_wait() {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        signal_group("-KILL", &pgid);
+        signal_group("-KILL", &pgid, false);
     }
     #[cfg(windows)]
     {
