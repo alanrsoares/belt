@@ -808,12 +808,13 @@ fn pump_lines(
     partial: &Mutex<Vec<u8>>,
 ) {
     let emit = |bytes: &[u8]| {
-        let line = String::from_utf8_lossy(trim_eol(bytes)).into_owned();
+        // Borrowed when valid UTF-8: only the live view needs an owned copy.
+        let line = String::from_utf8_lossy(trim_eol(bytes));
         push_tail(tail, &line, tail_cap);
         if let Some(tx) = tx {
             let _ = tx.send(Event::TaskLine {
                 index: idx,
-                text: line,
+                text: line.into_owned(),
                 is_stderr,
             });
         }
@@ -830,19 +831,22 @@ fn pump_lines(
         // `partial` holds the unterminated tail of the stream. It lives
         // outside this thread so the task can still collect it when a leaked
         // pipe means EOF never comes.
-        let mut lines = Vec::new();
-        {
+        // Split once per read at the last newline: splitting per line copies
+        // the rest of the chunk each time, quadratic in lines per read.
+        let done = {
             let mut p = partial.lock().unwrap_or_else(|e| e.into_inner());
-            let mut from = p.len();
+            let from = p.len();
             p.extend_from_slice(&chunk[..n]);
-            while let Some(off) = p[from..].iter().position(|&b| b == b'\n') {
-                let rest = p.split_off(from + off + 1);
-                lines.push(std::mem::replace(&mut *p, rest));
-                from = 0;
+            match p[from..].iter().rposition(|&b| b == b'\n') {
+                Some(off) => {
+                    let rest = p.split_off(from + off + 1);
+                    std::mem::replace(&mut *p, rest)
+                }
+                None => Vec::new(),
             }
-        }
-        for line in lines {
-            emit(&line);
+        };
+        for line in done.split_inclusive(|&b| b == b'\n') {
+            emit(line);
         }
     }
 
@@ -870,11 +874,17 @@ fn push_tail(tail: &Mutex<(VecDeque<String>, usize)>, line: &str, cap: usize) {
         Ok(l) => l,
         Err(p) => p.into_inner(),
     };
-    t.0.push_back(line.to_string());
-    if cap > 0 && t.0.len() > cap {
-        t.0.pop_front();
+    // At the cap, reuse the evicted line's buffer: no allocation per line.
+    let evicted = if cap > 0 && t.0.len() >= cap {
         t.1 += 1;
-    }
+        t.0.pop_front()
+    } else {
+        None
+    };
+    let mut buf = evicted.unwrap_or_default();
+    buf.clear();
+    buf.push_str(line);
+    t.0.push_back(buf);
 }
 
 fn clear_pinned(out: &mut impl Write, count: usize) {
@@ -1311,8 +1321,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn lines_split_across_reads_are_reassembled() {
-        let (_, _, tail) = run_sh("printf 'a\\nb'; sleep 0.1; printf 'c\\r\\nd'", 30_000);
-        assert_eq!(tail.lines, vec!["a", "bc", "d"]);
+        let (_, _, tail) = run_sh("printf 'a\\nx\\nb'; sleep 0.1; printf 'c\\r\\nd'", 30_000);
+        assert_eq!(tail.lines, vec!["a", "x", "bc", "d"]);
+    }
+
+    #[test]
+    fn tail_keeps_the_last_cap_lines_and_counts_the_rest() {
+        let tail = Mutex::new((VecDeque::new(), 0));
+        for line in ["a", "b", "c", "d"] {
+            push_tail(&tail, line, 2);
+        }
+        let (lines, omitted) = tail.into_inner().unwrap();
+        assert_eq!(lines, ["c", "d"]);
+        assert_eq!(omitted, 2);
     }
 
     #[test]

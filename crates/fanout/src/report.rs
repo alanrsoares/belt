@@ -39,6 +39,10 @@ pub fn escape_property(s: &str) -> String {
 }
 
 fn workflow_command(line: &str) -> Option<String> {
+    // Hot path (every output line): skip the `strip_ansi` allocation.
+    if !line.contains("::") {
+        return None;
+    }
     let plain = strip_ansi(line);
     let trimmed = plain.trim_start();
     trimmed.starts_with("::").then(|| trimmed.to_string())
