@@ -115,77 +115,77 @@ pub fn escape_str(s: &str) -> String {
     out
 }
 
+fn push_indent(out: &mut String, indent: usize) {
+    for _ in 0..indent {
+        out.push(' ');
+    }
+}
+
 /// Prettify a JSON string with 2-space indentation, keeping empty `{}` and `[]` compact.
 pub fn prettify(raw: &str) -> String {
-    let chars: Vec<char> = raw.chars().collect();
+    let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len() * 2);
     let mut indent: usize = 0;
-    let mut in_string = false;
-    let mut escape = false;
     let mut i = 0;
 
-    while i < chars.len() {
-        let ch = chars[i];
+    while i < bytes.len() {
+        let b = bytes[i];
         i += 1;
 
-        if escape {
-            out.push(ch);
-            escape = false;
-            continue;
-        }
-
-        if ch == '\\' && in_string {
-            out.push(ch);
-            escape = true;
-            continue;
-        }
-
-        if ch == '"' {
-            in_string = !in_string;
-            out.push(ch);
-            continue;
-        }
-
-        if in_string {
-            out.push(ch);
-            continue;
-        }
-
-        match ch {
-            '{' | '[' => {
-                let close = if ch == '{' { '}' } else { ']' };
+        match b {
+            b'"' => {
+                let start = i - 1;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'\\' => i = (i + 2).min(bytes.len()),
+                        b'"' => {
+                            i += 1;
+                            break;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                out.push_str(&raw[start..i]);
+            }
+            b'{' | b'[' => {
+                let close = if b == b'{' { b'}' } else { b']' };
                 let mut peek = i;
-                while peek < chars.len() && chars[peek].is_whitespace() {
+                while peek < bytes.len() && matches!(bytes[peek], b' ' | b'\t' | b'\r' | b'\n') {
                     peek += 1;
                 }
-                if peek < chars.len() && chars[peek] == close {
-                    out.push(ch);
-                    out.push(close);
+                if peek < bytes.len() && bytes[peek] == close {
+                    out.push(b as char);
+                    out.push(close as char);
                     i = peek + 1;
                 } else {
-                    out.push(ch);
+                    out.push(b as char);
                     indent += 2;
                     out.push('\n');
-                    out.push_str(&" ".repeat(indent));
+                    push_indent(&mut out, indent);
                 }
             }
-            '}' | ']' => {
+            b'}' | b']' => {
                 indent = indent.saturating_sub(2);
                 out.push('\n');
-                out.push_str(&" ".repeat(indent));
-                out.push(ch);
+                push_indent(&mut out, indent);
+                out.push(b as char);
             }
-            ',' => {
-                out.push(ch);
+            b',' => {
+                out.push(',');
                 out.push('\n');
-                out.push_str(&" ".repeat(indent));
+                push_indent(&mut out, indent);
             }
-            ':' => {
-                out.push(':');
-                out.push(' ');
+            b':' => {
+                out.push_str(": ");
             }
-            ' ' | '\t' | '\r' | '\n' => {}
-            _ => out.push(ch),
+            b' ' | b'\t' | b'\r' | b'\n' => {}
+            0x80..=0xFF => {
+                let start = i - 1;
+                let end = (start + utf8_len(b)).min(bytes.len());
+                out.push_str(&raw[start..end]);
+                i = end;
+            }
+            _ => out.push(b as char),
         }
     }
 
@@ -344,10 +344,10 @@ fn parse_string(bytes: &[u8], idx: &mut usize) -> Result<String, String> {
                         if *idx + 4 > bytes.len() {
                             return Err("truncated unicode escape".to_string());
                         }
-                        let hex_str: String =
-                            bytes[*idx..*idx + 4].iter().map(|&b| b as char).collect();
+                        let hex_str = std::str::from_utf8(&bytes[*idx..*idx + 4])
+                            .map_err(|e| format!("invalid hex in unicode escape: {e}"))?;
                         *idx += 4;
-                        let mut code = u32::from_str_radix(&hex_str, 16).map_err(|e| {
+                        let mut code = u32::from_str_radix(hex_str, 16).map_err(|e| {
                             format!("invalid hex in unicode escape '\\u{hex_str}': {e}")
                         })?;
 
@@ -358,14 +358,12 @@ fn parse_string(bytes: &[u8], idx: &mut usize) -> Result<String, String> {
                             && bytes.get(*idx..*idx + 2).is_some_and(|p| p == b"\\u")
                             && *idx + 6 <= bytes.len()
                         {
-                            let low_hex: String = bytes[*idx + 2..*idx + 6]
-                                .iter()
-                                .map(|&b| b as char)
-                                .collect();
-                            if let Ok(low) = u32::from_str_radix(&low_hex, 16) {
-                                if (0xDC00..0xE000).contains(&low) {
-                                    *idx += 6;
-                                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                            if let Ok(low_hex) = std::str::from_utf8(&bytes[*idx + 2..*idx + 6]) {
+                                if let Ok(low) = u32::from_str_radix(low_hex, 16) {
+                                    if (0xDC00..0xE000).contains(&low) {
+                                        *idx += 6;
+                                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                    }
                                 }
                             }
                         }
@@ -628,6 +626,14 @@ mod tests {
         assert_eq!(
             prettify(r#"{"a":[],"b":{}}"#),
             "{\n  \"a\": [],\n  \"b\": {}\n}"
+        );
+    }
+
+    #[test]
+    fn prettify_preserves_escaped_and_multibyte_strings() {
+        assert_eq!(
+            prettify(r#"{"msg":"hi \"é\" 🦀","nested":{"k":[1,2]}}"#),
+            "{\n  \"msg\": \"hi \\\"é\\\" 🦀\",\n  \"nested\": {\n    \"k\": [\n      1,\n      2\n    ]\n  }\n}"
         );
     }
 }
