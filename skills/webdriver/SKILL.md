@@ -25,7 +25,7 @@ Script files and `--repl` input skip blank lines and lines that start with `#` o
 
 One line per step: `ok`, `ok <payload>`, `warn <detail>` or `err <message>`. Colour is off when stdout is not a TTY. The exit code is 1 if any step failed.
 
-- `warn` is not a failure. Examples: a near-blank screenshot, `a11y` findings, `find` with too many matches.
+- `warn` is not a failure. Examples: a near-blank screenshot, `a11y` findings, `find` with too many matches, a `snapshot` cut at 200 nodes.
 - A failed step stops the run. Add `--keep-going` to continue.
 - `-q` prints only steps with a payload. `-v` adds step numbers and timings.
 
@@ -41,7 +41,7 @@ Any verb that takes a selector accepts a locator:
 | `ref=e7` | Handle from the last `snapshot` or `find` |
 | `a >> b` | Scope: find `a`, then `b` only inside it, e.g. `role=alertdialog >> role=button:Delete` when two buttons share a name. Chains (`a >> b >> c`); not for `ref=` |
 
-Actions retry until the element is present and visible, up to `--timeout`. When several elements match, an action that needs visibility uses the first visible one, so a hidden duplicate does not block it. `upload` does not need visibility and keeps the first match, even a hidden one. Do not add `wait-for` before every `click`. Clicks and typing use real browser input events, so React `onChange` fires.
+Actions retry until the element is present and visible, up to `--timeout`. When several elements match, an action that needs visibility uses the first visible one, so a hidden duplicate does not block it. `upload` does not need visibility and keeps the first match, even a hidden one. Do not add `wait-for` before every `click`. When no element matches, the error lists up to three snapshot nodes whose names share a word with the locator (`did you mean e12 button "Save changes"`), and their refs work at once. Clicks and typing use real browser input events, so React `onChange` fires.
 
 ## Verbs
 
@@ -64,7 +64,7 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 - `fill <loc> <text>` — Clear, then type.
 - `fill-env <loc> <VAR>` — Like `fill`, with the text read from environment variable `VAR`, so a password stays out of the script, the argument list and the output. An unset `VAR` is an error.
 - `type-env <loc> <VAR>` — Same, appending like `type`.
-- `eval <js_expr>` — Evaluate JavaScript and print the JSON result.
+- `eval <js_expr>` — Evaluate JavaScript and print the JSON result, cut at 20,000 characters.
 - `url` — Print the current URL.
 - `title` — Print the page title.
 - `find <query>` — List interactive nodes whose name contains the text or whose role matches. The refs work with `click`.
@@ -72,7 +72,7 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 - `dialog accept [text]|dismiss` — Answer later JS dialogs (default: accept). The setting stays.
 - `a11y` — Basic accessibility findings (alt, labels, names, ids, lang). Not a WCAG audit.
 - `console [--errors|--full|--clear]` — Buffered console errors, repeats collapsed.
-- `snapshot [--all]` — Accessibility tree as `eN role "name"` lines.
+- `snapshot [--all]` — Accessibility tree as `eN role "name"` lines. It shows 200 nodes at most; a longer tree prints `warn`, so use `find` for the rest.
 - `frame <substr> | --top` — Aim later commands at an iframe (URL or name), or back at the top page.
 - `screenshot [path] [--full-page] [--selector <loc>]` — Capture a PNG.
 - `pdf [path]` — Print the page to PDF.

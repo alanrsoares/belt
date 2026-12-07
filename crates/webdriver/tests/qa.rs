@@ -166,3 +166,19 @@ fn emulate_and_init_scripts_reach_the_page() {
         "-36.85"
     );
 }
+
+#[test]
+fn a_locator_miss_names_near_snapshot_nodes() {
+    let Some((_b, mut cdp)) = launch() else {
+        return;
+    };
+    cdp.navigate(
+        "data:text/html,<button>Save changes</button><a href='/'>Home</a>",
+        10_000,
+    )
+    .unwrap();
+    let miss = cdp.click("role=button:Save all", 200).unwrap_err();
+    assert!(miss.contains("did you mean e"), "{miss}");
+    assert!(miss.contains("button \"Save changes\""), "{miss}");
+    assert!(!miss.contains("Home"), "{miss}");
+}

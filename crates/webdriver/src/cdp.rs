@@ -1664,7 +1664,13 @@ impl CdpSession {
                 Ok(Err(reason)) | Err(reason) => reason,
             };
             if start.elapsed() >= timeout {
-                return Err(format!("{reason} after {timeout_ms}ms"));
+                // A miss is usually followed by `snapshot`; name the likely targets now.
+                let hint = if reason.starts_with("no element matched") {
+                    self.near_misses(spec)
+                } else {
+                    String::new()
+                };
+                return Err(format!("{reason} after {timeout_ms}ms{hint}"));
             }
             let _ = self.idle(50);
         }
@@ -1701,6 +1707,23 @@ impl CdpSession {
         self.release(&object_id);
         // A probe that failed says nothing about visibility.
         visible.map(|_| Err(format!("'{spec}' matched but is not visible")))
+    }
+
+    /// `; did you mean …` with up to three snapshot nodes that share a word
+    /// with the locator's text, or nothing when none do or the tree fails.
+    fn near_misses(&mut self, spec: &str) -> String {
+        let Ok(nodes) = self.snapshot(false, usize::MAX) else {
+            return String::new();
+        };
+        let picks: Vec<String> = suggest(spec, &nodes)
+            .into_iter()
+            .map(|n| format!("{} {} \"{}\"", n.reference, n.role, n.name))
+            .collect();
+        if picks.is_empty() {
+            String::new()
+        } else {
+            format!("; did you mean {}", picks.join(", "))
+        }
     }
 
     fn resolve_reference(&mut self, reference: &str) -> Result<Option<String>, String> {
@@ -2759,6 +2782,36 @@ fn throw_if_exception(resp: &JsonValue) -> Result<(), String> {
 
 /// Roles worth listing by default: the things an agent can act on, plus the
 /// landmarks it needs to know where it is.
+/// Up to three nodes ranked by how many of the locator's words (3+ chars,
+/// any case) their name contains. Only the last `>>` part counts.
+fn suggest<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
+    let last = spec.rsplit(">>").next().unwrap_or(spec).trim();
+    let text = last
+        .strip_prefix("text=")
+        .or_else(|| {
+            last.strip_prefix("role=")
+                .map(|r| r.split_once(':').map_or(r, |(_, n)| n))
+        })
+        .or_else(|| last.strip_prefix("sel="))
+        .unwrap_or(last)
+        .to_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .collect();
+    let mut scored: Vec<(usize, &SnapshotNode)> = nodes
+        .iter()
+        .filter_map(|n| {
+            let name = n.name.to_lowercase();
+            let hits = words.iter().filter(|w| name.contains(*w)).count();
+            (hits > 0).then_some((hits, n))
+        })
+        .collect();
+    // Stable sort keeps reading order among equal scores.
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+    scored.into_iter().take(3).map(|(_, n)| n).collect()
+}
+
 fn is_interesting_role(role: &str) -> bool {
     matches!(
         role,
@@ -2849,6 +2902,30 @@ mod tests {
         assert_eq!(sample_wait(300, 500, 1), 1);
         assert_eq!(sample_wait(300, 500, 300), 1);
         assert_eq!(sample_wait(300, 500, 301), 0);
+    }
+
+    #[test]
+    fn suggest_ranks_by_shared_words() {
+        let node = |r: &str, role: &str, name: &str| SnapshotNode {
+            reference: r.into(),
+            role: role.into(),
+            name: name.into(),
+            backend_node_id: 0,
+        };
+        let nodes = [
+            node("e1", "link", "Home"),
+            node("e2", "button", "Save draft"),
+            node("e3", "button", "Save changes"),
+        ];
+        let refs = |spec| {
+            suggest(spec, &nodes)
+                .iter()
+                .map(|n| n.reference.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(refs("role=button:Save changes now"), ["e3", "e2"]);
+        assert_eq!(refs("dialog >> text=save"), ["e2", "e3"]);
+        assert!(refs("#go").is_empty());
     }
 
     #[test]

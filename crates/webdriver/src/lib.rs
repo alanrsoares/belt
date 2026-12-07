@@ -28,6 +28,9 @@ const SNAPSHOT_NODE_LIMIT: usize = 200;
 /// Most matches `find` prints.
 const FIND_LIMIT: usize = 20;
 
+/// Longest `eval` result printed, in chars.
+const EVAL_LIMIT: usize = 20_000;
+
 /// Silence after a narrated caption before the next step.
 const NARRATION_TAIL_MS: u64 = 250;
 
@@ -547,17 +550,26 @@ fn run_step(
             session.type_text(selector, &text, *clear, opts.default_timeout_ms)?;
             Outcome::ok()
         }
-        Step::Eval { expr } => Outcome::with(session.evaluate(expr)?.to_json_string()),
+        Step::Eval { expr } => Outcome::with(cap(&session.evaluate(expr)?.to_json_string())),
         Step::Snapshot { all } => {
-            let nodes = session.snapshot(*all, SNAPSHOT_NODE_LIMIT)?;
+            // One extra node tells a full page from one that just fits.
+            let mut nodes = session.snapshot(*all, SNAPSHOT_NODE_LIMIT + 1)?;
+            let cut = nodes.len() > SNAPSHOT_NODE_LIMIT;
+            nodes.truncate(SNAPSHOT_NODE_LIMIT);
             for node in &nodes {
                 let _ = writeln!(out, "{} {} \"{}\"", node.reference, node.role, node.name);
             }
-            Outcome::with(format!(
-                "{} node{}",
-                nodes.len(),
-                if nodes.len() == 1 { "" } else { "s" }
-            ))
+            if cut {
+                Outcome::warn(format!(
+                    "first {SNAPSHOT_NODE_LIMIT} nodes shown; use find <text> for the rest"
+                ))
+            } else {
+                Outcome::with(format!(
+                    "{} node{}",
+                    nodes.len(),
+                    if nodes.len() == 1 { "" } else { "s" }
+                ))
+            }
         }
         Step::Find { query } => {
             // The whole tree is numbered, so a match keeps a ref `click` accepts.
@@ -909,6 +921,16 @@ fn render_console(entries: &[ConsoleEntry], mode: ConsoleMode) -> RenderedConsol
     }
 }
 
+/// `eval` output capped at `EVAL_LIMIT`, naming how much was cut.
+fn cap(s: &str) -> String {
+    let n = s.chars().count();
+    if n <= EVAL_LIMIT {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(EVAL_LIMIT).collect();
+    format!("{head}\n[truncated {} chars]", n - EVAL_LIMIT)
+}
+
 fn truncate(s: &str, limit: usize) -> String {
     if s.chars().count() <= limit {
         return s.to_string();
@@ -924,6 +946,13 @@ mod tests {
     use std::io::Read;
     use std::net::TcpListener;
     use std::thread;
+
+    #[test]
+    fn cap_names_what_it_cut() {
+        assert_eq!(cap("abc"), "abc");
+        let long = "x".repeat(EVAL_LIMIT + 5);
+        assert!(cap(&long).ends_with("\n[truncated 5 chars]"));
+    }
 
     #[test]
     fn origin_is_scheme_host_and_port() {
