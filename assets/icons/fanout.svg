@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" fill="none" role="img" aria-labelledby="icon-fanout-title">
+  <title id="icon-fanout-title">fanout</title>
+  <defs>
+    <linearGradient id="fo-steel-v" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F1F5F9" />
+      <stop offset="35%" stop-color="#CBD5E1" />
+      <stop offset="75%" stop-color="#64748B" />
+      <stop offset="100%" stop-color="#334155" />
+    </linearGradient>
+    <linearGradient id="fo-steel-h" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#94A3B8" />
+      <stop offset="30%" stop-color="#F1F5F9" />
+      <stop offset="65%" stop-color="#94A3B8" />
+      <stop offset="100%" stop-color="#475569" />
+    </linearGradient>
+    <linearGradient id="fo-brass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FEF08A" />
+      <stop offset="35%" stop-color="#E5A933" />
+      <stop offset="75%" stop-color="#B47616" />
+      <stop offset="100%" stop-color="#784B0A" />
+    </linearGradient>
+  </defs>
+
+  <!-- Central steel stem -->
+  <rect x="53" y="54" width="14" height="56" rx="4" fill="url(#fo-steel-h)" stroke="#0F172A" stroke-width="2.4" />
+  <!-- Left branching arm -->
+  <path d="M 55 76 C 37 74, 24 62, 24 38" stroke="#0F172A" stroke-width="12" stroke-linecap="round" />
+  <path d="M 55 76 C 37 74, 24 62, 24 38" stroke="url(#fo-steel-v)" stroke-width="7.2" stroke-linecap="round" />
+  <!-- Right branching arm -->
+  <path d="M 65 76 C 83 74, 96 62, 96 38" stroke="#0F172A" stroke-width="12" stroke-linecap="round" />
+  <path d="M 65 76 C 83 74, 96 62, 96 38" stroke="url(#fo-steel-v)" stroke-width="7.2" stroke-linecap="round" />
+  <!-- Center arm extension -->
+  <line x1="60" y1="56" x2="60" y2="26" stroke="#0F172A" stroke-width="12" stroke-linecap="round" />
+  <line x1="60" y1="56" x2="60" y2="26" stroke="url(#fo-steel-v)" stroke-width="7.2" stroke-linecap="round" />
+
+  <!-- Three brushed-steel DAG node tips -->
+  <circle cx="24" cy="36" r="11" fill="url(#fo-steel-v)" stroke="#0F172A" stroke-width="2.2" />
+  <circle cx="24" cy="36" r="6.8" fill="#0F172A" />
+  <circle cx="24" cy="36" r="4.2" fill="#38BDF8" />
+
+  <circle cx="60" cy="22" r="12" fill="url(#fo-steel-v)" stroke="#0F172A" stroke-width="2.2" />
+  <circle cx="60" cy="22" r="7.4" fill="#0F172A" />
+  <circle cx="60" cy="22" r="4.6" fill="#34D399" />
+
+  <circle cx="96" cy="36" r="11" fill="url(#fo-steel-v)" stroke="#0F172A" stroke-width="2.2" />
+  <circle cx="96" cy="36" r="6.8" fill="#0F172A" />
+  <circle cx="96" cy="36" r="4.2" fill="#38BDF8" />
+
+  <!-- Brass junction collar -->
+  <rect x="48" y="69" width="24" height="12" rx="3.5" fill="url(#fo-brass)" stroke="#3D2605" stroke-width="2" />
+  <circle cx="60" cy="75" r="2.4" fill="#452B06" />
+</svg>

@@ -14,7 +14,8 @@ hero:
       icon: external
 ---
 
-import { Card, CardGrid } from '@astrojs/starlight/components';
+import { CardGrid } from '@astrojs/starlight/components';
+import ToolCard from '../../components/ToolCard.astro';
 
 ## The tools
 
@@ -22,32 +23,32 @@ All tool binaries install as `belt-<tool>` to avoid `PATH` clashes, and
 `belt <tool>` dispatches to them.
 
 <CardGrid>
-  <Card title="belt" icon="puzzle">
+  <ToolCard title="belt" tool="belt">
     Dispatcher for every belt tool plus a stdio MCP server. `belt jwt <TOKEN>`,
     `belt mcp`, `belt update`. [Full docs →](tools/belt/)
-  </Card>
-  <Card title="portkill" icon="terminal">
+  </ToolCard>
+  <ToolCard title="portkill" tool="portkill">
     Sub-millisecond port inspector and process killer. `belt portkill 3000 8080`,
     `belt portkill -f node`. [Full docs →](tools/portkill/)
-  </Card>
-  <Card title="jwt" icon="key">
+  </ToolCard>
+  <ToolCard title="jwt" tool="jwt">
     JWT decoder, claim extractor, and timestamp humanizer.
     `pbpaste | belt jwt`, `belt jwt -c exp,sub <TOKEN>`.
     [Full docs →](tools/jwt/)
-  </Card>
-  <Card title="fanout" icon="rocket">
+  </ToolCard>
+  <ToolCard title="fanout" tool="fanout">
     Concurrent task and quality-gate runner with DAG, git diff filter, and TUI.
     `belt fanout lint typecheck test --bail`. [Full docs →](tools/fanout/)
-  </Card>
-  <Card title="webdriver" icon="desktop">
+  </ToolCard>
+  <ToolCard title="webdriver" tool="webdriver">
     Browser automation, persistent sessions, screenshots, and `--repl`.
     `belt webdriver --session app http://localhost:3000 click 'role=button:Save'`.
     [Full docs →](tools/webdriver/)
-  </Card>
-  <Card title="pr" icon="git-pull-request">
+  </ToolCard>
+  <ToolCard title="pr" tool="pr">
     Terminal GitHub PR overview and media uploader. `belt pr`, `belt pr 142 --checks --files`.
     [Full docs →](tools/pr/)
-  </Card>
+  </ToolCard>
 </CardGrid>
 
 ## Install
