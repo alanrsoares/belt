@@ -19,17 +19,23 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
     const s = getComputedStyle(el);
     return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0;
   },
-  // Labels come before `value`, so a filled field still matches its label.
-  // `placeholder` names an unlabelled field, as it does in Chrome's tree.
+  // Chrome's order: labels, then content, then `title` (a tooltip) and
+  // `placeholder`. Labels come before `value`, so a filled field still
+  // matches its label.
   name(el) {
     const text = (e) => ((e && e.textContent) || '').trim();
     const join = (els) => els.map(text).filter(Boolean).join(' ');
     const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-    const v = el.getAttribute('aria-label') ||
-      join(ids.map((id) => document.getElementById(id))) ||
+    // A field's text is its options or initial value, never its name.
+    const field = /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
+    const pressable = el.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(el.type);
+    const v = join(ids.map((id) => document.getElementById(id))) ||
+      el.getAttribute('aria-label') ||
       join(Array.from(el.labels || [])) ||
-      el.getAttribute('title') || el.getAttribute('alt') ||
-      el.getAttribute('placeholder') || el.value || el.textContent || '';
+      el.getAttribute('alt') ||
+      (field ? '' : text(el)) ||
+      (pressable ? el.value : '') ||
+      el.getAttribute('title') || el.getAttribute('placeholder') || el.value || '';
     // Accessible names collapse formatting whitespace, line breaks included.
     return String(v).replace(/\s+/g, ' ').trim().toLowerCase();
   },
