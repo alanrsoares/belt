@@ -21,6 +21,9 @@ const ELEVENLABS_MODEL: &str = "eleven_multilingual_v2";
 const PCM_RATE: u32 = 24_000;
 /// Clips made at once before a run; a local model gains little past this.
 const PARALLEL: usize = 4;
+/// ElevenLabs' smaller plans allow 2 requests at once; more get a 429.
+/// `$ELEVENLABS_CONCURRENCY` raises it for a bigger plan.
+const ELEVENLABS_PARALLEL: usize = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tts {
@@ -147,22 +150,45 @@ impl Tts {
 
     /// Make every clip up front, a few at a time, so no synthesis lands in
     /// the video and a broken backend fails before the browser starts.
+    /// A failed clip does not stop the others, so one run caches every clip
+    /// it can and the next run asks only for the rest.
     pub fn warm(&self, texts: &[String]) -> Result<(), String> {
         let mut unique: Vec<&String> = texts.iter().filter(|t| !t.is_empty()).collect();
         unique.sort();
         unique.dedup();
-        for chunk in unique.chunks(PARALLEL) {
+        let mut errors = Vec::new();
+        for chunk in unique.chunks(self.parallel()) {
             std::thread::scope(|s| {
                 let jobs: Vec<_> = chunk.iter().map(|t| s.spawn(|| self.synth(t))).collect();
-                jobs.into_iter()
-                    .map(|j| {
-                        j.join()
-                            .unwrap_or_else(|_| Err("tts thread panicked".to_string()))
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            })?;
+                for j in jobs {
+                    if let Err(e) = j
+                        .join()
+                        .unwrap_or_else(|_| Err("tts thread panicked".to_string()))
+                    {
+                        errors.push(e);
+                    }
+                }
+            });
         }
-        Ok(())
+        match errors.len() {
+            0 => Ok(()),
+            n => Err(format!(
+                "{n} of {} clips failed (the rest are cached): {}",
+                unique.len(),
+                errors.join("; ")
+            )),
+        }
+    }
+
+    fn parallel(&self) -> usize {
+        match self {
+            Tts::Command(_) => PARALLEL,
+            Tts::ElevenLabs { .. } => std::env::var("ELEVENLABS_CONCURRENCY")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(ELEVENLABS_PARALLEL),
+        }
     }
 
     /// Delete the cached clips for `texts`, so the next `warm` makes them
@@ -282,14 +308,15 @@ fn curl_quote(s: &str) -> String {
 }
 
 /// POST JSON `body` to `url` and write the reply to `out`, through curl for
-/// HTTPS. The config (and so any API key) goes over stdin, never argv.
+/// HTTPS. curl retries a 429 or 5xx with backoff, honouring `Retry-After`. The config (and so any API key) goes over stdin, never argv.
 fn post(url: &str, headers: &[String], body: &str, out: &Path) -> Result<(), String> {
     let body_file = out.with_extension("json");
     fs::write(&body_file, body)
         .map_err(|e| format!("failed to write '{}': {e}", body_file.display()))?;
     let mut cfg = format!(
         "url = {}\nheader = \"Content-Type: application/json\"\ndata-binary = {}\noutput = {}\n\
-         silent\nshow-error\nfail-with-body\nmax-time = 300\n",
+         silent\nshow-error\nfail-with-body\nmax-time = 300\n\
+         retry = 5\nretry-max-time = 300\n",
         curl_quote(url),
         curl_quote(&format!("@{}", body_file.display())),
         curl_quote(&out.display().to_string()),
