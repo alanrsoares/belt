@@ -780,7 +780,7 @@ impl CdpSession {
     c.setAttribute('aria-hidden', 'true');\n\
     wdHud().appendChild(c);\n\
   }}\n\
-  c.style.cssText = 'all:initial;box-sizing:content-box;position:fixed;left:50%;{anchor};transform:translateX(-50%);max-width:80vw;padding:.6em 1.1em;border-radius:.5em;background:rgba(0,0,0,.78);color:#fff;font:600 22px/1.35 system-ui,sans-serif;text-align:center;pointer-events:none;z-index:2';\n\
+  c.style.cssText = 'all:initial;box-sizing:content-box;position:fixed;left:50%;{anchor};transform:translateX(-50%);width:max-content;max-width:80vw;padding:.6em 1.1em;border-radius:.5em;background:rgba(0,0,0,.78);color:#fff;font:600 22px/1.35 system-ui,sans-serif;text-align:center;pointer-events:none;z-index:2';\n\
   c.textContent = {text};\n\
   c.style.display = c.textContent ? 'block' : 'none';\n\
   clearTimeout(window.__wdCaptionTimer);\n\
@@ -1190,7 +1190,7 @@ impl CdpSession {
                 const p = document.createElement('div'); \
                 p.dataset.wdOverlay = ''; \
                 p.textContent = {title}; \
-                p.style.cssText = 'all:initial;box-sizing:content-box;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font:600 48px/1.2 system-ui,sans-serif;text-align:center;max-width:70vw'; \
+                p.style.cssText = 'all:initial;box-sizing:content-box;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font:600 48px/1.2 system-ui,sans-serif;text-align:center;width:max-content;max-width:70vw'; \
                 n.appendChild(p); \
               }} \
             }})()"
