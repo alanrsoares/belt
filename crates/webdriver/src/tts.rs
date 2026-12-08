@@ -314,9 +314,13 @@ fn run_command(argv: &[String], text: &str, out: &Path) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("failed to run '{prog}': {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(text.as_bytes())
-            .map_err(|e| format!("failed to write to '{prog}': {e}"))?;
+        // A command that ignores stdin may exit first; its status decides.
+        match stdin.write_all(text.as_bytes()) {
+            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+                return Err(format!("failed to write to '{prog}': {e}"));
+            }
+            _ => {}
+        }
     }
     let o = child
         .wait_with_output()
