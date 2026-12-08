@@ -7,7 +7,7 @@ use std::collections::HashSet;
 #[cfg(not(windows))]
 use std::process::Command;
 
-pub use crate::socket::{extract_port, ProcessSocket};
+pub(crate) use crate::socket::{extract_port, ProcessSocket};
 
 /// Query active listening TCP sockets from `lsof`.
 #[cfg(not(windows))]
@@ -54,9 +54,8 @@ pub fn parse_lsof_output(raw: &str) -> Vec<ProcessSocket> {
         let full_name = name_parts.join(" ");
         let clean_name = full_name.split('(').next().unwrap_or("").trim();
 
-        let port = match extract_port(clean_name) {
-            Some(p) => p,
-            None => continue,
+        let Some(port) = extract_port(clean_name) else {
+            continue;
         };
 
         let state = if full_name.contains("LISTEN") {
@@ -117,13 +116,13 @@ mod tests {
 
     #[test]
     fn parse_standard_lsof_output() {
-        let sample = r#"
+        let sample = r"
 COMMAND     PID        USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME
 rapportd    636 alanrsoares   13u  IPv4 0x151c09881696d1de      0t0  TCP *:64463 (LISTEN)
 rapportd    636 alanrsoares   15u  IPv6 0x610e8a17847fdfed      0t0  TCP *:64463 (LISTEN)
 ollama     1692 alanrsoares    3u  IPv4 0x71d7f73bec3a7e54      0t0  TCP 127.0.0.1:11434 (LISTEN)
 bun        2535 alanrsoares    8u  IPv6 0x7a0ed7c6a89e05aa      0t0  TCP *:50000 (LISTEN)
-"#;
+";
 
         let sockets = parse_lsof_output(sample);
         assert_eq!(sockets.len(), 3);

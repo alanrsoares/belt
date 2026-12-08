@@ -18,9 +18,12 @@ check:
 test:
     cargo test --workspace
 
-# Run clippy linter across all workspace targets with warnings as errors
+# Static QA as CI runs it: clippy, rustdoc, unused deps, workflow lint
 lint:
-    cargo clippy --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+    cargo machete
+    actionlint
 
 # Format all code files
 fmt:

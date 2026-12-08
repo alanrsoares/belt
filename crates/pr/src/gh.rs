@@ -12,13 +12,13 @@ use local_common::{Colour, SPINNER};
 
 use crate::model::{FileChange, ThreadCounts};
 
-pub const PR_FIELDS: &str = "number,title,url,state,isDraft,author,baseRefName,headRefName,\
+pub(crate) const PR_FIELDS: &str = "number,title,url,state,isDraft,author,baseRefName,headRefName,\
 createdAt,updatedAt,mergedAt,closedAt,additions,deletions,changedFiles,mergeable,\
 mergeStateStatus,reviewDecision,latestReviews,reviews,reviewRequests,labels,commits,\
 statusCheckRollup,files,body,comments";
 
 /// Build the argv for `gh pr view`.
-pub fn build_view_args(target: Option<&str>, repo: Option<&str>, web: bool) -> Vec<String> {
+pub(crate) fn build_view_args(target: Option<&str>, repo: Option<&str>, web: bool) -> Vec<String> {
     let mut args = vec!["pr".to_string(), "view".to_string()];
     if let Some(t) = target {
         args.push(t.to_string());
@@ -37,7 +37,7 @@ pub fn build_view_args(target: Option<&str>, repo: Option<&str>, web: bool) -> V
 }
 
 /// Fetch raw JSON for a PR via `gh pr view`, showing a TTY spinner on stderr.
-pub fn fetch_pr_json(
+pub(crate) fn fetch_pr_json(
     target: Option<&str>,
     repo: Option<&str>,
     c: &Colour,
@@ -110,7 +110,7 @@ pub(crate) fn parse_pr_url(url: &str) -> Option<(&str, &str, &str, u64)> {
 
 /// Build the argv for `gh api --paginate --slurp` to fetch every changed file
 /// for a PR URL (`https://<host>/<owner>/<repo>/pull/<number>`).
-pub fn build_files_api_args(url: &str) -> Option<Vec<String>> {
+pub(crate) fn build_files_api_args(url: &str) -> Option<Vec<String>> {
     let (host, owner, repo, number) = parse_pr_url(url)?;
 
     // Always pin the host: without `--hostname`, `gh api` falls back to its
@@ -127,7 +127,7 @@ pub fn build_files_api_args(url: &str) -> Option<Vec<String>> {
 
 /// Parse the JSON array (or slurped array of page arrays) returned by
 /// `gh api --paginate --slurp repos/.../pulls/.../files`.
-pub fn parse_paginated_files_json(raw: &str) -> Result<Vec<FileChange>, String> {
+pub(crate) fn parse_paginated_files_json(raw: &str) -> Result<Vec<FileChange>, String> {
     let root = parse(raw).map_err(|e| format!("failed to parse `gh api` files JSON: {e}"))?;
     let items = root
         .as_array()
@@ -158,13 +158,13 @@ fn push_file_change(item: &JsonValue, out: &mut Vec<FileChange>) {
     let additions = item
         .get("additions")
         .and_then(JsonValue::as_i64)
-        .unwrap_or(0)
-        .max(0) as u64;
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or(0);
     let deletions = item
         .get("deletions")
         .and_then(JsonValue::as_i64)
-        .unwrap_or(0)
-        .max(0) as u64;
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or(0);
     out.push(FileChange {
         path: path.to_string(),
         additions,
@@ -173,7 +173,7 @@ fn push_file_change(item: &JsonValue, out: &mut Vec<FileChange>) {
 }
 
 /// Fetch all changed files for a PR via `gh api --paginate --slurp`.
-pub fn fetch_all_pr_files(url: &str) -> Result<Vec<FileChange>, String> {
+pub(crate) fn fetch_all_pr_files(url: &str) -> Result<Vec<FileChange>, String> {
     let args = build_files_api_args(url)
         .ok_or_else(|| format!("cannot derive repository/PR number from URL: {url}"))?;
     let output = Command::new("gh")
@@ -213,7 +213,7 @@ const MAX_THREAD_PAGES: usize = 50;
 
 /// Resolution counts for one page of review threads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThreadPage {
+pub(crate) struct ThreadPage {
     pub resolved: usize,
     pub unresolved: usize,
     /// Cursor for the next page, `None` on the last page.
@@ -221,7 +221,7 @@ pub struct ThreadPage {
 }
 
 /// Build `gh api graphql` argv to fetch one page of review threads.
-pub fn build_threads_graphql_args(url: &str, cursor: Option<&str>) -> Option<Vec<String>> {
+pub(crate) fn build_threads_graphql_args(url: &str, cursor: Option<&str>) -> Option<Vec<String>> {
     let (host, owner, repo, number) = parse_pr_url(url)?;
     // Always pin the host so a `GH_HOST` default cannot answer for another PR.
     let mut args = vec![
@@ -248,7 +248,7 @@ pub fn build_threads_graphql_args(url: &str, cursor: Option<&str>) -> Option<Vec
 /// Parse one page of the review-thread query. Only threads that carry an
 /// explicit `isResolved` boolean are counted, so a malformed node fails the
 /// page instead of silently counting as unresolved.
-pub fn parse_review_threads_page(raw: &str) -> Result<ThreadPage, String> {
+pub(crate) fn parse_review_threads_page(raw: &str) -> Result<ThreadPage, String> {
     let root = parse(raw).map_err(|e| format!("failed to parse `gh api graphql` JSON: {e}"))?;
     let threads = root
         .get("data")
@@ -319,7 +319,7 @@ fn fetch_threads_page(url: &str, cursor: Option<&str>) -> Result<ThreadPage, Str
 /// Fetch review thread resolution counts for a PR via `gh api graphql`,
 /// following the cursor through every page. Any failed page fails the whole
 /// fetch, so callers never see a partial count.
-pub fn fetch_review_threads(url: &str) -> Result<ThreadCounts, String> {
+pub(crate) fn fetch_review_threads(url: &str) -> Result<ThreadCounts, String> {
     let (mut resolved, mut unresolved) = (0, 0);
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_THREAD_PAGES {
@@ -344,7 +344,7 @@ pub fn fetch_review_threads(url: &str) -> Result<ThreadCounts, String> {
 
 /// Minimal identity for a GitHub PR resolved from `gh pr view`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrRef {
+pub(crate) struct PrRef {
     pub host: String,
     pub owner: String,
     pub repo: String,
@@ -355,12 +355,12 @@ pub struct PrRef {
 
 impl PrRef {
     /// `HOST/OWNER/REPO`, accepted by `gh --repo`.
-    pub fn repo_spec(&self) -> String {
+    pub(crate) fn repo_spec(&self) -> String {
         format!("{}/{}/{}", self.host, self.owner, self.repo)
     }
 }
 
-fn gh_not_found_err(e: io::Error) -> String {
+fn gh_not_found_err(e: &io::Error) -> String {
     if e.kind() == ErrorKind::NotFound {
         "`gh` CLI not found on PATH — install from https://cli.github.com/".to_string()
     } else {
@@ -369,7 +369,7 @@ fn gh_not_found_err(e: io::Error) -> String {
 }
 
 /// Build argv for `gh pr view [TARGET] [--repo REPO] --json <fields>`.
-pub fn build_view_fields_args(
+pub(crate) fn build_view_fields_args(
     target: Option<&str>,
     repo: Option<&str>,
     fields: &str,
@@ -388,7 +388,7 @@ pub fn build_view_fields_args(
 }
 
 /// Build argv for `gh pr <subcmd> [TARGET] [--repo REPO] --body-file -`.
-pub fn build_pr_body_stdin_args(
+pub(crate) fn build_pr_body_stdin_args(
     subcmd: &str,
     target: Option<&str>,
     repo: Option<&str>,
@@ -411,7 +411,7 @@ fn run_gh_stdout(args: &[String], label: &str) -> Result<String, String> {
         .args(args)
         .stdin(Stdio::null())
         .output()
-        .map_err(gh_not_found_err)?;
+        .map_err(|e| gh_not_found_err(&e))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -432,7 +432,7 @@ fn run_gh_with_stdin(args: &[String], input: &str, label: &str) -> Result<(), St
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(gh_not_found_err)?;
+        .map_err(|e| gh_not_found_err(&e))?;
 
     // Keep the write result, close stdin and reap the child before reporting:
     // an early-exiting `gh` surfaces as a broken pipe, and its stderr is the real error.
@@ -460,7 +460,7 @@ fn run_gh_with_stdin(args: &[String], input: &str, label: &str) -> Result<(), St
 }
 
 /// Parse `gh pr view --json number,url,headRefName,baseRefName` output into a [`PrRef`].
-pub fn parse_pr_ref_json(raw: &str) -> Result<PrRef, String> {
+pub(crate) fn parse_pr_ref_json(raw: &str) -> Result<PrRef, String> {
     let root = parse(raw).map_err(|e| format!("failed to parse `gh pr view` JSON: {e}"))?;
     let url = root
         .get("url")
@@ -485,7 +485,7 @@ pub fn parse_pr_ref_json(raw: &str) -> Result<PrRef, String> {
 }
 
 /// Parse `gh pr view --json body` output into the PR body string.
-pub fn parse_pr_body_json(raw: &str) -> Result<String, String> {
+pub(crate) fn parse_pr_body_json(raw: &str) -> Result<String, String> {
     let root = parse(raw).map_err(|e| format!("failed to parse `gh pr view` JSON: {e}"))?;
     Ok(root
         .get("body")
@@ -495,39 +495,47 @@ pub fn parse_pr_body_json(raw: &str) -> Result<String, String> {
 }
 
 /// Resolve host, owner, repo, and number for a PR via `gh pr view`.
-pub fn fetch_pr_ref(target: Option<&str>, repo: Option<&str>) -> Result<PrRef, String> {
+pub(crate) fn fetch_pr_ref(target: Option<&str>, repo: Option<&str>) -> Result<PrRef, String> {
     let args = build_view_fields_args(target, repo, "number,url,headRefName,baseRefName");
     let raw = run_gh_stdout(&args, "gh pr view")?;
     parse_pr_ref_json(&raw)
 }
 
 /// Fetch the current markdown body of a PR via `gh pr view --json body`.
-pub fn fetch_pr_body(target: Option<&str>, repo: Option<&str>) -> Result<String, String> {
+pub(crate) fn fetch_pr_body(target: Option<&str>, repo: Option<&str>) -> Result<String, String> {
     let args = build_view_fields_args(target, repo, "body");
     let raw = run_gh_stdout(&args, "gh pr view")?;
     parse_pr_body_json(&raw)
 }
 
 /// Post a comment on a PR via `gh pr comment --body-file -`.
-pub fn post_pr_comment(target: Option<&str>, repo: Option<&str>, body: &str) -> Result<(), String> {
+pub(crate) fn post_pr_comment(
+    target: Option<&str>,
+    repo: Option<&str>,
+    body: &str,
+) -> Result<(), String> {
     let args = build_pr_body_stdin_args("comment", target, repo);
     run_gh_with_stdin(&args, body, "gh pr comment")
 }
 
 /// Replace the PR body via `gh pr edit --body-file -`.
-pub fn edit_pr_body(target: Option<&str>, repo: Option<&str>, body: &str) -> Result<(), String> {
+pub(crate) fn edit_pr_body(
+    target: Option<&str>,
+    repo: Option<&str>,
+    body: &str,
+) -> Result<(), String> {
     let args = build_pr_body_stdin_args("edit", target, repo);
     run_gh_with_stdin(&args, body, "gh pr edit")
 }
 
 /// Open a PR in the user's default browser via `gh pr view --web`.
-pub fn open_pr_web(target: Option<&str>, repo: Option<&str>) -> Result<(), String> {
+pub(crate) fn open_pr_web(target: Option<&str>, repo: Option<&str>) -> Result<(), String> {
     let args = build_view_args(target, repo, true);
     let output = Command::new("gh")
         .args(&args)
         .stdin(Stdio::null())
         .output()
-        .map_err(gh_not_found_err)?;
+        .map_err(|e| gh_not_found_err(&e))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();

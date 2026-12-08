@@ -27,6 +27,17 @@
 //! ```json
 //! { "targets": { "check:full": { "root": ["…"], "cost": { "seed:check": 5 } } } }
 //! ```
+//!
+//! `"package": false` runs the root scripts alone, for a root script that
+//! already covers the packages (`tsc -b` over project references).
+//!
+//! `dependsOn` orders tasks of the target, as turbo.json's does: a root task
+//! name, `<script>` in the same package or `^<script>` in its dependencies.
+//! It wins over a turbo.json rule for the same script.
+//!
+//! ```json
+//! { "targets": { "check": { "root": ["…"], "dependsOn": { "check:lib": ["typecheck"] } } } }
+//! ```
 
 use std::collections::HashMap;
 use std::fs;
@@ -36,11 +47,23 @@ use local_common::json;
 
 pub const CONFIG_FILE: &str = "fanout.json";
 
+/// What a target runs inside each workspace package.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PackageScript {
+    /// No `package` key: the convention for the target.
+    #[default]
+    Convention,
+    Script(String),
+    /// `"package": false`: root scripts only.
+    Off,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TargetConfig {
     pub root: Vec<String>,
-    pub package: Option<String>,
+    pub package: PackageScript,
     pub cost: HashMap<String, usize>,
+    pub depends_on: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -78,18 +101,34 @@ pub fn read(root_dir: &Path) -> Result<Option<Config>, String> {
         let root = spec
             .get("root")
             .and_then(|r| r.as_array())
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .filter_map(|item| item.as_str().map(String::from))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
 
-        let package = spec
-            .get("package")
-            .and_then(|p| p.as_str())
-            .map(String::from);
+        let package = match spec.get("package") {
+            None => PackageScript::Convention,
+            Some(json::JsonValue::String(script)) => PackageScript::Script(script.clone()),
+            Some(json::JsonValue::Bool(false)) => PackageScript::Off,
+            Some(_) => {
+                return Err(format!(
+                    "'{}': target '{name}' has a malformed 'package'; expected a script name or false",
+                    path.display()
+                ));
+            }
+        };
+
+        let depends_on = match spec.get("dependsOn") {
+            None => HashMap::new(),
+            Some(d) => read_depends_on(d).ok_or_else(|| {
+                format!(
+                    "'{}': target '{name}' has a malformed 'dependsOn'; expected {{ \"<task>\": [\"<task>\", …] }}",
+                    path.display()
+                )
+            })?,
+        };
 
         let cost = match spec.get("cost") {
             None => HashMap::new(),
@@ -107,6 +146,7 @@ pub fn read(root_dir: &Path) -> Result<Option<Config>, String> {
                 root,
                 package,
                 cost,
+                depends_on,
             },
         );
     }
@@ -116,6 +156,11 @@ pub fn read(root_dir: &Path) -> Result<Option<Config>, String> {
 
 /// `{ "<task>": <integer> }`, or `None` if any value is not a non-negative
 /// integer — a typo'd cost should not quietly schedule as zero.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "guarded to a non-negative integer; `as` saturates a huge cost"
+)]
 fn read_cost(val: &json::JsonValue) -> Option<HashMap<String, usize>> {
     val.as_object()?
         .iter()
@@ -124,6 +169,22 @@ fn read_cost(val: &json::JsonValue) -> Option<HashMap<String, usize>> {
                 Some((task.clone(), *n as usize))
             }
             _ => None,
+        })
+        .collect()
+}
+
+/// `{ "<task>": ["<task>", …] }`, or `None` on any other shape: a dropped edge
+/// would let two tasks race that the repo said must not.
+fn read_depends_on(val: &json::JsonValue) -> Option<HashMap<String, Vec<String>>> {
+    val.as_object()?
+        .iter()
+        .map(|(task, deps)| {
+            let deps = deps
+                .as_array()?
+                .iter()
+                .map(|d| d.as_str().map(String::from))
+                .collect::<Option<Vec<_>>>()?;
+            Some((task.clone(), deps))
         })
         .collect()
 }
@@ -163,12 +224,12 @@ mod tests {
         let cfg = read(&dir).unwrap().expect("config should parse");
         let check = cfg.target("check").unwrap();
         assert_eq!(check.root, vec!["lint", "typecheck", "test"]);
-        assert_eq!(check.package.as_deref(), Some("check"));
+        assert_eq!(check.package, PackageScript::Script("check".into()));
 
         // `package` is optional — the convention default applies.
         let full = cfg.target("check:full").unwrap();
         assert_eq!(full.root, vec!["lint", "test:full", "seed:check"]);
-        assert_eq!(full.package, None);
+        assert_eq!(full.package, PackageScript::Convention);
 
         assert!(cfg.target("lint").is_none());
         let _ = fs::remove_dir_all(&dir);
@@ -205,6 +266,49 @@ mod tests {
             )
             .unwrap();
             assert!(read(&dir).is_err(), "cost {cost} should be rejected");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_root_only_target_and_depends_on() {
+        let dir = tmp_dir("fanout-test-config-graph");
+        fs::write(
+            dir.join(CONFIG_FILE),
+            r#"{ "targets": { "check": {
+                "root": ["typecheck", "check:lib"],
+                "package": false,
+                "dependsOn": { "check:lib": ["typecheck"] }
+            } } }"#,
+        )
+        .unwrap();
+
+        let cfg = read(&dir).unwrap().expect("config should parse");
+        let check = cfg.target("check").unwrap();
+        assert_eq!(check.package, PackageScript::Off);
+        assert_eq!(
+            check.depends_on.get("check:lib"),
+            Some(&vec!["typecheck".to_string()])
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_package_or_depends_on_is_an_error() {
+        let dir = tmp_dir("fanout-test-config-bad-graph");
+        for field in [
+            r#""package": true"#,
+            r#""package": 1"#,
+            r#""dependsOn": ["typecheck"]"#,
+            r#""dependsOn": { "check:lib": "typecheck" }"#,
+            r#""dependsOn": { "check:lib": [1] }"#,
+        ] {
+            fs::write(
+                dir.join(CONFIG_FILE),
+                format!(r#"{{ "targets": {{ "check": {{ {field} }} }} }}"#),
+            )
+            .unwrap();
+            assert!(read(&dir).is_err(), "{field} should be rejected");
         }
         let _ = fs::remove_dir_all(&dir);
     }

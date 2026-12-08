@@ -19,6 +19,7 @@ use local_common::strip_ansi;
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// A belt tool exposed over MCP.
+#[derive(Debug)]
 pub struct Tool {
     pub name: &'static str,
     pub summary: &'static str,
@@ -66,6 +67,7 @@ pub fn usage() -> String {
 
 /// A typed browser tool. It maps named string parameters onto one `webdriver`
 /// step, so an agent fills a small schema instead of building argv.
+#[derive(Debug)]
 pub struct BrowserTool {
     pub name: &'static str,
     pub summary: &'static str,
@@ -285,7 +287,7 @@ pub fn run_tool(bin: &Path, args: &[String], timeout: Duration) -> (String, bool
         Ok(status) => {
             let code = status
                 .code()
-                .map_or("signal".to_string(), |c| c.to_string());
+                .map_or_else(|| "signal".to_string(), |c| c.to_string());
             text.push_str(&format!("\n[exit {code}]"));
             true
         }
@@ -428,7 +430,9 @@ fn repl_eligible(args: &[String]) -> bool {
 }
 
 fn run_webdriver(bin: &Path, args: &[String]) -> (String, bool) {
-    let mut guard = REPL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = REPL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for attempt in 0..2 {
         if guard.is_none() {
             match Repl::spawn(bin) {
@@ -587,7 +591,7 @@ mod tests {
     #[test]
     fn repl_quoting_round_trips_and_gates_eligibility() {
         assert_eq!(quote_token(r#"a "b" \c"#), r#""a \"b\" \\c""#);
-        let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let v = |xs: &[&str]| xs.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert!(repl_eligible(&v(&["http://x", "html"])));
         assert!(!repl_eligible(&v(&["--help"])));
         assert!(!repl_eligible(&v(&["-t", "10s", "http://x"])));

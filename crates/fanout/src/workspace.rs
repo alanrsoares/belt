@@ -30,6 +30,10 @@ pub struct TaskSpec {
     pub cwd: PathBuf,
     pub color_idx: usize,
     pub estimated_cost: usize,
+    /// The declaring target's `fanout.json` `dependsOn` for this script. Kept
+    /// on the task so one target's rule never reorders another target's tasks.
+    /// Wins over `turbo.json`.
+    pub depends_on: Option<Vec<String>>,
 }
 
 /// Root scripts a `check` runs when the repo ships no `fanout.json`. Only the
@@ -131,8 +135,7 @@ pub fn find_workspace_root(start_dir: &Path) -> Result<PathBuf, String> {
 
 fn is_cargo_workspace(manifest_path: &Path) -> bool {
     fs::read_to_string(manifest_path)
-        .map(|content| content.lines().any(|line| line.trim() == "[workspace]"))
-        .unwrap_or(false)
+        .is_ok_and(|content| content.lines().any(|line| line.trim() == "[workspace]"))
 }
 
 /// Parse workspace member packages and wire internal dependencies from root `package.json`.
@@ -300,10 +303,8 @@ fn estimate_cost(task_name: &str) -> usize {
         3
     } else if task_name.contains("dashboard") || task_name.contains("ui") {
         2
-    } else if task_name.ends_with(":typecheck") {
-        1
     } else {
-        0
+        usize::from(task_name.ends_with(":typecheck"))
     }
 }
 
@@ -354,28 +355,33 @@ fn root_gates(
     gates
 }
 
-/// The script run inside each workspace package for one target.
+/// The script run inside each workspace package for one target; `None` when
+/// the target's `fanout.json` entry turns package tasks off.
 fn package_script(
     target: &str,
     is_check: bool,
     configured: Option<&config::TargetConfig>,
     pkgs: &[WorkspacePkg],
-) -> String {
-    if let Some(script) = configured.and_then(|cfg| cfg.package.clone()) {
-        return script;
+) -> Option<String> {
+    match configured.map(|cfg| &cfg.package) {
+        Some(config::PackageScript::Off) => return None,
+        Some(config::PackageScript::Script(script)) => return Some(script.clone()),
+        Some(config::PackageScript::Convention) | None => {}
     }
     if !is_check {
-        return target.to_string();
+        return Some(target.to_string());
     }
 
-    PACKAGE_CHECK_SCRIPTS
-        .iter()
-        .find(|script| {
-            pkgs.iter()
-                .any(|pkg| pkg.scripts.iter().any(|s| s == *script))
-        })
-        .unwrap_or(&"typecheck")
-        .to_string()
+    Some(
+        PACKAGE_CHECK_SCRIPTS
+            .iter()
+            .find(|script| {
+                pkgs.iter()
+                    .any(|pkg| pkg.scripts.iter().any(|s| s == *script))
+            })
+            .unwrap_or(&"typecheck")
+            .to_string(),
+    )
 }
 
 /// Package scope from `--since` and `--filter`; both narrow, so together they
@@ -431,8 +437,7 @@ pub fn build_tasks(
     let root_scripts: Vec<String> = root_val
         .get("scripts")
         .and_then(|s| s.as_object())
-        .map(|m| m.keys().cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|m| m.keys().cloned().collect());
 
     let pkgs = discover_workspace_packages(root_dir)?;
 
@@ -470,13 +475,16 @@ pub fn build_tasks(
                     args,
                     cwd: root_dir.to_path_buf(),
                     color_idx: 0,
+                    depends_on: configured.and_then(|c| c.depends_on.get(&gate).cloned()),
                     estimated_cost: task_cost(&gate, configured),
                 });
             }
         }
 
         // 2. Package tasks
-        let script_for_pkgs = package_script(target, is_check, configured, &pkgs);
+        let Some(script_for_pkgs) = package_script(target, is_check, configured, &pkgs) else {
+            continue;
+        };
 
         for pkg in &pkgs {
             if !pkg.scripts.contains(&script_for_pkgs) {
@@ -491,7 +499,7 @@ pub fn build_tasks(
             }
 
             let task_name = format!("{}:{}", pkg.name, script_for_pkgs);
-            let mut args = vec!["run".to_string(), script_for_pkgs.to_string()];
+            let mut args = vec!["run".to_string(), script_for_pkgs.clone()];
             args.extend(opts.passthrough_args.clone());
 
             task_specs.push(TaskSpec {
@@ -502,6 +510,7 @@ pub fn build_tasks(
                 args,
                 cwd: pkg.dir.clone(),
                 color_idx: 0,
+                depends_on: configured.and_then(|c| c.depends_on.get(&script_for_pkgs).cloned()),
                 estimated_cost: task_cost(&task_name, configured),
             });
         }
@@ -594,6 +603,7 @@ fn build_cargo_tasks(opts: &Options, root_dir: &Path) -> Result<Vec<TaskSpec>, S
                 args: full_args,
                 cwd: root_dir.to_path_buf(),
                 color_idx: task_specs.len() % 7,
+                depends_on: None,
                 estimated_cost: estimate_cost(name),
             });
         }
@@ -605,6 +615,7 @@ fn build_cargo_tasks(opts: &Options, root_dir: &Path) -> Result<Vec<TaskSpec>, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dag::TaskGraph;
 
     #[test]
     fn unknown_script_is_an_error_with_a_hint() {
@@ -825,6 +836,109 @@ mod tests {
         // Package test tasks rank as heavy too, not only root `test*`.
         assert_eq!(cost("@w/app:test"), 3);
         assert_eq!(cost("lint"), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn root_only_target_orders_its_tasks_by_depends_on() {
+        let dir = js_workspace(
+            "fanout-test-ws-graph",
+            &["typecheck", "check:lib"],
+            &["typecheck"],
+            Some(
+                r#"{ "targets": { "check": {
+                    "root": ["typecheck", "check:lib"],
+                    "package": false,
+                    "dependsOn": { "check:lib": ["typecheck"] }
+                } } }"#,
+            ),
+        );
+
+        // `package: false` keeps the root's `typecheck` from running twice.
+        let (tasks, pkgs) = build_tasks(&Options::default(), &dir).unwrap();
+        assert_eq!(task_names(&tasks), vec!["typecheck", "check:lib"]);
+
+        let graph = TaskGraph::build(tasks, &pkgs, None, false).unwrap();
+        assert!(graph.nodes[1].depends_on.contains(&0));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn depends_on_stays_with_its_target() {
+        let dir = js_workspace(
+            "fanout-test-ws-graph-scope",
+            &["prepare", "build"],
+            &["build"],
+            Some(
+                r#"{ "targets": {
+                    "check": { "root": ["prepare", "build"], "package": false,
+                               "dependsOn": { "build": ["prepare"] } },
+                    "build": { "root": [] }
+                } }"#,
+            ),
+        );
+        fs::create_dir_all(dir.join("packages/core")).unwrap();
+        fs::write(
+            dir.join("packages/core/package.json"),
+            r#"{ "name": "@w/core", "scripts": { "build": "true" } }"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("packages/app/package.json"),
+            r#"{ "name": "@w/app", "scripts": { "build": "true" }, "dependencies": { "@w/core": "*" } }"#,
+        )
+        .unwrap();
+
+        let opts = Options {
+            targets: vec!["check".to_string(), "build".to_string()],
+            ..Options::default()
+        };
+        let (tasks, pkgs) = build_tasks(&opts, &dir).unwrap();
+        let graph = TaskGraph::build(tasks, &pkgs, None, false).unwrap();
+        let id = |name: &str| graph.nodes.iter().find(|n| n.spec.name == name).unwrap().id;
+
+        // The root rule orders the root build only; package builds keep `^build`.
+        assert!(graph.nodes[id("build")].depends_on.contains(&id("prepare")));
+        assert!(graph.nodes[id("@w/app:build")]
+            .depends_on
+            .contains(&id("@w/core:build")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_target_keeps_its_own_depends_on_for_a_shared_task() {
+        let dir = js_workspace(
+            "fanout-test-ws-graph-shared",
+            &["clean", "verify", "compile"],
+            &[],
+            Some(
+                r#"{ "targets": {
+                    "first": { "root": ["clean", "compile"], "package": false,
+                               "dependsOn": { "compile": ["clean"] } },
+                    "second": { "root": ["verify", "compile"], "package": false,
+                                "dependsOn": { "compile": ["verify"] } }
+                } }"#,
+            ),
+        );
+
+        let opts = Options {
+            targets: vec!["first".to_string(), "second".to_string()],
+            ..Options::default()
+        };
+        let (tasks, pkgs) = build_tasks(&opts, &dir).unwrap();
+        assert_eq!(
+            task_names(&tasks),
+            vec!["clean", "compile", "verify", "compile"]
+        );
+        let graph = TaskGraph::build(tasks, &pkgs, None, false).unwrap();
+        assert!(
+            graph.nodes[1].depends_on.contains(&0),
+            "first: compile after clean"
+        );
+        assert!(
+            graph.nodes[3].depends_on.contains(&2),
+            "second: compile after verify"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

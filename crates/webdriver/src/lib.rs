@@ -446,7 +446,7 @@ fn run_step(
             };
             Outcome::with(note)
         }
-        Step::Record { path: None, .. } => recording_outcome(session.stop_recording()?, c),
+        Step::Record { path: None, .. } => recording_outcome(&session.stop_recording()?, c),
         Step::RecordSpeed { factor } => {
             session.set_record_speed(*factor)?;
             Outcome::with(format!("speed {factor}x"))
@@ -485,6 +485,11 @@ fn run_step(
                 }
                 _ => None,
             };
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a clip length is a few seconds, never negative"
+            )]
             let spoken = clip
                 .as_ref()
                 .map_or(0, |c| (c.secs * 1000.0) as u64 + NARRATION_TAIL_MS);
@@ -808,7 +813,9 @@ fn run_step(
 fn caption_texts(steps: &[Step], texts: &mut Vec<String>) {
     for step in steps {
         match step {
-            Step::Caption { text, say, .. } => texts.push(say.clone().unwrap_or(text.clone())),
+            Step::Caption { text, say, .. } => {
+                texts.push(say.clone().unwrap_or_else(|| text.clone()));
+            }
             Step::If { then, .. } => caption_texts(std::slice::from_ref(then), texts),
             Step::Setup(inner) => caption_texts(std::slice::from_ref(inner), texts),
             _ => {}
@@ -849,7 +856,7 @@ fn redirect_note(asked: &str, landed: &str) -> Option<String> {
     })
 }
 
-fn recording_outcome(done: record::Finished, c: &Colour) -> Outcome {
+fn recording_outcome(done: &record::Finished, c: &Colour) -> Outcome {
     let mut detail = if done.encoded {
         linked(c, &done.path)
     } else {
@@ -900,7 +907,7 @@ fn finish_recording(session: &mut CdpSession, out: &mut impl Write, c: &Colour) 
     }
     match session.stop_recording() {
         Ok(done) => {
-            let o = recording_outcome(done, c);
+            let o = recording_outcome(&done, c);
             let word = status_word(&o.status, c);
             let _ = writeln!(out, "{word} record {}", o.detail.unwrap_or_default());
             usize::from(scene_failed)
@@ -915,13 +922,15 @@ fn finish_recording(session: &mut CdpSession, out: &mut impl Write, c: &Colour) 
 /// Absolute path, rendered as an OSC 8 hyperlink for humans and as plain text
 /// whenever colour is off — which is exactly when something is parsing it.
 fn linked(c: &Colour, path: &str) -> String {
-    let absolute = fs::canonicalize(path)
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| {
-            std::env::current_dir()
-                .map(|d| d.join(Path::new(path)).display().to_string())
-                .unwrap_or_else(|_| path.to_string())
-        });
+    let absolute = fs::canonicalize(path).map_or_else(
+        |_| {
+            std::env::current_dir().map_or_else(
+                |_| path.to_string(),
+                |d| d.join(Path::new(path)).display().to_string(),
+            )
+        },
+        |p| p.display().to_string(),
+    );
 
     c.link(&absolute, file_uri(Path::new(&absolute)))
 }
@@ -1155,7 +1164,7 @@ mod tests {
             sock.read_exact(&mut body).unwrap();
 
             let err_reply = br#"{"id":1,"error":{"message":"synthetic failure"}}"#;
-            let mut frame = vec![0x81, err_reply.len() as u8];
+            let mut frame = vec![0x81, u8::try_from(err_reply.len()).unwrap()];
             frame.extend_from_slice(err_reply);
             sock.write_all(&frame).unwrap();
 
@@ -1166,7 +1175,7 @@ mod tests {
             sock.read_exact(&mut body2).unwrap();
 
             let ok_reply = br#"{"id":2,"result":{"result":{"value":42}}}"#;
-            let mut frame2 = vec![0x81, ok_reply.len() as u8];
+            let mut frame2 = vec![0x81, u8::try_from(ok_reply.len()).unwrap()];
             frame2.extend_from_slice(ok_reply);
             sock.write_all(&frame2).unwrap();
         });

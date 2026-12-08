@@ -246,8 +246,7 @@ impl Step {
             Step::Caption { .. } => "caption",
             Step::Highlight { .. } => "highlight",
             Step::Scroll { .. } => "scroll",
-            Step::Zoom { .. } => "zoom",
-            Step::ZoomOut { .. } => "zoom",
+            Step::Zoom { .. } | Step::ZoomOut { .. } => "zoom",
             Step::Scene { .. } => "scene",
             Step::Reload { .. } => "reload",
             Step::Click { .. } => "click",
@@ -357,6 +356,11 @@ pub fn reading_ms(text: &str) -> u64 {
 }
 
 /// Parse a duration string like "60s", "500ms", "2m", "10".
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "`as` saturates: a negative or NaN duration becomes 0, a huge one u64::MAX"
+)]
 pub fn parse_duration_ms(s: &str) -> Result<u64, String> {
     let s = s.trim();
     if s.is_empty() {
@@ -415,7 +419,11 @@ pub fn parse_template(
 
 type Fill<'a, 'b> = Option<(&'a Vars, &'b mut std::collections::BTreeSet<String>)>;
 
-fn parse_lines(script: &str, default_timeout_ms: u64, mut fill: Fill) -> Result<Vec<Step>, String> {
+fn parse_lines(
+    script: &str,
+    default_timeout_ms: u64,
+    mut fill: Fill<'_, '_>,
+) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
 
     for (n, line) in script.lines().enumerate() {
@@ -990,12 +998,16 @@ fn parse_marked(
                         selector = Some(tokens[idx].clone());
                         idx += 1;
                     } else if !tokens[idx].starts_with('-')
-                        && (tokens[idx].ends_with(".png")
-                            || tokens[idx].ends_with(".jpg")
-                            || tokens[idx].ends_with(".jpeg")
+                        && (std::path::Path::new(&tokens[idx])
+                            .extension()
+                            .is_some_and(|e| {
+                                ["png", "jpg", "jpeg"]
+                                    .iter()
+                                    .any(|x| e.eq_ignore_ascii_case(x))
+                            })
                             || !verb_at(idx))
                     {
-                        path = tokens[idx].clone();
+                        path.clone_from(&tokens[idx]);
                         idx += 1;
                     } else {
                         break;

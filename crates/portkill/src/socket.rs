@@ -18,7 +18,7 @@ pub struct ProcessSocket {
 }
 
 /// Extract port number from address string like `*:3000`, `127.0.0.1:8080`, `[::1]:5173`.
-pub fn extract_port(address: &str) -> Option<u16> {
+pub(crate) fn extract_port(address: &str) -> Option<u16> {
     let last_colon = address.rfind(':')?;
     let port_str = &address[last_colon + 1..];
     port_str.parse::<u16>().ok()

@@ -67,9 +67,12 @@ impl TaskGraph {
             let script_name = nodes[i].spec.script_name.clone();
 
             let mut depends_on_rules = if let Some(rules) =
-                pipeline.and_then(|p| p.task_rules.get(script_name.as_str()))
-            {
-                rules.depends_on.clone()
+                nodes[i].spec.depends_on.clone().or_else(|| {
+                    pipeline
+                        .and_then(|p| p.task_rules.get(script_name.as_str()))
+                        .map(|r| r.depends_on.clone())
+                }) {
+                rules
             } else if script_name == "build" || topological {
                 // Default heuristic: build tasks (or any task under --topological) depend on upstream packages
                 vec![format!("^{script_name}")]
@@ -198,6 +201,7 @@ mod tests {
                 args: vec!["run".into(), "build".into()],
                 cwd: PathBuf::from("/root/packages/ui"),
                 color_idx: 0,
+                depends_on: None,
                 estimated_cost: 1,
             },
             TaskSpec {
@@ -208,6 +212,7 @@ mod tests {
                 args: vec!["run".into(), "build".into()],
                 cwd: PathBuf::from("/root/packages/core"),
                 color_idx: 1,
+                depends_on: None,
                 estimated_cost: 1,
             },
         ];
@@ -254,6 +259,7 @@ mod tests {
                 args: vec!["run".into(), "lint".into()],
                 cwd: PathBuf::from("/root"),
                 color_idx: 0,
+                depends_on: None,
                 estimated_cost: 0,
             },
             TaskSpec {
@@ -264,6 +270,7 @@ mod tests {
                 args: vec!["run".into(), "fmt:check".into()],
                 cwd: PathBuf::from("/root"),
                 color_idx: 1,
+                depends_on: None,
                 estimated_cost: 0,
             },
         ];
@@ -300,6 +307,7 @@ mod tests {
                 args: vec!["run".into(), "typecheck".into()],
                 cwd: PathBuf::from("/root/packages/ui"),
                 color_idx: 0,
+                depends_on: None,
                 estimated_cost: 1,
             },
             TaskSpec {
@@ -310,6 +318,7 @@ mod tests {
                 args: vec!["run".into(), "typecheck".into()],
                 cwd: PathBuf::from("/root/packages/core"),
                 color_idx: 1,
+                depends_on: None,
                 estimated_cost: 1,
             },
         ];

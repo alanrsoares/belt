@@ -35,6 +35,10 @@ impl JsonValue {
         }
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "drops the fraction; `as` saturates out-of-range numbers"
+    )]
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Number(n) => Some(*n as i64),
@@ -71,14 +75,14 @@ impl JsonValue {
                 if !n.is_finite() {
                     "null".to_string()
                 } else if n.fract() == 0.0 {
-                    format!("{:.0}", n)
+                    format!("{n:.0}")
                 } else {
-                    format!("{}", n)
+                    format!("{n}")
                 }
             }
             Self::String(s) => format!("\"{}\"", escape_str(s)),
             Self::Array(items) => {
-                let inner: Vec<String> = items.iter().map(|v| v.to_json_string()).collect();
+                let inner: Vec<String> = items.iter().map(JsonValue::to_json_string).collect();
                 format!("[{}]", inner.join(","))
             }
             Self::Object(map) => {
@@ -268,9 +272,7 @@ fn parse_value(bytes: &[u8], idx: &mut usize) -> Result<JsonValue, String> {
 
 fn parse_null(bytes: &[u8], idx: &mut usize) -> Result<JsonValue, String> {
     if bytes.get(*idx..*idx + 4) == Some(b"null")
-        && !bytes
-            .get(*idx + 4)
-            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && !bytes.get(*idx + 4).is_some_and(u8::is_ascii_alphanumeric)
     {
         *idx += 4;
         Ok(JsonValue::Null)
@@ -281,16 +283,12 @@ fn parse_null(bytes: &[u8], idx: &mut usize) -> Result<JsonValue, String> {
 
 fn parse_bool(bytes: &[u8], idx: &mut usize) -> Result<JsonValue, String> {
     if bytes.get(*idx..*idx + 4) == Some(b"true")
-        && !bytes
-            .get(*idx + 4)
-            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && !bytes.get(*idx + 4).is_some_and(u8::is_ascii_alphanumeric)
     {
         *idx += 4;
         Ok(JsonValue::Bool(true))
     } else if bytes.get(*idx..*idx + 5) == Some(b"false")
-        && !bytes
-            .get(*idx + 5)
-            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && !bytes.get(*idx + 5).is_some_and(u8::is_ascii_alphanumeric)
     {
         *idx += 5;
         Ok(JsonValue::Bool(false))

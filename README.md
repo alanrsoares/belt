@@ -122,6 +122,12 @@ Supports JS (`package.json`) and Rust (`Cargo.toml`) workspaces. Run `fanout <ta
 }
 ```
 
+`"package": false` runs the root scripts alone, for a root script that already covers the packages (`tsc -b` over project references). `dependsOn` orders the target's tasks as turbo.json's does (a root task, `<script>` in the same package, or `^<script>` in its dependencies), for two tasks that share output:
+
+```json
+{ "targets": { "check": { "root": ["typecheck", "check:lib"], "package": false, "dependsOn": { "check:lib": ["typecheck"] } } } }
+```
+
 Tasks schedule longest-first (`test*` = 3, `*dashboard*`/`*ui*` = 2, `*:typecheck` = 1, default = 0; override via `cost`). Off a TTY or with `CI=true`/`CI=1`, `fanout` emits GitHub Actions `::group::` and `::error::` annotations (`--compact` prints failures only; `NO_COLOR` keeps the live TUI). Signals (`SIGINT`/`SIGTERM`/`SIGHUP`) kill running children and exit `130`.
 
 ## Development
@@ -140,9 +146,9 @@ belt/
 └── Justfile            # dev, test, install, and release recipes
 ```
 
-- **Standards**: Rust 2021, `unsafe_code = "forbid"`, `clippy::all = warn`, zero external dependencies (std only), `Cargo.lock` committed.
+- **Standards**: Rust 2021, `unsafe_code = "forbid"`, `clippy::all` plus a curated strict set (no `unwrap`/`expect`/`panic` outside tests, checked numeric casts, `#[expect(…, reason)]` instead of `#[allow]`; see root `Cargo.toml`), zero external dependencies (std only), `Cargo.lock` committed.
 - **Paths**: `~/.config/belt/<tool>/` for config, `~/.local/share/belt/<tool>/` for data.
 - **Adding a tool**: create `crates/<tool>` (inheriting workspace fields + `[lints] workspace = true` and `local-common`), then register it in root `Cargo.toml`, `crates/belt/src/lib.rs` (`TOOLS`), `Justfile`, `install.{sh,ps1}`, `scripts/render-formula.sh`, `release-please-config.json`, and `.release-please-manifest.json`.
-- **Checks**: `cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`.
+- **Checks**: `cargo test && just lint && cargo fmt --check`. `just lint` runs clippy, rustdoc, `cargo machete` and `actionlint`, all at `-D warnings`.
 - **Commits**: Conventional Commits with required scope (`type(scope): subject`, imperative, lowercase, ≤50 chars). Valid scopes: crate names or `bench`, `ci`, `deps`, `docs`, `install`, `justfile`, `release`, `repo`, `skills`. Enable local hooks with `just hooks`.
 - **Releases**: Automated per-crate via [release-please](https://github.com/googleapis/release-please) and `release.yml` (set `RELEASE_PLEASE_TOKEN` PAT to trigger CI on release PRs).

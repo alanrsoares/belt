@@ -99,6 +99,24 @@ Override conventions with `fanout.json` at the workspace root:
 }
 ```
 
+`"package": false` runs the root scripts alone, for a root script that already
+covers the packages (`tsc -b` over project references). `dependsOn` orders the
+target's tasks as turbo.json's does: a root task, `<script>` in the same
+package, or `^<script>` in its dependencies. Use it when two tasks share
+output, such as a build that empties the folder a typecheck emits into:
+
+```json
+{
+  "targets": {
+    "check": {
+      "root": ["lint", "typecheck", "test", "check:lib"],
+      "package": false,
+      "dependsOn": { "check:lib": ["typecheck"] }
+    }
+  }
+}
+```
+
 Tasks schedule longest-first (`test*` = 3, `*dashboard*`/`*ui*` = 2,
 `*:typecheck` = 1, default = 0; override via `cost`). Off a TTY or with
 `CI=true`/`CI=1`, `fanout` emits GitHub Actions `::group::` and `::error::`

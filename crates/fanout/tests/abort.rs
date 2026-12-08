@@ -3,6 +3,11 @@
 //! Tasks live in their own process groups, so the terminal's signal never
 //! reaches them; fanout has to relay it.
 #![cfg(unix)]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "integration test helpers"
+)]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
