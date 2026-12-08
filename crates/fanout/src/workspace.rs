@@ -255,6 +255,31 @@ fn read_pkg(manifest_path: &Path, dir: &Path) -> Option<(WorkspacePkg, Vec<Strin
     ))
 }
 
+/// Pipeline rules for a run: `turbo.json`'s, then each requested target's
+/// `fanout.json` `dependsOn` over them.
+pub fn read_pipeline(root_dir: &Path, targets: &[String]) -> Result<Option<TurboPipeline>, String> {
+    let turbo = read_turbo_pipeline(root_dir);
+    let config = config::read(root_dir)?;
+    let edges: Vec<(&String, &Vec<String>)> = targets
+        .iter()
+        .filter_map(|t| config.as_ref().and_then(|c| c.target(t)))
+        .flat_map(|cfg| cfg.depends_on.iter())
+        .collect();
+    if edges.is_empty() {
+        return Ok(turbo);
+    }
+    let mut pipeline = turbo.unwrap_or_default();
+    for (task, depends_on) in edges {
+        pipeline.task_rules.insert(
+            task.clone(),
+            PipelineRule {
+                depends_on: depends_on.clone(),
+            },
+        );
+    }
+    Ok(Some(pipeline))
+}
+
 /// Read `turbo.json` task pipeline rules if present in the workspace root.
 pub fn read_turbo_pipeline(root_dir: &Path) -> Option<TurboPipeline> {
     let turbo_file = root_dir.join("turbo.json");
@@ -354,28 +379,33 @@ fn root_gates(
     gates
 }
 
-/// The script run inside each workspace package for one target.
+/// The script run inside each workspace package for one target; `None` when
+/// the target's `fanout.json` entry turns package tasks off.
 fn package_script(
     target: &str,
     is_check: bool,
     configured: Option<&config::TargetConfig>,
     pkgs: &[WorkspacePkg],
-) -> String {
-    if let Some(script) = configured.and_then(|cfg| cfg.package.clone()) {
-        return script;
+) -> Option<String> {
+    match configured.map(|cfg| &cfg.package) {
+        Some(config::PackageScript::Off) => return None,
+        Some(config::PackageScript::Script(script)) => return Some(script.clone()),
+        Some(config::PackageScript::Convention) | None => {}
     }
     if !is_check {
-        return target.to_string();
+        return Some(target.to_string());
     }
 
-    PACKAGE_CHECK_SCRIPTS
-        .iter()
-        .find(|script| {
-            pkgs.iter()
-                .any(|pkg| pkg.scripts.iter().any(|s| s == *script))
-        })
-        .unwrap_or(&"typecheck")
-        .to_string()
+    Some(
+        PACKAGE_CHECK_SCRIPTS
+            .iter()
+            .find(|script| {
+                pkgs.iter()
+                    .any(|pkg| pkg.scripts.iter().any(|s| s == *script))
+            })
+            .unwrap_or(&"typecheck")
+            .to_string(),
+    )
 }
 
 /// Package scope from `--since` and `--filter`; both narrow, so together they
@@ -476,7 +506,9 @@ pub fn build_tasks(
         }
 
         // 2. Package tasks
-        let script_for_pkgs = package_script(target, is_check, configured, &pkgs);
+        let Some(script_for_pkgs) = package_script(target, is_check, configured, &pkgs) else {
+            continue;
+        };
 
         for pkg in &pkgs {
             if !pkg.scripts.contains(&script_for_pkgs) {
@@ -605,6 +637,7 @@ fn build_cargo_tasks(opts: &Options, root_dir: &Path) -> Result<Vec<TaskSpec>, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dag::TaskGraph;
 
     #[test]
     fn unknown_script_is_an_error_with_a_hint() {
@@ -825,6 +858,36 @@ mod tests {
         // Package test tasks rank as heavy too, not only root `test*`.
         assert_eq!(cost("@w/app:test"), 3);
         assert_eq!(cost("lint"), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn root_only_target_orders_its_tasks_by_depends_on() {
+        let dir = js_workspace(
+            "fanout-test-ws-graph",
+            &["typecheck", "check:lib"],
+            &["typecheck"],
+            Some(
+                r#"{ "targets": { "check": {
+                    "root": ["typecheck", "check:lib"],
+                    "package": false,
+                    "dependsOn": { "check:lib": ["typecheck"] }
+                } } }"#,
+            ),
+        );
+
+        // `package: false` keeps the root's `typecheck` from running twice.
+        let (tasks, pkgs) = build_tasks(&Options::default(), &dir).unwrap();
+        assert_eq!(task_names(&tasks), vec!["typecheck", "check:lib"]);
+
+        let pipeline = read_pipeline(&dir, &["check".to_string()]).unwrap();
+        let graph = TaskGraph::build(tasks, &pkgs, pipeline.as_ref(), false).unwrap();
+        assert!(graph.nodes[1].depends_on.contains(&0));
+
+        // Another target does not inherit the edge.
+        assert!(read_pipeline(&dir, &["lint".to_string()])
+            .unwrap()
+            .is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 

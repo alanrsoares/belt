@@ -88,7 +88,13 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> i32 {
                 return 0;
             }
 
-            let pipeline = workspace::read_turbo_pipeline(&root_dir);
+            let pipeline = match workspace::read_pipeline(&root_dir, &opts.targets) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("fanout: {e}");
+                    return 1;
+                }
+            };
 
             runner::execute_tasks(tasks, pkgs, pipeline, opts)
         }
