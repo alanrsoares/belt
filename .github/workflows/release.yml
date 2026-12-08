@@ -8,9 +8,10 @@ name: Release
 #
 #   git tag webdriver-v0.4.0 && git push origin webdriver-v0.4.0
 #
-# Each runner builds natively (no cross-compilation) and uploads
-# `<binary>-<os>-<arch>.tar.gz` plus a SHA256 sidecar. install.sh consumes the
-# assets by name, so keep that shape stable. A library crate (local-common)
+# Each runner builds natively, except macos-x64, which the arm64 runner
+# cross-builds. Each uploads `<binary>-<os>-<arch>.tar.gz` plus a SHA256
+# sidecar. install.sh consumes the assets by name, so keep that shape
+# stable. A library crate (local-common)
 # has no binary, so its release carries no assets.
 on:
   push:
@@ -54,8 +55,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, target: macos-arm64, ext: "" }
-          - { os: macos-15-intel, target: macos-x64, ext: "" }
+          # One macOS job builds both arches: macOS runners are scarce (5 at a
+          # time on the free plan), and Apple Silicon builds x86_64 natively.
+          - { os: macos-latest, target: macos-arm64, ext: "", cross: x86_64-apple-darwin, cross_target: macos-x64 }
           - { os: ubuntu-latest, target: linux-x64, ext: "" }
           - { os: ubuntu-24.04-arm, target: linux-arm64, ext: "" }
           - { os: windows-latest, target: windows-x64, ext: ".exe" }
@@ -65,18 +67,28 @@ jobs:
         with:
           ref: ${{ env.TAG }}
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.cross }}
       - run: cargo build --release --locked -p "${{ needs.plan.outputs.crate }}"
+      - if: ${{ matrix.cross }}
+        run: cargo build --release --locked -p "${{ needs.plan.outputs.crate }}" --target "${{ matrix.cross }}"
       - name: Package
         shell: bash
         run: |
           set -eu
           bin="${{ needs.plan.outputs.bin }}"
-          name="${bin}-${{ matrix.target }}.tar.gz"
-          tar -czf "$name" -C target/release "${bin}${{ matrix.ext }}"
-          if command -v shasum >/dev/null 2>&1; then
-            shasum -a 256 "$name" > "$name.sha256"
-          else
-            sha256sum "$name" > "$name.sha256"
+          pack() {
+            name="${bin}-$2.tar.gz"
+            tar -czf "$name" -C "$1" "${bin}${{ matrix.ext }}"
+            if command -v shasum >/dev/null 2>&1; then
+              shasum -a 256 "$name" > "$name.sha256"
+            else
+              sha256sum "$name" > "$name.sha256"
+            fi
+          }
+          pack target/release "${{ matrix.target }}"
+          if [ -n "${{ matrix.cross }}" ]; then
+            pack "target/${{ matrix.cross }}/release" "${{ matrix.cross_target }}"
           fi
       - uses: actions/upload-artifact@v4
         with:
