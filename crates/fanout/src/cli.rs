@@ -4,7 +4,7 @@ use std::thread;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub const HELP: &str = r#"belt-fanout — concurrent quality gate & task matrix runner (inspired by Turborepo)
+pub const HELP: &str = r"belt-fanout — concurrent quality gate & task matrix runner (inspired by Turborepo)
 
 Also available via `belt fanout`.
 
@@ -45,7 +45,7 @@ OPTIONS:
     --tail <n>         Lines of output to retain on failure (default: 40, 0 = unlimited)
     -j, --jobs <n>     Concurrency ceiling (default: hardware threads, min 2)
     -- <args>...       Forward trailing arguments directly to each task command
-"#;
+";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -78,8 +78,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         let default_jobs = thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
+            .map_or(4, std::num::NonZero::get)
             .max(2);
 
         Self {

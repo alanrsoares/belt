@@ -1,6 +1,8 @@
 //! Trusted press, move and release against a real headless browser.
 //! Skips when none is installed.
 
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
+
 use local_common::json::JsonValue;
 use webdriver::browser::{find_browser, BrowserInstance};
 use webdriver::cdp::PointerAt;

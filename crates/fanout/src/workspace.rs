@@ -131,8 +131,7 @@ pub fn find_workspace_root(start_dir: &Path) -> Result<PathBuf, String> {
 
 fn is_cargo_workspace(manifest_path: &Path) -> bool {
     fs::read_to_string(manifest_path)
-        .map(|content| content.lines().any(|line| line.trim() == "[workspace]"))
-        .unwrap_or(false)
+        .is_ok_and(|content| content.lines().any(|line| line.trim() == "[workspace]"))
 }
 
 /// Parse workspace member packages and wire internal dependencies from root `package.json`.
@@ -300,10 +299,8 @@ fn estimate_cost(task_name: &str) -> usize {
         3
     } else if task_name.contains("dashboard") || task_name.contains("ui") {
         2
-    } else if task_name.ends_with(":typecheck") {
-        1
     } else {
-        0
+        usize::from(task_name.ends_with(":typecheck"))
     }
 }
 
@@ -431,8 +428,7 @@ pub fn build_tasks(
     let root_scripts: Vec<String> = root_val
         .get("scripts")
         .and_then(|s| s.as_object())
-        .map(|m| m.keys().cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|m| m.keys().cloned().collect());
 
     let pkgs = discover_workspace_packages(root_dir)?;
 
@@ -491,7 +487,7 @@ pub fn build_tasks(
             }
 
             let task_name = format!("{}:{}", pkg.name, script_for_pkgs);
-            let mut args = vec!["run".to_string(), script_for_pkgs.to_string()];
+            let mut args = vec!["run".to_string(), script_for_pkgs.clone()];
             args.extend(opts.passthrough_args.clone());
 
             task_specs.push(TaskSpec {

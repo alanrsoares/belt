@@ -49,6 +49,7 @@ impl CommonFlags {
 }
 
 /// Helper for consuming flag values whether given as `--flag value` or `--flag=value`.
+#[derive(Debug)]
 pub struct ArgCursor<I: Iterator<Item = String>> {
     iter: I,
 }

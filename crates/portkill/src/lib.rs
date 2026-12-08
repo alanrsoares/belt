@@ -119,7 +119,7 @@ fn run_kill(p: &Parsed, c: &Colour, out: &mut impl Write) -> i32 {
             );
         } else {
             match kill_process(sock.pid, p.force) {
-                Ok(_) => {
+                Ok(()) => {
                     let _ = writeln!(
                         out,
                         "{} killed {} (PID {}) on port {} via {}",
@@ -148,11 +148,7 @@ fn run_kill(p: &Parsed, c: &Colour, out: &mut impl Write) -> i32 {
 }
 
 fn kill_exit_code(had_failures: bool) -> i32 {
-    if had_failures {
-        1
-    } else {
-        0
-    }
+    i32::from(had_failures)
 }
 
 /// Filter socket list by requested ports and/or process names.

@@ -6,7 +6,7 @@ use local_common::{base64, json, Colour};
 
 /// A parsed JSON Web Token.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JwtToken {
+pub(crate) struct JwtToken {
     pub raw_header: String,
     pub raw_payload: String,
     pub signature: String,
@@ -16,7 +16,7 @@ pub struct JwtToken {
 
 impl JwtToken {
     /// Parse and decode a raw JWT string (`header.payload.signature`).
-    pub fn parse(raw: &str) -> Result<Self, String> {
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
         let raw = raw.trim();
         let raw = if raw.len() > 7 && raw[..7].eq_ignore_ascii_case("bearer ") {
             raw[7..].trim()
@@ -46,17 +46,22 @@ impl JwtToken {
     }
 
     /// Extract a named claim from the payload.
-    pub fn get_claim(&self, key: &str) -> Option<String> {
+    pub(crate) fn get_claim(&self, key: &str) -> Option<String> {
         json::extract_field(&self.payload_json, key)
     }
 
     /// Extract a named field from the header.
-    pub fn get_header_field(&self, key: &str) -> Option<String> {
+    pub(crate) fn get_header_field(&self, key: &str) -> Option<String> {
         json::extract_field(&self.header_json, key)
     }
 
     /// Check expiration status and return human-readable summary.
-    pub fn expiration_status(&self, now_secs: u64) -> Option<TokenStatus> {
+    pub(crate) fn expiration_status(&self, now_secs: u64) -> Option<TokenStatus> {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a fractional epoch drops its fraction; `as` saturates out-of-range values"
+        )]
         let parse_epoch = |s: String| {
             s.parse::<u64>()
                 .ok()
@@ -91,7 +96,7 @@ impl JwtToken {
     }
 
     /// Format full inspection view.
-    pub fn format_inspection(&self, c: &Colour, now_secs: u64) -> String {
+    pub(crate) fn format_inspection(&self, c: &Colour, now_secs: u64) -> String {
         let mut out = String::new();
 
         // 1. Status banner
@@ -157,14 +162,14 @@ impl JwtToken {
 
 /// Token validity status.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TokenStatus {
+pub(crate) enum TokenStatus {
     Valid { diff_secs: u64, exp_epoch: u64 },
     Expired { diff_secs: u64, exp_epoch: u64 },
     NotYetValid { diff_secs: u64, nbf_epoch: u64 },
 }
 
 /// Format seconds into a friendly human-readable duration (e.g. `2h 15m 30s`).
-pub fn format_duration(seconds: u64) -> String {
+pub(crate) fn format_duration(seconds: u64) -> String {
     if seconds == 0 {
         return "0s".to_string();
     }
@@ -192,11 +197,10 @@ pub fn format_duration(seconds: u64) -> String {
 }
 
 /// Return current time in unix epoch seconds.
-pub fn now_epoch_secs() -> u64 {
+pub(crate) fn now_epoch_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]

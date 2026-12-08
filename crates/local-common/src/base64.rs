@@ -1,6 +1,6 @@
-//! Pure, dependency-free Base64 and Base64URL encoder and decoder (RFC 4648).
+//! Pure, dependency-free Base64 and `Base64URL` encoder and decoder (RFC 4648).
 
-/// Decode a Base64 or Base64URL string (with or without `=` padding) into bytes.
+/// Decode a Base64 or `Base64URL` string (with or without `=` padding) into bytes.
 pub fn decode(input: &str) -> Result<Vec<u8>, &'static str> {
     let input = input.trim();
     if input.is_empty() {
@@ -53,6 +53,7 @@ pub fn decode(input: &str) -> Result<Vec<u8>, &'static str> {
 /// 6-bit value of every Base64/Base64URL character; `0xFF` marks the rest.
 const DECODE_TABLE: [u8; 256] = build_decode_table();
 
+#[expect(clippy::cast_possible_truncation, reason = "indices stay below 64")]
 const fn build_decode_table() -> [u8; 256] {
     let mut table = [0xFFu8; 256];
     let mut i = 0;
@@ -75,7 +76,7 @@ const fn build_decode_table() -> [u8; 256] {
 
 /// Decode Base64/Base64URL into a UTF-8 String.
 pub fn decode_to_string(input: &str) -> Result<String, String> {
-    let bytes = decode(input).map_err(|e| e.to_string())?;
+    let bytes = decode(input).map_err(ToString::to_string)?;
     String::from_utf8(bytes).map_err(|e| format!("invalid UTF-8 sequence: {e}"))
 }
 

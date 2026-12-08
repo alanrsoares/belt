@@ -58,7 +58,7 @@ impl Default for Parsed {
 
 pub const VERSION: &str = concat!("belt-pr ", env!("CARGO_PKG_VERSION"));
 
-pub const HELP: &str = r#"belt-pr [TARGET] [OPTIONS] — terminal-friendly GitHub pull request overview.
+pub const HELP: &str = r"belt-pr [TARGET] [OPTIONS] — terminal-friendly GitHub pull request overview.
 
 Infers the pull request from the current git branch when TARGET is omitted.
 Also available via `belt pr`.
@@ -101,7 +101,7 @@ ATTACH OPTIONS
         --branch <NAME>       branch used to host uploaded assets (default: pr-assets)
         --comment             post embed as a PR comment instead of editing PR body
         --mp4-to-gif          transcode video (.mp4/.mov/.webm) to GIF via ffmpeg
-"#;
+";
 
 /// Boolean flags: `--hud=false` must be an error, not a silent `--hud`.
 const SWITCHES: &[&str] = &[

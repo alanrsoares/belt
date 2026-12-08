@@ -70,7 +70,7 @@ mod tests {
     fn description_mentions_do_not_count_as_flags() {
         let help =
             "    --webgl                 Turn off the built-in --disable-gpu so WebGL can start\n";
-        let want: BTreeSet<String> = ["--webgl"].iter().map(|s| s.to_string()).collect();
+        let want: BTreeSet<String> = ["--webgl"].iter().map(ToString::to_string).collect();
         assert_eq!(help_long_flags(help), want);
     }
 

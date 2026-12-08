@@ -78,13 +78,12 @@ pub fn read(root_dir: &Path) -> Result<Option<Config>, String> {
         let root = spec
             .get("root")
             .and_then(|r| r.as_array())
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .filter_map(|item| item.as_str().map(String::from))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
 
         let package = spec
             .get("package")
@@ -116,6 +115,11 @@ pub fn read(root_dir: &Path) -> Result<Option<Config>, String> {
 
 /// `{ "<task>": <integer> }`, or `None` if any value is not a non-negative
 /// integer — a typo'd cost should not quietly schedule as zero.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "guarded to a non-negative integer; `as` saturates a huge cost"
+)]
 fn read_cost(val: &json::JsonValue) -> Option<HashMap<String, usize>> {
     val.as_object()?
         .iter()

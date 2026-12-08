@@ -92,17 +92,17 @@ pub fn select(
                 .collect()
         }
     };
-    Ok(expand(filter, pkgs, base))
+    Ok(expand(filter, pkgs, &base))
 }
 
 /// Adds the dependent/dependency closures the filter asks for to `base`.
-fn expand(filter: &Filter, pkgs: &[WorkspacePkg], base: HashSet<String>) -> HashSet<String> {
+fn expand(filter: &Filter, pkgs: &[WorkspacePkg], base: &HashSet<String>) -> HashSet<String> {
     let mut selected = base.clone();
     if filter.dependents {
-        selected.extend(closure(&base, &reverse_edges(pkgs)));
+        selected.extend(closure(base, &reverse_edges(pkgs)));
     }
     if filter.dependencies {
-        selected.extend(closure(&base, &forward_edges(pkgs)));
+        selected.extend(closure(base, &forward_edges(pkgs)));
     }
     selected
 }
@@ -123,7 +123,7 @@ fn forward_edges(pkgs: &[WorkspacePkg]) -> Edges<'_> {
 
 /// package -> packages that depend on it.
 fn reverse_edges(pkgs: &[WorkspacePkg]) -> Edges<'_> {
-    let mut edges: Edges = HashMap::new();
+    let mut edges: Edges<'_> = HashMap::new();
     for pkg in pkgs {
         for dep in &pkg.internal_deps {
             edges.entry(dep.as_str()).or_default().push(&pkg.name);
@@ -133,7 +133,7 @@ fn reverse_edges(pkgs: &[WorkspacePkg]) -> Edges<'_> {
 }
 
 /// Everything reachable from `start` along `edges` (includes `start`).
-fn closure(start: &HashSet<String>, edges: &Edges) -> HashSet<String> {
+fn closure(start: &HashSet<String>, edges: &Edges<'_>) -> HashSet<String> {
     let mut seen = start.clone();
     let mut queue: Vec<String> = start.iter().cloned().collect();
     while let Some(name) = queue.pop() {

@@ -68,7 +68,7 @@ pub fn find_changed_files(root_dir: &Path, since_ref: &str) -> Result<Vec<PathBu
         }
     }
 
-    if let Ok(output) = status.and_then(|child| child.wait_with_output()) {
+    if let Ok(output) = status.and_then(std::process::Child::wait_with_output) {
         if output.status.success() {
             parse_status_z(&output.stdout, &mut files);
         }

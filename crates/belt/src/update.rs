@@ -224,7 +224,7 @@ pub fn cmp_semver(a: &str, b: &str) -> Ordering {
         let y = bv.get(i).copied().unwrap_or("0");
         match (x.parse::<u64>(), y.parse::<u64>()) {
             (Ok(x), Ok(y)) => match x.cmp(&y) {
-                Ordering::Equal => continue,
+                Ordering::Equal => {}
                 order => return order,
             },
             _ => return x.cmp(y),
@@ -319,7 +319,7 @@ fn http_get(url: &str, dest: Option<&Path>) -> Result<String, String> {
                 }
                 return Err(msg);
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => return Err(format!("{prog} failed: {err}")),
         }
     }
@@ -382,7 +382,7 @@ fn fetch_releases(want: &[&str], endpoint: &str, paged: bool) -> Result<Vec<Json
 fn parse_page(text: &str) -> Result<Vec<JsonValue>, String> {
     let json = parse(text).map_err(|err| format!("could not parse the release feed: {err}"))?;
     json.as_array()
-        .map(|array| array.to_vec())
+        .map(<[JsonValue]>::to_vec)
         .ok_or_else(|| "unexpected release feed: expected an array".to_string())
 }
 
@@ -474,18 +474,18 @@ fn untar(archive: &Path, dir: &Path) -> Result<(), String> {
 }
 
 fn backup_path(target: &Path) -> PathBuf {
-    let name = target
-        .file_name()
-        .map(|n| format!("{}.old", n.to_string_lossy()))
-        .unwrap_or_else(|| "belt.old".to_string());
+    let name = target.file_name().map_or_else(
+        || "belt.old".to_string(),
+        |n| format!("{}.old", n.to_string_lossy()),
+    );
     target.with_file_name(name)
 }
 
 fn staged_path(target: &Path) -> PathBuf {
-    let name = target
-        .file_name()
-        .map(|n| format!("{}.new", n.to_string_lossy()))
-        .unwrap_or_else(|| "belt.new".to_string());
+    let name = target.file_name().map_or_else(
+        || "belt.new".to_string(),
+        |n| format!("{}.new", n.to_string_lossy()),
+    );
     target.with_file_name(name)
 }
 
@@ -848,7 +848,7 @@ mod tests {
         let releases: Vec<JsonValue> = parse(feed)
             .unwrap()
             .as_array()
-            .map(|array| array.to_vec())
+            .map(<[JsonValue]>::to_vec)
             .unwrap();
         assert_eq!(
             latest_for(&releases, "webdriver").map(|(v, _)| v),
@@ -866,7 +866,7 @@ mod tests {
         let releases: Vec<JsonValue> = parse(RELEASES)
             .unwrap()
             .as_array()
-            .map(|array| array.to_vec())
+            .map(<[JsonValue]>::to_vec)
             .unwrap();
         assert_eq!(latest_for(&releases, "belt").map(|(v, _)| v), Some("0.5.0"));
         assert_eq!(latest_for(&releases, "jwt").map(|(v, _)| v), Some("0.5.1"));
@@ -902,6 +902,10 @@ mod tests {
 }
 
 #[cfg(all(test, unix))]
+#[expect(
+    clippy::unwrap_used,
+    reason = "test helpers; clippy only exempts `cfg(test)`, not `cfg(all(test, unix))`"
+)]
 mod flow {
     //! End-to-end standalone upgrade against a local HTTP server: fake
     //! installed binary, fake release feed, real tar.gz asset with a real
@@ -1014,7 +1018,7 @@ mod flow {
         ))
         .unwrap()
         .as_array()
-        .map(|array| array.to_vec())
+        .map(<[JsonValue]>::to_vec)
         .unwrap();
 
         // Outdated: the swap happens and the binary reports the new version.
@@ -1049,7 +1053,7 @@ mod flow {
         ))
         .unwrap()
         .as_array()
-        .map(|array| array.to_vec())
+        .map(<[JsonValue]>::to_vec)
         .unwrap();
         assert!(update_one("belt", &bin, &platform, &broken, &work).is_err());
         assert_eq!(local_version(&bin).as_deref(), Some("0.1.0"));

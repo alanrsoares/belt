@@ -1,6 +1,8 @@
 //! Keeps `skills/webdriver/SKILL.md` in step with `webdriver --help`: every
 //! verb and long flag must appear in both, so neither can drift.
 
+#![expect(clippy::expect_used, reason = "integration test helpers")]
+
 use local_common::term::Colour;
 use std::collections::BTreeSet;
 

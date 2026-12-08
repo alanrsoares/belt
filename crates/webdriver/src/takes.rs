@@ -15,7 +15,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// A script split at `record <path> takes` and the `record stop` after it.
-pub struct Plan<'a> {
+pub(crate) struct Plan<'a> {
     prelude: &'a [Step],
     path: String,
     crf: Option<u8>,
@@ -59,7 +59,7 @@ fn inner(s: &Step) -> &Step {
 const END_URL: &str = "end-url";
 
 /// `None` when the script has no `record … takes`.
-pub fn plan(steps: &[Step]) -> Result<Option<Plan<'_>>, String> {
+pub(crate) fn plan(steps: &[Step]) -> Result<Option<Plan<'_>>, String> {
     let Some(at) = steps
         .iter()
         .position(|s| matches!(s, Step::RecordTakes { .. }))
@@ -146,7 +146,7 @@ pub fn plan(steps: &[Step]) -> Result<Option<Plan<'_>>, String> {
 
 impl Plan<'_> {
     /// Which takes `--retake` names: `all`, a 1-based number, or a title.
-    pub fn forced(&self, names: &[String]) -> Result<Vec<bool>, String> {
+    pub(crate) fn forced(&self, names: &[String]) -> Result<Vec<bool>, String> {
         let mut forced = vec![false; self.takes.len()];
         for name in names.iter().flat_map(|n| n.split(',')).map(str::trim) {
             if name == "all" {
@@ -200,7 +200,7 @@ fn slug(title: &str) -> String {
 /// Everything that shapes a take's video: its steps, the steps before
 /// `record`, the viewport they leave (a session restores its own), the
 /// voice and the browser. Not the app it drives; that is what `--retake` is for.
-fn take_hash(plan: &Plan, i: usize, base: &Baseline, opts: &CliOptions) -> String {
+fn take_hash(plan: &Plan<'_>, i: usize, base: &Baseline, opts: &CliOptions) -> String {
     let key = format!(
         "{}\0{i}\0{base:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{}\0{}",
         env!("CARGO_PKG_VERSION"),
@@ -282,7 +282,7 @@ fn decide(cacheable: bool, forced: bool, saved: Saved) -> Decision {
     }
 }
 
-fn takes_root(plan: &Plan) -> Result<PathBuf, String> {
+fn takes_root(plan: &Plan<'_>) -> Result<PathBuf, String> {
     std::path::absolute(format!("{}.takes", plan.path))
         .map_err(|e| format!("bad path '{}': {e}", plan.path))
 }
@@ -320,8 +320,8 @@ impl Plan<'_> {
 
 /// `--plan`: say per take whether a run would reuse it or record it, from
 /// the same hash and decision as `run`, without a browser or any speech.
-pub fn preview(
-    plan: &Plan,
+pub(crate) fn preview(
+    plan: &Plan<'_>,
     opts: &CliOptions,
     start: Option<(u32, u32)>,
     out: &mut impl Write,
@@ -351,9 +351,9 @@ pub fn preview(
 }
 
 /// Run a script with `record … takes`. Returns the failures to count.
-pub fn run(
+pub(crate) fn run(
     session: &mut CdpSession,
-    plan: &Plan,
+    plan: &Plan<'_>,
     opts: &CliOptions,
     step_num: &mut usize,
     out: &mut impl Write,
@@ -486,10 +486,13 @@ pub fn run(
 
 /// Record take `i` into `dir` after putting back `base`. `None` in a dry run.
 /// Step failures that `--keep-going` passes are added to `failures`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threads the take run state of `run` into one take"
+)]
 fn record_take(
     session: &mut CdpSession,
-    plan: &Plan,
+    plan: &Plan<'_>,
     i: usize,
     base: &Baseline,
     dir: &Path,
@@ -522,23 +525,24 @@ fn record_take(
             .filter(|s| matches!(s, Step::Setup(_)))
             .count()
     };
-    let opening = t.opening.as_ref();
-    let fades_in = opening.is_none_or(|o| matches!(o.entrance, Entrance::Fade | Entrance::Card));
-    let (before, during) = if fades_in {
-        if i > 0 {
-            session.black_screen()?;
-        }
-        (Vec::new(), steps)
-    } else {
+    let drawn = t
+        .opening
+        .as_ref()
+        .filter(|o| !matches!(o.entrance, Entrance::Fade | Entrance::Card));
+    let (before, during) = if let Some(o) = drawn {
         // A cut, dissolve, wipe or slide is drawn by the join from the frame
         // the page shows once loaded, so the take starts there.
-        let o = opening.expect("a later take has an opening");
         let mut before = steps;
         let during = before.split_off(shift(o.nav) + 1);
         if let Some(Step::Scene { entrance, .. }) = before.get_mut(shift(o.scene)) {
             *entrance = Entrance::Cut;
         }
         (before, during)
+    } else {
+        if i > 0 {
+            session.black_screen()?;
+        }
+        (Vec::new(), steps)
     };
     run_all(session, &before, opts, step_num, failures, false, out, c)?;
     session.start_take(dir.to_path_buf(), &plan.path)?;
@@ -564,7 +568,10 @@ fn record_take(
 
 /// Run `steps`, adding the failures `--keep-going` passes to `failures`.
 /// `close` ends them where `may_close` (after the video), else it fails.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threads the take run state of `run` into one batch of steps"
+)]
 fn run_all(
     session: &mut CdpSession,
     steps: &[Step],
@@ -605,7 +612,7 @@ fn transition(o: &Opening) -> Option<(Vec<String>, f64)> {
 /// Bridge the takes and encode the video. Returns the failures to count and
 /// the bridge folders it used.
 fn join(
-    plan: &Plan,
+    plan: &Plan<'_>,
     root: &Path,
     takes: &[Take],
     out: &mut impl Write,
@@ -652,7 +659,7 @@ fn join(
         .collect();
     let failed = match record::join(&plan.path, root, &parts, plan.crf) {
         Ok(done) => {
-            let o = recording_outcome(done, c);
+            let o = recording_outcome(&done, c);
             let _ = writeln!(
                 out,
                 "{} record {}",
@@ -777,9 +784,9 @@ mod tests {
         Saved::Fresh(take, "https://a.test/".into())
     }
 
-    fn why(d: Decision) -> Option<Why> {
+    fn why(d: &Decision) -> Option<Why> {
         match d {
-            Decision::Record(w) => Some(w),
+            Decision::Record(w) => Some(*w),
             Decision::Cached(..) => None,
         }
     }
@@ -788,7 +795,7 @@ mod tests {
     fn a_saved_take_with_the_same_hash_is_cached() {
         match decide(true, false, fresh()) {
             Decision::Cached(take, url) => {
-                assert_eq!((take.len, url.as_str()), (1.0, "https://a.test/"))
+                assert_eq!((take.len, url.as_str()), (1.0, "https://a.test/"));
             }
             Decision::Record(w) => panic!("recorded: {w:?}"),
         }
@@ -796,14 +803,14 @@ mod tests {
 
     #[test]
     fn a_changed_or_missing_take_records() {
-        assert_eq!(why(decide(true, false, Saved::Stale)), Some(Why::Changed));
-        assert_eq!(why(decide(true, false, Saved::Missing)), Some(Why::New));
+        assert_eq!(why(&decide(true, false, Saved::Stale)), Some(Why::Changed));
+        assert_eq!(why(&decide(true, false, Saved::Missing)), Some(Why::New));
     }
 
     #[test]
     fn retake_forces_a_cached_take() {
-        assert_eq!(why(decide(true, true, fresh())), Some(Why::Forced));
-        assert_eq!(why(decide(true, true, Saved::Stale)), Some(Why::Forced));
+        assert_eq!(why(&decide(true, true, fresh())), Some(Why::Forced));
+        assert_eq!(why(&decide(true, true, Saved::Stale)), Some(Why::Forced));
     }
 
     #[test]
@@ -818,8 +825,8 @@ mod tests {
         opts.tts_refresh = false;
         opts.frames = Some("frames".into());
         assert!(!cacheable(&opts));
-        assert_eq!(why(decide(false, false, fresh())), Some(Why::NoCache));
-        assert_eq!(why(decide(false, true, fresh())), Some(Why::NoCache));
+        assert_eq!(why(&decide(false, false, fresh())), Some(Why::NoCache));
+        assert_eq!(why(&decide(false, true, fresh())), Some(Why::NoCache));
     }
 
     #[test]

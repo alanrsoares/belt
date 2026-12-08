@@ -1,4 +1,4 @@
-//! Zero-dependency Chrome DevTools Protocol (CDP) WebSocket client.
+//! Zero-dependency Chrome `DevTools` Protocol (CDP) WebSocket client.
 
 use crate::dsl::{reading_ms, Edge, Emulation, Entrance, StorageOp};
 use crate::locator;
@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[derive(Debug)]
 pub struct WebSocketClient {
     stream: TcpStream,
 }
@@ -90,9 +91,11 @@ impl WebSocketClient {
         // Mask bit is required from client to server (0x80)
         let len = payload.len();
         if len <= 125 {
+            #[expect(clippy::cast_possible_truncation, reason = "len <= 125")]
             frame.push(0x80 | (len as u8));
         } else if len <= 65535 {
             frame.push(0x80 | 126);
+            #[expect(clippy::cast_possible_truncation, reason = "len <= 65535")]
             frame.extend_from_slice(&(len as u16).to_be_bytes());
         } else {
             frame.push(0x80 | 127);
@@ -178,12 +181,8 @@ impl WebSocketClient {
             }
 
             match opcode {
-                // Continuation frame
-                0x0 => {
-                    full_payload.extend_from_slice(&payload);
-                }
-                // Text frame
-                0x1 => {
+                // Continuation or text frame
+                0x0 | 0x1 => {
                     full_payload.extend_from_slice(&payload);
                 }
                 // Close frame
@@ -195,6 +194,10 @@ impl WebSocketClient {
                     let pong_payload = &payload[..payload.len().min(125)];
                     let mut pong = Vec::with_capacity(pong_payload.len() + 6);
                     pong.push(0x8A); // FIN | Pong
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "the pong payload is capped at 125 bytes"
+                    )]
                     pong.push(0x80 | (pong_payload.len() as u8));
                     let pmask = [0x00, 0x00, 0x00, 0x00];
                     pong.extend_from_slice(&pmask);
@@ -293,6 +296,7 @@ fn ax_reading_order(nodes: &[JsonValue]) -> Vec<&JsonValue> {
 /// Longest page text `text` returns, in UTF-16 units.
 const TEXT_LIMIT: usize = 20_000;
 
+#[derive(Debug)]
 pub struct CdpSession {
     ws: WebSocketClient,
     next_id: u64,
@@ -370,6 +374,7 @@ struct Seed {
 }
 
 /// An armed `scene` verb.
+#[derive(Debug)]
 struct ArmedScene {
     title: String,
     entrance: Entrance,
@@ -381,7 +386,7 @@ struct ArmedScene {
 /// (CDP-dispatched) mouse events, so nothing else needs to drive it.
 /// Overlay host on `documentElement`, so a zoom transform on `body` does not
 /// scale the cursor, the caption, or a highlight.
-const HUD_JS: &str = r#"const wdHud = () => {
+const HUD_JS: &str = r"const wdHud = () => {
   let h = document.getElementById('__wd_hud');
   if (!h) {
     h = document.createElement('div');
@@ -392,9 +397,9 @@ const HUD_JS: &str = r#"const wdHud = () => {
     document.documentElement.appendChild(h);
   }
   return h;
-};"#;
+};";
 
-const CURSOR_JS: &str = r#"(() => {
+const CURSOR_JS: &str = r"(() => {
   const wdHud = () => {
     let h = document.getElementById('__wd_hud');
     if (!h) {
@@ -420,7 +425,7 @@ const CURSOR_JS: &str = r#"(() => {
   addEventListener('mousemove', at, true);
   addEventListener('mousedown', (e) => { at(e); d.style.transform = 'scale(.7)'; }, true);
   addEventListener('mouseup', () => { d.style.transform = ''; }, true);
-})()"#;
+})()";
 
 /// Resolves after two animation frames, i.e. once the last change painted.
 const TWO_FRAMES_JS: &str =
@@ -451,20 +456,21 @@ fn sample_wait(over_ms: u64, steps: u32, i: u32) -> u64 {
 }
 
 /// A pointer target: an element's centre, or viewport coordinates.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum PointerAt<'a> {
     Locator(&'a str),
     Xy(f64, f64),
 }
 
 /// An active `record`: frames on disk plus the injected cursor script's id.
+#[derive(Debug)]
 struct Recording {
     recorder: Recorder,
     cursor_script: String,
 }
 
 /// A caption on screen. `until` is `None` when it stays until the next one.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct ShownCaption {
     text: String,
     until: Option<Instant>,
@@ -573,7 +579,7 @@ impl CdpSession {
         let ts = p
             .get("metadata")
             .and_then(|m| m.get("timestamp"))
-            .and_then(|t| t.as_f64());
+            .and_then(JsonValue::as_f64);
         // A frame without pixels or a time cannot be placed; skip it.
         let (Some(data), Some(ts)) = (data, ts) else {
             return Ok(());
@@ -764,7 +770,12 @@ impl CdpSession {
 
     /// GPU-process lines seen since the last take. Also kept for `console`.
     pub fn take_gpu_notes(&mut self) -> Vec<String> {
-        let lines = std::mem::take(&mut *self.gpu_notes.lock().unwrap_or_else(|e| e.into_inner()));
+        let lines = std::mem::take(
+            &mut *self
+                .gpu_notes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         for line in &lines {
             self.console.push(ConsoleEntry {
                 level: "warning".to_string(),
@@ -854,7 +865,7 @@ impl CdpSession {
         let (x, y) = (min(xs), min(ys));
         let (w, h) = (max(xs) - x, max(ys) - y);
         self.evaluate_top(&format!(
-            "(() => {{\n{hud}\n\
+            "(() => {{\n{HUD_JS}\n\
   const r = document.createElement('div');\n\
   r.dataset.wdOverlay = '';\n\
   r.setAttribute('aria-hidden', 'true');\n\
@@ -862,7 +873,6 @@ impl CdpSession {
   wdHud().appendChild(r);\n\
   setTimeout(() => r.remove(), {ms});\n\
 }})()",
-            hud = HUD_JS,
         ))?;
         Ok(())
     }
@@ -877,7 +887,7 @@ impl CdpSession {
             "bottom:6%;top:auto"
         };
         self.evaluate_top(&format!(
-            "(() => {{\n{hud}\n\
+            "(() => {{\n{HUD_JS}\n\
   let c = document.getElementById('__wd_caption');\n\
   if (!c) {{\n\
     c = document.createElement('div');\n\
@@ -892,7 +902,6 @@ impl CdpSession {
   clearTimeout(window.__wdCaptionTimer);\n\
   if ({ms} > 0) window.__wdCaptionTimer = setTimeout(() => {{ c.style.display = 'none'; }}, {ms});\n\
 }})()",
-            hud = HUD_JS,
         ))?;
         Ok(())
     }
@@ -900,7 +909,7 @@ impl CdpSession {
     /// Ease `spec` to the centre of every scrollport it sits in.
     pub fn scroll_to(&mut self, spec: &str, over_ms: u64, timeout_ms: u64) -> Result<(), String> {
         self.plan_scroll(spec, timeout_ms)?;
-        self.ease(over_ms, |s, t| s.apply_scroll(t))
+        self.ease(over_ms, CdpSession::apply_scroll)
     }
 
     /// Scroll `spec` into the centre, then ease the page scale. A zoom already
@@ -988,7 +997,7 @@ impl CdpSession {
     /// Play `scene` across `nav`. The load is cut out of a recording.
     fn travel(
         &mut self,
-        scene: ArmedScene,
+        scene: &ArmedScene,
         nav: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
         let entrance = self.coerce(scene.entrance, true);
@@ -1154,6 +1163,7 @@ impl CdpSession {
             Some((x, y)) => (x.to_string(), y.to_string()),
             None => ("innerWidth / 2".to_string(), "innerHeight / 2".to_string()),
         };
+        #[expect(clippy::float_cmp, reason = "`camera` snaps to exactly 1.0 above")]
         let css = if self.camera == 1.0 {
             "null".to_string()
         } else {
@@ -1362,10 +1372,10 @@ impl CdpSession {
     /// remaining time, and while recording put the cursor back where it was.
     fn restore_overlays(&mut self) -> Result<(), String> {
         if let Some(shown) = self.caption.clone() {
-            match shown
-                .until
-                .map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64)
-            {
+            match shown.until.map(|t| {
+                u64::try_from(t.saturating_duration_since(Instant::now()).as_millis())
+                    .unwrap_or(u64::MAX)
+            }) {
                 // Expired: a 0 would mean "keep until replaced".
                 Some(0) => self.caption = None,
                 left => self.show_caption(&shown.text, left.unwrap_or(0), shown.top)?,
@@ -1407,7 +1417,7 @@ impl CdpSession {
         match method {
             "Runtime.executionContextCreated" => {
                 let ctx = params.and_then(|p| p.get("context"));
-                let id = ctx.and_then(|c| c.get("id")).and_then(|i| i.as_i64());
+                let id = ctx.and_then(|c| c.get("id")).and_then(JsonValue::as_i64);
                 let frame_id = ctx
                     .and_then(|c| c.get("auxData"))
                     .and_then(|a| a.get("frameId"))
@@ -1439,7 +1449,7 @@ impl CdpSession {
             "Runtime.executionContextDestroyed" => {
                 if let Some(id) = params
                     .and_then(|p| p.get("executionContextId"))
-                    .and_then(|i| i.as_i64())
+                    .and_then(JsonValue::as_i64)
                 {
                     self.contexts.retain(|c| c.id != id);
                 }
@@ -1464,13 +1474,12 @@ impl CdpSession {
                 let text = params
                     .and_then(|p| p.get("args"))
                     .and_then(|a| a.as_array())
-                    .map(|args| {
+                    .map_or_default(|args| {
                         args.iter()
                             .map(describe_remote_object)
                             .collect::<Vec<_>>()
                             .join(" ")
-                    })
-                    .unwrap_or_default();
+                    });
                 Some(ConsoleEntry { level, text })
             }
             "Runtime.exceptionThrown" => {
@@ -1483,7 +1492,7 @@ impl CdpSession {
                         details
                             .and_then(|d| d.get("text"))
                             .and_then(|t| t.as_str())
-                            .map(|s| s.to_string())
+                            .map(ToString::to_string)
                     })
                     .unwrap_or_else(|| "uncaught exception".to_string());
                 Some(ConsoleEntry {
@@ -1546,7 +1555,7 @@ impl CdpSession {
             }
 
             if let Some(id_val) = val.get("id") {
-                if id_val.as_i64() == Some(req_id as i64) {
+                if id_val.as_i64().and_then(|v| u64::try_from(v).ok()) == Some(req_id) {
                     if let Some(err) = val.get("error") {
                         let msg = err
                             .get("message")
@@ -1577,7 +1586,7 @@ impl CdpSession {
     pub fn navigate(&mut self, url: &str, timeout_ms: u64) -> Result<(), String> {
         if let Some(scene) = self.scene.take() {
             let url = url.to_string();
-            return self.travel(scene, move |s| s.navigate_raw(&url, timeout_ms));
+            return self.travel(&scene, move |s| s.navigate_raw(&url, timeout_ms));
         }
         self.navigate_raw(url, timeout_ms)
     }
@@ -1606,7 +1615,7 @@ impl CdpSession {
 
         while start.elapsed() < timeout {
             if let Ok(val) = self.evaluate("document.readyState") {
-                if matches!(val.as_str(), Some("interactive") | Some("complete")) {
+                if matches!(val.as_str(), Some("interactive" | "complete")) {
                     return true;
                 }
             }
@@ -1618,8 +1627,8 @@ impl CdpSession {
 
     pub fn set_viewport(&mut self, width: u32, height: u32) -> Result<(), String> {
         let mut params = HashMap::new();
-        params.insert("width".to_string(), JsonValue::Number(width as f64));
-        params.insert("height".to_string(), JsonValue::Number(height as f64));
+        params.insert("width".to_string(), JsonValue::Number(f64::from(width)));
+        params.insert("height".to_string(), JsonValue::Number(f64::from(height)));
         params.insert("deviceScaleFactor".to_string(), JsonValue::Number(1.0));
         params.insert("mobile".to_string(), JsonValue::Bool(false));
 
@@ -1677,7 +1686,7 @@ impl CdpSession {
             .get("result")
             .and_then(|r| r.get("objectId"))
             .and_then(|o| o.as_str())
-            .map(|s| s.to_string()))
+            .map(ToString::to_string))
     }
 
     fn raw_evaluate(&mut self, expression: &str, by_value: bool) -> Result<JsonValue, String> {
@@ -1723,7 +1732,7 @@ impl CdpSession {
             .get("result")
             .and_then(|r| r.get("objectId"))
             .and_then(|o| o.as_str())
-            .map(|s| s.to_string()))
+            .map(ToString::to_string))
     }
 
     fn call_on(
@@ -1761,7 +1770,7 @@ impl CdpSession {
         let _ = self.call("Runtime.releaseObject", JsonValue::Object(params));
     }
 
-    fn target_context_id(&mut self) -> Result<Option<i64>, String> {
+    fn target_context_id(&self) -> Result<Option<i64>, String> {
         let Some(frame_id) = self.target_frame.clone() else {
             return Ok(None);
         };
@@ -1829,12 +1838,12 @@ impl CdpSession {
         }
         let visible = self.call_on(
             &object_id,
-            r#"function() {
+            r"function() {
                 if (window.__wd) return window.__wd.visible(this);
                 if (!this || !this.getClientRects().length) return false;
                 const s = getComputedStyle(this);
                 return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0;
-            }"#,
+            }",
         );
         if matches!(visible, Ok(JsonValue::Bool(true))) {
             return Ok(Ok(object_id));
@@ -1907,7 +1916,7 @@ impl CdpSession {
             .get("object")
             .and_then(|o| o.get("objectId"))
             .and_then(|o| o.as_str())
-            .map(|s| s.to_string()))
+            .map(ToString::to_string))
     }
 
     /// Scroll into view and return the element's centre in *main frame*
@@ -2074,9 +2083,10 @@ impl CdpSession {
         const LONG_POLL: Duration = Duration::from_secs(3);
         let start = Instant::now();
         loop {
-            let left = timeout_ms.saturating_sub(start.elapsed().as_millis() as u64);
+            let left = timeout_ms
+                .saturating_sub(u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX));
             let script = format!(
-                r#"new Promise((resolve) => {{
+                r"new Promise((resolve) => {{
                 let last = Date.now();
                 const deadline = Date.now() + {left};
                 const obs = new MutationObserver(() => {{ last = Date.now(); }});
@@ -2091,7 +2101,7 @@ impl CdpSession {
                         resolve(settled);
                     }}
                 }}, 50);
-            }})"#
+            }})"
             );
             if self.evaluate(&script)? != JsonValue::Bool(true) {
                 return Err(format!(
@@ -2107,7 +2117,7 @@ impl CdpSession {
             if busy == 0 {
                 return Ok(());
             }
-            if start.elapsed().as_millis() as u64 >= timeout_ms {
+            if u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX) >= timeout_ms {
                 return Err(format!(
                     "{busy} requests still in flight after {timeout_ms}ms"
                 ));
@@ -2117,7 +2127,7 @@ impl CdpSession {
 
     pub fn reload(&mut self, timeout_ms: u64) -> Result<String, String> {
         if let Some(scene) = self.scene.take() {
-            self.travel(scene, |s| s.reload_raw(timeout_ms))?;
+            self.travel(&scene, |s| s.reload_raw(timeout_ms))?;
             return self.current_url();
         }
         self.reload_raw(timeout_ms)?;
@@ -2345,11 +2355,11 @@ impl CdpSession {
         let found = self.resolve_with(spec, timeout_ms, false)?;
         let input = self.call_on_handle(
             &found,
-            r#"function() {
+            r"function() {
                 const isFile = (e) => e && e.matches && e.matches('input[type=file]');
                 return [this, this.querySelector && this.querySelector('input[type=file]'), this.control]
                     .find(isFile) || null;
-            }"#,
+            }",
         );
         self.release(&found);
         let input =
@@ -2615,6 +2625,11 @@ impl CdpSession {
             json::escape_str(spec)
         ));
         self.poll(timeout_ms, |s| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "an element count; `as` maps a NaN or negative count to 0"
+            )]
             let found = s.evaluate(&js)?.as_f64().unwrap_or(0.0) as usize;
             Ok(if found == count {
                 Ok(())
@@ -2639,7 +2654,7 @@ impl CdpSession {
         let picked = self.call_on(
             &object_id,
             &format!(
-                r#"function() {{
+                r"function() {{
                   const want = {};
                   const norm = (s) => String(s).replace(/\s+/g, ' ').trim();
                   const sel = this.tagName === 'SELECT' ? this : (this.control || this.querySelector('select'));
@@ -2655,7 +2670,7 @@ impl CdpSession {
                   sel.dispatchEvent(new Event('input', {{ bubbles: true }}));
                   sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
                   return {{ label: norm(opt.label) }};
-                }}"#,
+                }}",
                 JsonValue::String(want.to_string()).to_json_string()
             ),
         );
@@ -2671,12 +2686,12 @@ impl CdpSession {
     /// Click a checkbox, radio or switch (or its label) unless it is already
     /// in the `on` state, then confirm the page took the click.
     pub fn set_checked(&mut self, spec: &str, on: bool, timeout_ms: u64) -> Result<(), String> {
-        const STATE: &str = r#"function() {
+        const STATE: &str = r"function() {
           const box = (e) => e && (e.matches('input[type=checkbox], input[type=radio]') || e.hasAttribute('aria-checked'));
           const el = [this, this.control, this.querySelector('input[type=checkbox], input[type=radio], [aria-checked]')].find(box);
           if (!el) return null;
           return el.tagName === 'INPUT' ? el.checked : el.getAttribute('aria-checked') === 'true';
-        }"#;
+        }";
         let object_id = self.resolve(spec, timeout_ms)?;
         let result = (|| {
             let before = self.call_on(&object_id, STATE)?;
@@ -2791,7 +2806,7 @@ impl CdpSession {
         for e in &base.emulations {
             self.apply_emulation(e)?;
         }
-        self.emulations = base.emulations.clone();
+        self.emulations.clone_from(&base.emulations);
         Ok(())
     }
 
@@ -2882,15 +2897,15 @@ impl CdpSession {
             self.release(&object_id);
             let clip_val = clip_val?;
 
-            let x = clip_val.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let y = clip_val.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let x = clip_val.get("x").and_then(JsonValue::as_f64).unwrap_or(0.0);
+            let y = clip_val.get("y").and_then(JsonValue::as_f64).unwrap_or(0.0);
             let w = clip_val
                 .get("width")
-                .and_then(|v| v.as_f64())
+                .and_then(JsonValue::as_f64)
                 .unwrap_or(100.0);
             let h = clip_val
                 .get("height")
-                .and_then(|v| v.as_f64())
+                .and_then(JsonValue::as_f64)
                 .unwrap_or(100.0);
 
             let mut clip = HashMap::new();
@@ -2930,7 +2945,7 @@ impl CdpSession {
     pub fn get_html(&mut self) -> Result<String, String> {
         let val = self.evaluate("document.documentElement.outerHTML")?;
         val.as_str()
-            .map(|s| s.to_string())
+            .map(ToString::to_string)
             .ok_or_else(|| "failed to retrieve HTML string".to_string())
     }
 
@@ -2951,16 +2966,15 @@ impl CdpSession {
         let nodes: Vec<JsonValue> = resp
             .get("nodes")
             .and_then(|n| n.as_array())
-            .map(<[JsonValue]>::to_vec)
-            .unwrap_or_default();
+            .map_or_default(<[JsonValue]>::to_vec);
 
         let mut out = Vec::new();
 
         for node in ax_reading_order(&nodes) {
-            if node.get("ignored").and_then(|i| i.as_bool()) == Some(true) {
+            if node.get("ignored").and_then(JsonValue::as_bool) == Some(true) {
                 continue;
             }
-            let Some(backend_node_id) = node.get("backendDOMNodeId").and_then(|b| b.as_i64())
+            let Some(backend_node_id) = node.get("backendDOMNodeId").and_then(JsonValue::as_i64)
             else {
                 continue;
             };
@@ -3095,7 +3109,7 @@ fn key_descriptor(name: &str) -> Result<(String, String, f64, Option<String>), S
             key.to_string(),
             code.to_string(),
             vk,
-            text.map(|t| t.to_string()),
+            text.map(ToString::to_string),
         ));
     }
 
@@ -3113,7 +3127,7 @@ fn key_descriptor(name: &str) -> Result<(String, String, f64, Option<String>), S
             Ok((
                 ch.to_string(),
                 code,
-                upper as u32 as f64,
+                f64::from(upper as u32),
                 Some(ch.to_string()),
             ))
         }
