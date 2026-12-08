@@ -98,6 +98,47 @@ impl JsonValue {
     }
 }
 
+impl From<&str> for JsonValue {
+    fn from(s: &str) -> Self {
+        Self::String(s.to_string())
+    }
+}
+
+impl From<String> for JsonValue {
+    fn from(s: String) -> Self {
+        Self::String(s)
+    }
+}
+
+impl From<bool> for JsonValue {
+    fn from(b: bool) -> Self {
+        Self::Bool(b)
+    }
+}
+
+impl From<f64> for JsonValue {
+    fn from(n: f64) -> Self {
+        Self::Number(n)
+    }
+}
+
+impl From<u32> for JsonValue {
+    fn from(n: u32) -> Self {
+        Self::Number(f64::from(n))
+    }
+}
+
+impl From<i64> for JsonValue {
+    fn from(n: i64) -> Self {
+        Self::Number(n as f64)
+    }
+}
+
+/// Build a JSON object from key/value pairs.
+pub fn obj<const N: usize>(pairs: [(&str, JsonValue); N]) -> JsonValue {
+    JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
 /// Escape a string for inclusion inside JSON quotes.
 pub fn escape_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
@@ -528,6 +569,12 @@ fn parse_object(bytes: &[u8], idx: &mut usize) -> Result<HashMap<String, JsonVal
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn obj_builds_object_from_pairs() {
+        let v = obj([("a", "x".into()), ("b", true.into()), ("c", 2.5.into())]);
+        assert_eq!(v.to_json_string(), r#"{"a":"x","b":true,"c":2.5}"#);
+    }
 
     #[test]
     fn parses_literals() {
