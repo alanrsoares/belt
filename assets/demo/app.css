@@ -1,11 +1,11 @@
 :root {
   color-scheme: light dark;
-  --bg: #f4f1ea; --panel: #fff; --ink: #1d1b16; --muted: #8a8273; --line: #e4ded2;
+  --bg: #f4f1ea; --panel: #fff; --ink: #1d1b16; --muted: #6b6456; --on-accent: #fff; --line: #e4ded2;
   --accent: #b4502a; --ok: #2f6b3a; --card: #fbfaf7;
   font: 17px/1.5 system-ui, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #15130f; --panel: #1f1c17; --ink: #f1ece2; --muted: #9b927f; --line: #34302a; --accent: #e07a4f; --ok: #7cc48a; --card: #282520; }
+  :root { --bg: #15130f; --panel: #1f1c17; --ink: #f1ece2; --muted: #9b927f; --line: #34302a; --accent: #e07a4f; --on-accent: #15130f; --ok: #7cc48a; --card: #282520; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); transition: background .4s, color .4s; }
@@ -15,7 +15,7 @@ nav a { color: var(--muted); text-decoration: none; }
 nav a[aria-current] { color: var(--ink); font-weight: 600; }
 main { padding: 2rem; }
 h1 { margin: 0 0 1.25rem; font-size: 1.6rem; }
-button { padding: .6rem 1.4rem; font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; }
+button { padding: .6rem 1.4rem; font: inherit; font-weight: 600; color: var(--on-accent); background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; }
 input[type=text] { padding: .55rem .7rem; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 
 /* board */
