@@ -117,6 +117,7 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 - `--dry-run` — Run the script with `record` steps skipped and no speech, so a walkthrough's locators and flow check in seconds. Scenes, zooms and captions still play on the page.
 - `--retake <take>` — With `record <path> takes`, record this take again although it is cached: its number, its scene title, or `all`. Repeatable.
 - `--retakes <n>` — With `record <path> takes`, try a failed take up to `n` times (default `1`).
+- `--plan` — With `record <path> takes`, print one line per take, `cached` or `record (changed|forced|no cache)`, and exit 0: no browser, no steps, no speech. It decides as a run does, honouring `--retake`, `--dry-run`, `--tts-refresh` and `--frames`, so a wrapper can reset app data only when take 1 will record. Errors without a takes script.
 - `--frames <dir>` — Save a PNG at each caption as it shows, with any zoom applied, named `<step>-<first words>.png`. With `--dry-run` it is a contact sheet of the video in seconds: check that each caption plays over the right state before recording.
 - `--init-script <file>` — Run the JavaScript in every new document, before the page's own scripts. Repeatable. The DOM is not built yet, so wait for `DOMContentLoaded` to touch it. See [Every page](#every-page).
 - `--narrate` — Speak each caption shown while recording, and mix the speech into the video. Uses `say` on macOS, `espeak-ng` elsewhere. See [Narration](#narration).

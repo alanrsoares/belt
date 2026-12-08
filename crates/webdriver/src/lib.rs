@@ -128,15 +128,22 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
     let c = colour();
     let overall_start = Instant::now();
 
+    // Checked before launch: a bad --retake or a takes script in --repl
+    // should not cost a browser start.
+    let plan = takes::plan(&opts.steps)?;
+    if opts.plan {
+        // Before speech is warmed: a preview makes none.
+        let Some(p) = &plan else {
+            return Err("--plan needs a script with 'record <path> takes'".to_string());
+        };
+        takes::preview(p, opts, session_viewport(opts), out, &c)?;
+        return Ok(0);
+    }
     if let Some(tts) = &opts.tts {
         let mut texts = Vec::new();
         caption_texts(&opts.steps, &mut texts);
         tts.warm(&texts, opts.tts_refresh)?;
     }
-
-    // Checked before launch: a bad --retake or a takes script in --repl
-    // should not cost a browser start.
-    let plan = takes::plan(&opts.steps)?;
     match &plan {
         Some(p) => {
             p.forced(&opts.retake)?;
@@ -179,7 +186,7 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
     session.set_default_timeout(opts.default_timeout_ms);
     // A session keeps its last `viewport`: Chrome's default window folds
     // responsive apps into their narrow layout between runs.
-    if let Some((w, h)) = opts.session_name.as_deref().and_then(saved_viewport) {
+    if let Some((w, h)) = session_viewport(opts) {
         if let Err(e) = session.set_viewport(w, h) {
             instance.shutdown(&mut session);
             return Err(format!("saved viewport {w}x{h}: {e}"));
@@ -1021,6 +1028,11 @@ fn viewport_file(session: &str) -> Option<std::path::PathBuf> {
         .map(|d| d.join("belt-viewport"))
 }
 
+/// The viewport a run starts with: its session's last `viewport`.
+fn session_viewport(opts: &CliOptions) -> Option<(u32, u32)> {
+    opts.session_name.as_deref().and_then(saved_viewport)
+}
+
 fn saved_viewport(session: &str) -> Option<(u32, u32)> {
     let text = fs::read_to_string(viewport_file(session)?).ok()?;
     let (w, h) = text.trim().split_once('x')?;
@@ -1190,6 +1202,7 @@ mod tests {
             frames: None,
             retake: Vec::new(),
             retakes: 1,
+            plan: false,
         };
 
         let mut step_num = 0;
