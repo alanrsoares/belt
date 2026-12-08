@@ -545,6 +545,8 @@ fn clear_quarantine(path: &Path) {
     let _ = Command::new("xattr")
         .args(["-d", "com.apple.quarantine"])
         .arg(path)
+        // A missing attribute is the usual case, not an error.
+        .stderr(Stdio::null())
         .status();
 }
 
