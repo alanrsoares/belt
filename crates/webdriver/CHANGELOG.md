@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.10.0...webdriver-v0.11.0) (2026-12-08)
+
+
+### Features
+
+* **webdriver:** add --plan to preview takes ([#61](https://github.com/alanrsoares/belt/issues/61)) ([9f290c9](https://github.com/alanrsoares/belt/commit/9f290c9380103fc18ba9dc931b92c9bfac506d01))
+
 ## [0.10.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.9.0...webdriver-v0.10.0) (2026-12-07)
 
 
