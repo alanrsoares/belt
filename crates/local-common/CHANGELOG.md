@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/alanrsoares/belt/compare/local-common-v0.6.0...local-common-v0.7.0) (2026-12-08)
+
+
+### Features
+
+* **fanout:** add package:false and dependsOn config ([#62](https://github.com/alanrsoares/belt/issues/62)) ([1b9a7aa](https://github.com/alanrsoares/belt/commit/1b9a7aaf6eac43c497792fe98262354fc017c0f5))
+
 ## [0.6.0](https://github.com/alanrsoares/belt/compare/local-common-v0.5.0...local-common-v0.6.0) (2026-12-07)
 
 

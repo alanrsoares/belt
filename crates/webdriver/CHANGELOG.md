@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.11.0...webdriver-v0.12.0) (2026-12-08)
+
+
+### Features
+
+* **fanout:** add package:false and dependsOn config ([#62](https://github.com/alanrsoares/belt/issues/62)) ([1b9a7aa](https://github.com/alanrsoares/belt/commit/1b9a7aaf6eac43c497792fe98262354fc017c0f5))
+
 ## [0.11.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.10.0...webdriver-v0.11.0) (2026-12-08)
 
 
