@@ -2747,6 +2747,15 @@ impl CdpSession {
         if !self.mocks.is_empty() {
             self.apply_mocks()?;
         }
+        // A popup is listed with its URL before its document leaves
+        // about:blank; wait for the page the list promised.
+        if url != "about:blank" {
+            while self.current_url().is_ok_and(|now| now == "about:blank") && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let left = end.saturating_duration_since(Instant::now()).as_millis();
+        self.await_ready(u64::try_from(left).unwrap_or(timeout_ms));
         self.current_url()
     }
 
