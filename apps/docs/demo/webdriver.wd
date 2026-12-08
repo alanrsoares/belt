@@ -1,33 +1,51 @@
-# The docs demo: belt-webdriver records itself driving assets/demo/.
-# Re-record with scripts/record-docs-demo.sh. Each scene is a cached take.
+# The docs demo: belt-webdriver records and narrates itself driving the
+# small app in assets/demo/. Captions show the step that runs; --say is
+# what the voice reads. Re-record with scripts/record-docs-demo.sh.
+# Each scene is a cached take, so an edit re-records only its scene.
 viewport 1280 720
-storage clear
+# Light by default, whatever the OS says, so the dark scene shows a change.
+emulate color-scheme light
 goto {{base}}/demo/
 record assets/demo/webdriver.mp4 takes crf 28
 
-scene "belt webdriver" card
+scene "belt webdriver" card --over 1200ms
 reload
-caption "fill role=textbox:Name Ada" top auto
-fill role=textbox:Name Ada
-caption "select #plan Pro" top auto
-select #plan Pro
-caption "check text=Email" top auto
-check text=Email
-caption "click role=button:Save" top auto
-click role=button:Save
-caption "expect-text role=status Saved" top auto
-expect-text role=status Saved
-zoom role=status 1.6
-caption
+caption "A browser you direct like a shot list" --say "This video is a belt webdriver script. Every scene, caption and word comes from it." auto
+caption "fill [name=title] 'Record the demo'" top --say "It types like a person," auto
+fill [name=title] "Record the demo"
+press Enter
+caption "drag 'text=Record the demo' [data-col=done]" top --say "drags like one," auto
+drag "text=Record the demo" [data-col=done] --over 1200ms
+caption "expect-count '[data-col=done] .card' 2" top --say "and checks its own work." auto
+expect-count "[data-col=done] .card" 2
+wait 500ms
+
+scene "Zoom in on what matters" wipe left
+goto {{base}}/demo/metrics.html
+caption "zoom #dec 1.8" top --say "It zooms straight to the number that matters," auto
+zoom #dec 1.8
+wait 900ms
 zoom out
+caption "highlight #p95" top --say "or rings it, so nobody misses it." auto
+highlight #p95 1200ms
 
-scene "Seed state before the page loads" dissolve
-storage set layout compact
+scene "Same page, dark mode" dissolve
+setup emulate color-scheme dark
 reload
-caption "storage set layout compact, then reload" top auto
-highlight main 1s
-caption
+caption "emulate color-scheme dark" top --say "One line turns the lights down. The dissolve is drawn for you." auto
+wait 500ms
 
-scene "brew install alanrsoares/tap/belt-webdriver" card
-reload
+scene "Fast-forward the slow parts" slide up
+goto {{base}}/demo/deploy.html
+caption "record speed 4" top --say "A slow deploy plays at four times speed," auto
+click role=button:Deploy
+record speed 4
+expect-text role=status Deployed 20s
+record speed 1
+caption "expect-text role=status Deployed" top --say "and the script still waits for it to finish." auto
+highlight role=status 1s
+
+scene "brew install alanrsoares/tap/belt-webdriver" card --over 1200ms
+goto {{base}}/demo/
+caption "brew install alanrsoares/tap/belt-webdriver" --say "Get it from Homebrew, as belt webdriver." auto
 stop

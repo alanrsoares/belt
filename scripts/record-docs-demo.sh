@@ -20,4 +20,7 @@ until curl -fs "http://127.0.0.1:$PORT/demo/" >/dev/null; do
   sleep 0.2
 done
 
-belt-webdriver -f apps/docs/demo/webdriver.wd --var "base=http://127.0.0.1:$PORT" "$@"
+# Narration needs ELEVENLABS_API_KEY. George is one of ElevenLabs' default
+# voices, which a free plan may use through the API.
+belt-webdriver -f apps/docs/demo/webdriver.wd --var "base=http://127.0.0.1:$PORT" \
+  --tts "elevenlabs:${DEMO_VOICE:-JBFqnCBsd6RMkjVDRZzb}" "$@"

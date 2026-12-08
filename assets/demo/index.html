@@ -2,43 +2,69 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Settings · belt webdriver demo</title>
+<title>Board · belt webdriver demo</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-  :root { color-scheme: light; font: 18px/1.5 system-ui, sans-serif; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f4f1ea; color: #1d1b16; }
-  main { width: 30rem; background: #fff; border-radius: 14px; padding: 2rem 2.25rem; box-shadow: 0 10px 30px #0001; }
-  h1 { margin: 0 0 1.25rem; font-size: 1.5rem; }
-  label { display: block; margin: 0 0 1rem; font-weight: 600; }
-  input[type=text], select { display: block; width: 100%; box-sizing: border-box; margin-top: .35rem; padding: .55rem .7rem; font: inherit; font-weight: 400; border: 1px solid #c9c3b6; border-radius: 8px; }
-  .row { display: flex; align-items: center; gap: .6rem; font-weight: 400; }
-  button { margin-top: .5rem; padding: .6rem 1.4rem; font: inherit; font-weight: 600; color: #fff; background: #b4502a; border: 0; border-radius: 8px; cursor: pointer; }
-  [role=status] { margin: 1rem 0 0; min-height: 1.5em; color: #2f6b3a; font-weight: 600; }
-  body.compact main { padding: 1rem 1.25rem; width: 24rem; }
-  body.compact h1::after { content: " · compact"; color: #8a8273; font-weight: 400; }
-</style>
-<script>if (localStorage.getItem('layout') === 'compact') document.documentElement.classList.add('compact');</script>
+<link rel="stylesheet" href="app.css">
 </head>
 <body>
+<nav><b>Acme</b><a href="index.html" aria-current="page">Board</a><a href="metrics.html">Metrics</a><a href="deploy.html">Deploy</a></nav>
 <main>
-  <h1>Settings</h1>
-  <form id="f">
-    <label>Name <input type="text" name="name" placeholder="Your name"></label>
-    <label>Plan
-      <select id="plan"><option>Free</option><option>Pro</option><option>Team</option></select>
-    </label>
-    <label class="row"><input type="checkbox" id="email"> Email me updates</label>
-    <button type="submit">Save</button>
-    <p role="status" id="status"></p>
-  </form>
+  <h1>Launch board</h1>
+  <form class="add" id="add"><input type="text" name="title" aria-label="New card" placeholder="New card"><button>Add</button></form>
+  <div class="board">
+    <section class="col" data-col="todo"><h2>To do</h2>
+      <div class="card">Write the release notes</div>
+      <div class="card">Update the install docs</div>
+    </section>
+    <section class="col" data-col="doing"><h2>Doing</h2>
+      <div class="card">Cut v0.10.0</div>
+    </section>
+    <section class="col" data-col="done" aria-label="Done"><h2>Done</h2>
+      <div class="card">Merge the takes PR</div>
+    </section>
+  </div>
 </main>
 <script>
-  if (document.documentElement.classList.contains('compact')) document.body.classList.add('compact');
-  document.getElementById('f').addEventListener('submit', (e) => {
+  const todo = document.querySelector('[data-col=todo]');
+  document.getElementById('add').addEventListener('submit', (e) => {
     e.preventDefault();
-    const s = document.getElementById('status');
-    s.textContent = 'Saving…';
-    setTimeout(() => { s.textContent = 'Saved ' + document.getElementById('plan').value + ' plan'; }, 400);
+    const input = e.target.title;
+    if (!input.value.trim()) return;
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.textContent = input.value.trim();
+    todo.insertBefore(card, todo.children[1]);
+    input.value = '';
+  });
+  // Pointer-event drag, so a real mouse (or webdriver's) moves cards.
+  let drag = null;
+  document.addEventListener('pointerdown', (e) => {
+    const card = e.target.closest('.card');
+    if (!card) return;
+    drag = { card, x: e.clientX, y: e.clientY };
+    card.classList.add('dragging');
+    card.setPointerCapture(e.pointerId);
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    drag.card.style.transform = `translate(${e.clientX - drag.x}px, ${e.clientY - drag.y}px) rotate(2deg)`;
+    document.querySelectorAll('.col').forEach((c) => c.classList.remove('over'));
+    drag.card.style.visibility = 'hidden';
+    const col = document.elementFromPoint(e.clientX, e.clientY)?.closest('.col');
+    drag.card.style.visibility = '';
+    col?.classList.add('over');
+  });
+  document.addEventListener('pointerup', (e) => {
+    if (!drag) return;
+    const { card } = drag;
+    card.style.visibility = 'hidden';
+    const col = document.elementFromPoint(e.clientX, e.clientY)?.closest('.col');
+    card.style.visibility = '';
+    card.classList.remove('dragging');
+    card.style.transform = '';
+    document.querySelectorAll('.col').forEach((c) => c.classList.remove('over'));
+    if (col) col.appendChild(card);
+    drag = null;
   });
 </script>
 </body>

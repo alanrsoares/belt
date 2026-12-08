@@ -14,9 +14,9 @@ engine. It drives Chrome/Chromium over the DevTools Protocol, supports
 persistent sessions (`--session`), a line-driven REPL mode (`--repl`),
 screenshots, PDF export, DOM dumps, and a small step DSL for scripts.
 
-{{ <demo_video src="demo/webdriver.mp4" captions="demo/webdriver.vtt" label="belt webdriver fills a settings form, checks the result and seeds localStorage, recorded by itself" /> }}
+{{ <demo_video src="demo/webdriver.mp4" captions="demo/webdriver.vtt" label="belt webdriver drives a demo app with scene transitions, zoom, dark mode and narration, recorded by itself" /> }}
 
-This video was recorded by `webdriver` itself, from
+This video, narration included, was recorded by `webdriver` itself, from
 [`apps/docs/demo/webdriver.wd`](https://github.com/alanrsoares/belt/blob/main/apps/docs/demo/webdriver.wd).
 Run `scripts/record-docs-demo.sh` to record it again.
 

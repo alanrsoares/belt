@@ -1,19 +1,31 @@
 WEBVTT
 
-00:00:02.297 --> 00:00:03.797
-fill role=textbox:Name Ada
+00:00:02.620 --> 00:00:08.582
+A browser you direct like a shot list
 
-00:00:04.467 --> 00:00:05.967
-select #plan Pro
+00:00:08.584 --> 00:00:10.320
+fill [name=title] 'Record the demo'
 
-00:00:05.972 --> 00:00:07.472
-check text=Email
+00:00:11.567 --> 00:00:13.163
+drag 'text=Record the demo' [data-col=done]
 
-00:00:07.997 --> 00:00:09.497
-click role=button:Save
+00:00:14.899 --> 00:00:16.820
+expect-count '[data-col=done] .card' 2
 
-00:00:09.987 --> 00:00:11.487
-expect-text role=status Saved
+00:00:17.968 --> 00:00:20.540
+zoom #dec 1.8
 
-00:00:13.486 --> 00:00:15.286
-storage set layout compact, then reload
+00:00:22.795 --> 00:00:24.949
+highlight #p95
+
+00:00:26.804 --> 00:00:30.583
+emulate color-scheme dark
+
+00:00:31.730 --> 00:00:34.719
+record speed 4
+
+00:00:37.521 --> 00:00:40.232
+expect-text role=status Deployed
+
+00:00:44.000 --> 00:00:46.711
+brew install alanrsoares/tap/belt-webdriver

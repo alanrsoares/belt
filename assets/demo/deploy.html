@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Deploy · belt webdriver demo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<nav><b>Acme</b><a href="index.html">Board</a><a href="metrics.html">Metrics</a><a href="deploy.html" aria-current="page">Deploy</a></nav>
+<main class="deploy">
+  <h1>Deploy v0.10.0</h1>
+  <button id="go">Deploy</button>
+  <div class="progress"><i id="bar"></i></div>
+  <pre class="log" id="log"></pre>
+  <p role="status" id="status"></p>
+</main>
+<script>
+  const steps = [
+    'resolving 7 crates', 'compiling local-common', 'compiling webdriver', 'running 312 tests',
+    'tests passed', 'building aarch64-apple-darwin', 'building x86_64-unknown-linux-gnu',
+    'signing artifacts', 'uploading to the tap', 'smoke test: belt-webdriver --version',
+  ];
+  document.getElementById('go').addEventListener('click', (e) => {
+    e.target.disabled = true;
+    const log = document.getElementById('log');
+    const t0 = performance.now();
+    steps.forEach((s, i) => setTimeout(() => {
+      log.textContent += `$ ${s}\n`;
+      document.getElementById('bar').style.width = `${((i + 1) / steps.length) * 100}%`;
+      if (i === steps.length - 1) {
+        document.getElementById('status').textContent = `Deployed v0.10.0 in ${((performance.now() - t0) / 1000).toFixed(1)}s`;
+      }
+    }, 900 * (i + 1)));
+  });
+</script>
+</body>
+</html>

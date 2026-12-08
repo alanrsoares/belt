@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Metrics · belt webdriver demo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<nav><b>Acme</b><a href="index.html">Board</a><a href="metrics.html" aria-current="page">Metrics</a><a href="deploy.html">Deploy</a></nav>
+<main>
+  <h1>Release health</h1>
+  <div class="kpis">
+    <div class="kpi"><span>Installs this week</span><strong>12.4k</strong><em>+38%</em></div>
+    <div class="kpi" id="p95"><span>p95 run time</span><strong>1.9s</strong><em>−22%</em></div>
+    <div class="kpi"><span>Failed runs</span><strong>0.3%</strong><em>−0.4 pt</em></div>
+  </div>
+  <div class="chart" aria-label="Installs per month">
+    <div class="bars">
+      <div class="bar" style="--h:34%"><i></i><b>Jul</b></div>
+      <div class="bar" style="--h:41%"><i></i><b>Aug</b></div>
+      <div class="bar" style="--h:39%"><i></i><b>Sep</b></div>
+      <div class="bar" style="--h:55%"><i></i><b>Oct</b></div>
+      <div class="bar" style="--h:68%"><i></i><b>Nov</b></div>
+      <div class="bar peak" id="dec" style="--h:94%"><i></i><b>Dec</b></div>
+    </div>
+  </div>
+</main>
+<script>
+  requestAnimationFrame(() => setTimeout(() => document.querySelectorAll('.bar').forEach((b) => b.querySelector('i').style.height = getComputedStyle(b).getPropertyValue('--h')), 150));
+</script>
+</body>
+</html>
