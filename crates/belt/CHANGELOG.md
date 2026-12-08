@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/alanrsoares/belt/compare/belt-v0.8.0...belt-v0.8.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **belt:** silence xattr in belt update ([#69](https://github.com/alanrsoares/belt/issues/69)) ([4e5b909](https://github.com/alanrsoares/belt/commit/4e5b90957d1a771294ce2005a66454b367594f6d))
+
 ## [0.8.0](https://github.com/alanrsoares/belt/compare/belt-v0.7.3...belt-v0.8.0) (2026-12-08)
 
 
