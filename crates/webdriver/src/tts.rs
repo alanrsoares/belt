@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
-/// yappr's headless server, which speaks the ElevenLabs API with Kokoro.
+/// yappr's headless server, which speaks the `ElevenLabs` API with Kokoro.
 const YAPPR_URL: &str = "http://localhost:8000";
 const YAPPR_VOICE: &str = "af_aoede";
 const ELEVENLABS_URL: &str = "https://api.elevenlabs.io";
-/// ElevenLabs' stock "Rachel" voice and its default model.
+/// `ElevenLabs`' stock "Rachel" voice and its default model.
 const ELEVENLABS_VOICE: &str = "21m00Tcm4TlvDq8ikWAM";
 const ELEVENLABS_MODEL: &str = "eleven_multilingual_v2";
 /// Raw 16-bit mono PCM at this rate: the one output with no decoder needed.
@@ -24,7 +24,7 @@ const PCM_RATE: u32 = 24_000;
 static REFRESHED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// Clips made at once before a run; a local model gains little past this.
 const PARALLEL: usize = 4;
-/// ElevenLabs' smaller plans allow 2 requests at once; more get a 429.
+/// `ElevenLabs`' smaller plans allow 2 requests at once; more get a 429.
 /// `$ELEVENLABS_CONCURRENCY` raises it for a bigger plan.
 const ELEVENLABS_PARALLEL: usize = 2;
 
@@ -33,7 +33,7 @@ pub enum Tts {
     /// A program run without a shell. `{out}` is the WAV path to write;
     /// `{text}` takes the text, else the text goes to stdin.
     Command(Vec<String>),
-    /// ElevenLabs' `POST /v1/text-to-speech/{voice}` at `$ELEVENLABS_URL`,
+    /// `ElevenLabs`' `POST /v1/text-to-speech/{voice}` at `$ELEVENLABS_URL`,
     /// so any server with the same API works too.
     ElevenLabs {
         url: String,
@@ -99,6 +99,7 @@ impl Tts {
         } else {
             "espeak"
         };
+        #[expect(clippy::expect_used, reason = "`say` and `espeak` are built-in names")]
         Self::parse(name).expect("built-in backend parses")
     }
 
@@ -346,9 +347,7 @@ fn post(url: &str, headers: &[String], body: &str, out: &Path) -> Result<(), Str
         return Ok(());
     }
     // With --fail-with-body the server's error is in `out`.
-    let reply = fs::read(out)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
+    let reply = fs::read(out).map_or_default(|b| String::from_utf8_lossy(&b).into_owned());
     Err(format!(
         "{url}: {} {}",
         String::from_utf8_lossy(&o.stderr).trim(),
@@ -357,6 +356,10 @@ fn post(url: &str, headers: &[String], body: &str, out: &Path) -> Result<(), Str
 }
 
 /// Raw 16-bit little-endian mono PCM, wrapped in a WAV header.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a spoken caption is seconds of 16-bit audio, far below 4 GiB"
+)]
 fn pcm_wav(pcm: &[u8], rate: u32) -> Vec<u8> {
     let len = pcm.len() as u32;
     let mut b = Vec::with_capacity(44 + pcm.len());
@@ -377,7 +380,7 @@ fn pcm_wav(pcm: &[u8], rate: u32) -> Vec<u8> {
 }
 
 /// Play time of a RIFF/WAVE file: data bytes over bytes per second. A size
-/// left unset by a streaming writer (0 or u32::MAX) runs to the file's end.
+/// left unset by a streaming writer (0 or `u32::MAX`) runs to the file's end.
 pub fn wav_secs(b: &[u8]) -> Result<f64, String> {
     if b.len() < 12 || &b[..4] != b"RIFF" || &b[8..12] != b"WAVE" {
         return Err("not a WAV file".to_string());
@@ -392,7 +395,7 @@ pub fn wav_secs(b: &[u8]) -> Result<f64, String> {
                 if byte_rate == 0 {
                     return Err("WAV data before its format".to_string());
                 }
-                let avail = (b.len() - i - 8) as u32;
+                let avail = u32::try_from(b.len() - i - 8).unwrap_or(u32::MAX);
                 let size = if size == 0 || size == u32::MAX {
                     avail
                 } else {

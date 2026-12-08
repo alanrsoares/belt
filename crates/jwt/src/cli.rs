@@ -41,7 +41,7 @@ impl Default for Parsed {
 
 pub const VERSION: &str = concat!("belt-jwt ", env!("CARGO_PKG_VERSION"));
 
-pub const HELP: &str = r#"belt-jwt [TOKEN] [OPTIONS] — inspect and decode JSON Web Tokens.
+pub const HELP: &str = r"belt-jwt [TOKEN] [OPTIONS] — inspect and decode JSON Web Tokens.
 
 Also available via `belt jwt`.
 
@@ -62,7 +62,7 @@ OPTIONS
         --no-color        disable colour output
     -h, --help            print this help
     -V, --version         print version
-"#;
+";
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> {
     let mut cursor = ArgCursor::new(args.into_iter());

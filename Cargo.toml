@@ -48,8 +48,54 @@ publish = false
 [workspace.dependencies]
 
 # Workspace-wide lints, inherited by every crate that sets `[lints] workspace = true`.
+# CI and the git hooks run clippy with `-D warnings`, so every `warn` here
+# fails the build. Silence one site with `#[expect(lint, reason = "…")]`.
 [workspace.lints.rust]
 unsafe_code = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+unused_lifetimes = "warn"
+redundant_lifetimes = "warn"
+trivial_numeric_casts = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# Restriction: no panics or leftovers in shipped code (tests are exempt, see
+# clippy.toml), and every suppression carries a reason.
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+# Pedantic and nursery picks: numeric casts, real bug classes, cheap idioms.
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_sign_loss = "warn"
+cast_lossless = "warn"
+float_cmp = "warn"
+case_sensitive_file_extension_comparisons = "warn"
+collection_is_never_read = "warn"
+needless_pass_by_value = "warn"
+needless_pass_by_ref_mut = "warn"
+implicit_clone = "warn"
+assigning_clones = "warn"
+manual_let_else = "warn"
+redundant_else = "warn"
+needless_continue = "warn"
+match_same_arms = "warn"
+unnested_or_patterns = "warn"
+items_after_statements = "warn"
+ignored_unit_patterns = "warn"
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
+redundant_closure_for_method_calls = "warn"
+map_unwrap_or = "warn"
+needless_raw_string_hashes = "warn"
+doc_markdown = "warn"
+bool_to_int_with_if = "warn"
+or_fun_call = "warn"

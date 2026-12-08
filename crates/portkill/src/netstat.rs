@@ -85,9 +85,8 @@ pub fn parse_netstat_output(raw: &str, task_map: &HashMap<u32, String>) -> Vec<P
             Err(_) => continue,
         };
 
-        let port = match extract_port(local_addr) {
-            Some(p) => p,
-            None => continue,
+        let Some(port) = extract_port(local_addr) else {
+            continue;
         };
 
         let command = task_map
@@ -119,8 +118,11 @@ pub fn parse_netstat_output(raw: &str, task_map: &HashMap<u32, String>) -> Vec<P
 ///
 /// Format:
 /// `"node.exe","14280","Console","1","35,420 K"`
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn parse_tasklist_output(raw: &str) -> HashMap<u32, String> {
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "only the Windows backend and tests call it")
+)]
+pub(crate) fn parse_tasklist_output(raw: &str) -> HashMap<u32, String> {
     let mut map = HashMap::new();
     for line in raw.lines() {
         let line = line.trim();
@@ -160,14 +162,14 @@ mod tests {
 "bun.EXE","9124","Console","1","24,100 K"
 "#;
         let tasks = parse_tasklist_output(sample);
-        assert_eq!(tasks.get(&14280).map(|s| s.as_str()), Some("node"));
-        assert_eq!(tasks.get(&9124).map(|s| s.as_str()), Some("bun"));
-        assert_eq!(tasks.get(&4).map(|s| s.as_str()), Some("System"));
+        assert_eq!(tasks.get(&14280).map(String::as_str), Some("node"));
+        assert_eq!(tasks.get(&9124).map(String::as_str), Some("bun"));
+        assert_eq!(tasks.get(&4).map(String::as_str), Some("System"));
     }
 
     #[test]
     fn parse_standard_netstat_output() {
-        let netstat_sample = r#"
+        let netstat_sample = r"
 Active Connections
 
   Proto  Local Address          Foreign Address        State           PID
@@ -177,7 +179,7 @@ Active Connections
   TCP    127.0.0.1:54321        127.0.0.1:54322        ESTABLISHED     5000
   TCP    [::]:135               [::]:0                 LISTENING       1044
   TCP    [::]:3000              [::]:0                 LISTENING       14280
-"#;
+";
         let mut tasks = HashMap::new();
         tasks.insert(14280, "node".to_string());
         tasks.insert(9124, "bun".to_string());

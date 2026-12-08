@@ -21,6 +21,7 @@ use crate::ui::{
 };
 use crate::workspace::{TaskSpec, WorkspacePkg};
 
+#[derive(Debug)]
 pub enum Event {
     TaskStarted {
         index: usize,
@@ -117,10 +118,10 @@ const PIPE_GRACE: Duration = Duration::from_millis(500);
 const SUMMARY_ROWS: usize = 10;
 
 pub fn execute_tasks(
-    tasks: Vec<TaskSpec>,
-    pkgs: Vec<WorkspacePkg>,
-    pipeline: Option<TurboPipeline>,
-    opts: Options,
+    tasks: &[TaskSpec],
+    pkgs: &[WorkspacePkg],
+    pipeline: Option<&TurboPipeline>,
+    opts: &Options,
 ) -> i32 {
     let num_tasks = tasks.len();
     if num_tasks == 0 {
@@ -159,11 +160,11 @@ pub fn execute_tasks(
 
     // Print plan header if not in compact mode
     if !opts.compact {
-        print_plan_header(&tasks, &opts, &styles);
+        print_plan_header(tasks, opts, &styles);
     }
 
     // Build task dependency graph
-    let graph = match TaskGraph::build(tasks.clone(), &pkgs, pipeline.as_ref(), opts.topological) {
+    let graph = match TaskGraph::build(tasks.to_vec(), pkgs, pipeline, opts.topological) {
         Ok(g) => Arc::new(g),
         Err(e) => {
             eprintln!("fanout: {e}");
@@ -221,7 +222,9 @@ pub fn execute_tasks(
                 let (lock, cvar) = &*sched;
 
                 let next_idx = {
-                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut state = lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
                     loop {
                         if state.bail || state.completed >= num_tasks {
@@ -239,7 +242,9 @@ pub fn execute_tasks(
                         }
 
                         // Every completion and bail notifies, so no timeout is needed.
-                        state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                        state = cvar
+                            .wait(state)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                     }
                 };
 
@@ -273,7 +278,9 @@ pub fn execute_tasks(
 
                 // Update DAG and unlock dependents
                 {
-                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut state = lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     state.completed += 1;
 
                     if outcome.is_bad() && bail_on_fail {
@@ -329,9 +336,8 @@ pub fn execute_tasks(
     let mut out = io::BufWriter::with_capacity(64 * 1024, io::stdout());
 
     if interactive {
-        painted_lines = paint_status_block(
-            &mut out, &tasks, &states, frame, start_time, gutter, &styles,
-        );
+        painted_lines =
+            paint_status_block(&mut out, tasks, &states, frame, start_time, gutter, &styles);
         let _ = out.flush();
     }
 
@@ -467,7 +473,7 @@ pub fn execute_tasks(
                 let _ = out.write_all(&pending);
                 pending.clear();
                 painted_lines = paint_status_block(
-                    &mut out, &tasks, &states, frame, start_time, gutter, &styles,
+                    &mut out, tasks, &states, frame, start_time, gutter, &styles,
                 );
                 let _ = out.flush();
                 last_paint = Instant::now();
@@ -521,7 +527,7 @@ pub fn execute_tasks(
 
     match mode {
         Mode::Live => {
-            print_failure_tails(&tasks, &failures, &styles);
+            print_failure_tails(tasks, &failures, &styles);
             print_verdict_summary(&final_results, total_elapsed, gutter, &styles);
         }
         Mode::Compact if !has_failures => {}
@@ -540,10 +546,8 @@ pub fn execute_tasks(
     if interrupted {
         eprintln!("fanout: interrupted, running tasks were stopped");
         EXIT_INTERRUPTED
-    } else if has_failures {
-        1
     } else {
-        0
+        i32::from(has_failures)
     }
 }
 
@@ -552,7 +556,9 @@ pub fn execute_tasks(
 static LIVE_GROUPS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 fn live_groups() -> MutexGuard<'static, Vec<u32>> {
-    LIVE_GROUPS.lock().unwrap_or_else(|e| e.into_inner())
+    LIVE_GROUPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Exit status for a run cut short by SIGINT/SIGTERM/SIGHUP (the shell
@@ -583,7 +589,9 @@ fn install_abort_handler(
         }
         bail.store(true, Ordering::SeqCst);
         let (lock, cvar) = &*sched;
-        lock.lock().unwrap_or_else(|e| e.into_inner()).bail = true;
+        lock.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .bail = true;
         cvar.notify_all();
     });
 }
@@ -609,7 +617,12 @@ fn print_plan_header(tasks: &[TaskSpec], opts: &Options, s: &Styles) {
 pub(crate) fn resolve_runner_bin(bin: &str) -> String {
     #[cfg(windows)]
     {
-        if bin.ends_with(".exe") || bin.ends_with(".cmd") || bin.ends_with(".bat") {
+        let has_ext = std::path::Path::new(bin).extension().is_some_and(|e| {
+            ["exe", "cmd", "bat"]
+                .iter()
+                .any(|x| e.eq_ignore_ascii_case(x))
+        });
+        if has_ext {
             return bin.to_string();
         }
         if matches!(bin, "npm" | "pnpm" | "yarn") {
@@ -631,7 +644,10 @@ pub(crate) fn resolve_runner_bin(bin: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one worker hand-off; a params struct would only rename them"
+)]
 fn run_single_task(
     spec: &TaskSpec,
     timeout_ms: u64,
@@ -731,10 +747,9 @@ fn run_single_task(
             Ok(Some(status)) => {
                 if status.success() {
                     break (Outcome::Passed, 0);
-                } else {
-                    let code = status.code().unwrap_or(1);
-                    break (Outcome::Failed(code), code);
                 }
+                let code = status.code().unwrap_or(1);
+                break (Outcome::Failed(code), code);
             }
             Ok(None) => {}
             Err(_) => {
@@ -770,7 +785,11 @@ fn run_single_task(
         } else {
             // Still blocked on a leaked pipe: keep what it had read of an
             // unterminated last line, which is often the failure message.
-            let rest = std::mem::take(&mut *partial.lock().unwrap_or_else(|e| e.into_inner()));
+            let rest = std::mem::take(
+                &mut *partial
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
             if !rest.is_empty() {
                 push_tail(
                     &collected_tail,
@@ -834,7 +853,9 @@ fn pump_lines(
         // Split once per read at the last newline: splitting per line copies
         // the rest of the chunk each time, quadratic in lines per read.
         let done = {
-            let mut p = partial.lock().unwrap_or_else(|e| e.into_inner());
+            let mut p = partial
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let from = p.len();
             p.extend_from_slice(&chunk[..n]);
             match p[from..].iter().rposition(|&b| b == b'\n') {
@@ -850,7 +871,11 @@ fn pump_lines(
         }
     }
 
-    let rest = std::mem::take(&mut *partial.lock().unwrap_or_else(|e| e.into_inner()));
+    let rest = std::mem::take(
+        &mut *partial
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
     if !rest.is_empty() {
         emit(&rest);
     }
@@ -977,7 +1002,7 @@ fn paint_status_block(
             if dur_str.is_empty() {
                 String::new()
             } else {
-                format!("({})", dur_str)
+                format!("({dur_str})")
             },
             s.reset()
         );
@@ -1074,12 +1099,11 @@ fn print_verdict_summary(results: &[TaskResult], elapsed: Duration, gutter: usiz
     println!("{}Summary:{}", s.bold(), s.reset());
 
     let mut ranked = results.to_vec();
-    ranked.sort_by_key(|a| std::cmp::Reverse(a.duration));
+    ranked.sort_by_key(|a| Reverse(a.duration));
 
     let max_dur = ranked
         .first()
-        .map(|r| r.duration.as_secs_f64())
-        .unwrap_or(1.0)
+        .map_or(1.0, |r| r.duration.as_secs_f64())
         .max(0.001);
     let term_width = terminal_columns();
     let max_bar_width = 30.min(term_width.saturating_sub(gutter + 32)).max(5);
@@ -1149,7 +1173,7 @@ fn print_verdict_summary(results: &[TaskResult], elapsed: Duration, gutter: usiz
         );
     } else {
         let cancel_part = if cancelled > 0 {
-            format!(", {} cancelled", cancelled)
+            format!(", {cancelled} cancelled")
         } else {
             String::new()
         };

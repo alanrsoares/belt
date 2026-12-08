@@ -25,6 +25,7 @@ impl Outcome {
     }
 }
 
+#[derive(Debug)]
 pub struct Styles {
     pub enabled: bool,
     pub glyphs: Glyphs,

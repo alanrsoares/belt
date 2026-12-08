@@ -1,4 +1,4 @@
-//! Browser process management, persistent sessions, and DevTools discovery.
+//! Browser process management, persistent sessions, and `DevTools` discovery.
 
 use crate::cdp::{CdpSession, WebSocketClient};
 use local_common::{json, paths::tool_data_dir};
@@ -14,10 +14,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How long a launch may take to print its DevTools endpoint. A cold first
+/// How long a launch may take to print its `DevTools` endpoint. A cold first
 /// start on a CI runner has gone past 15s.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[derive(Debug)]
 pub struct BrowserInstance {
     child: Child,
     user_data_dir: PathBuf,
@@ -97,8 +98,7 @@ impl BrowserInstance {
                     LAUNCHES.fetch_add(1, Ordering::Relaxed),
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_nanos())
-                        .unwrap_or(0)
+                        .map_or(0, |d| d.as_nanos())
                 ));
                 fs::create_dir_all(&temp_dir)
                     .map_err(|e| format!("failed to create temp profile dir: {e}"))?;
@@ -167,19 +167,28 @@ impl BrowserInstance {
                         found = true;
                         break;
                     }
-                    let mut tail = tail.lock().unwrap_or_else(|e| e.into_inner());
-                    let mut notes = notes.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut tail = tail
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut notes = notes
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     remember_launch_line(line, &mut tail, &mut notes);
                 }
 
                 if found {
                     for line in lines.map_while(Result::ok) {
                         if is_gpu_failure(&line) {
-                            notes.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+                            notes
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .push(line);
                         }
                     }
                 } else {
-                    let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
+                    let tail = tail
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let detail = if tail.is_empty() {
                         "browser exited before DevTools endpoint was ready".to_string()
                     } else {
@@ -193,7 +202,9 @@ impl BrowserInstance {
             });
 
             let ws_endpoint = rx.recv_timeout(LAUNCH_TIMEOUT).map_err(|_| {
-                let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
+                let tail = tail
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let mut msg = format!(
                     "timed out after {}s waiting for browser DevTools endpoint",
                     LAUNCH_TIMEOUT.as_secs()
@@ -257,7 +268,6 @@ impl BrowserInstance {
 
         loop {
             match self.child.try_wait() {
-                Ok(Some(_)) => return,
                 Ok(None) if Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(25));
                 }
@@ -285,9 +295,7 @@ fn running_as_root() -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        fs::metadata("/proc/self")
-            .map(|m| m.uid() == 0)
-            .unwrap_or(false)
+        fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0)
     }
     #[cfg(not(unix))]
     {
@@ -628,8 +636,7 @@ mod tests {
 
     #[test]
     fn launch_failure_reaps_the_browser_process() {
-        let tmp =
-            std::env::temp_dir().join(format!("webdriver-launch-cleanup-{}", std::process::id()));
+        let tmp = env::temp_dir().join(format!("webdriver-launch-cleanup-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
@@ -660,7 +667,7 @@ mod tests {
 
     #[test]
     fn dir_size_skips_symlinks_and_avoids_loops() {
-        let tmp = std::env::temp_dir().join(format!("webdriver-dir-size-{}", std::process::id()));
+        let tmp = env::temp_dir().join(format!("webdriver-dir-size-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let sub = tmp.join("Default");
         fs::create_dir_all(&sub).unwrap();

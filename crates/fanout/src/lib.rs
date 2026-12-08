@@ -96,7 +96,7 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> i32 {
                 }
             };
 
-            runner::execute_tasks(tasks, pkgs, pipeline, opts)
+            runner::execute_tasks(&tasks, &pkgs, pipeline.as_ref(), &opts)
         }
     }
 }

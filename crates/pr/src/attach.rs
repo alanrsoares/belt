@@ -12,10 +12,10 @@ use local_common::Colour;
 use crate::cli::AttachOpts;
 use crate::gh::{self, PrRef};
 
-pub const SUPPORTED_EXTENSIONS: &[&str] =
+pub(crate) const SUPPORTED_EXTENSIONS: &[&str] =
     &["png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "webm"];
 
-pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "webm"];
+pub(crate) const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "webm"];
 
 const FFMPEG_FILTER: &str = "fps=8,scale=1080:-1:flags=lanczos";
 
@@ -30,8 +30,7 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn unique_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_nanos());
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{}-{nanos}-{seq}", std::process::id())
 }
@@ -118,7 +117,7 @@ impl Drop for WorktreeGuard {
 
 /// Validate that `path` exists as a regular file and has a supported media extension.
 /// Returns the lowercased extension without the leading dot.
-pub fn validate_media_path(path: &Path, mp4_to_gif: bool) -> Result<String, String> {
+pub(crate) fn validate_media_path(path: &Path, mp4_to_gif: bool) -> Result<String, String> {
     if !path.exists() {
         return Err(format!("file not found: {}", path.display()));
     }
@@ -155,7 +154,7 @@ pub fn validate_media_path(path: &Path, mp4_to_gif: bool) -> Result<String, Stri
 }
 
 /// Sanitize a file stem into a URL-safe, lowercase asset identifier.
-pub fn sanitize_stem(raw: &str) -> String {
+pub(crate) fn sanitize_stem(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut prev_dash = false;
 
@@ -182,7 +181,7 @@ pub fn sanitize_stem(raw: &str) -> String {
 ///
 /// Git is already required, and its object hash is what makes a name safe to
 /// reuse: the same bytes always map to the same name.
-pub fn content_digest(repo_root: &Path, file: &Path) -> Result<String, String> {
+pub(crate) fn content_digest(repo_root: &Path, file: &Path) -> Result<String, String> {
     let file = file
         .to_str()
         .ok_or_else(|| format!("non-UTF-8 media path: {}", file.display()))?;
@@ -198,18 +197,17 @@ pub fn content_digest(repo_root: &Path, file: &Path) -> Result<String, String> {
 ///
 /// The digest keeps different bytes under the same stem at different URLs, so
 /// attaching a new `demo.png` never rewrites an earlier embed.
-pub fn asset_filename(pr_number: u64, source: &Path, ext: &str, digest: &str) -> String {
+pub(crate) fn asset_filename(pr_number: u64, source: &Path, ext: &str, digest: &str) -> String {
     let stem = source
         .file_stem()
         .and_then(|s| s.to_str())
-        .map(sanitize_stem)
-        .unwrap_or_else(|| "media".to_string());
+        .map_or_else(|| "media".to_string(), sanitize_stem);
     let ext = ext.to_ascii_lowercase();
     format!("pr-{pr_number}-{stem}-{digest}.{ext}")
 }
 
 /// Build a safe markdown alt text from the source file stem.
-pub fn alt_text(source: &Path, fallback: &str) -> String {
+pub(crate) fn alt_text(source: &Path, fallback: &str) -> String {
     let raw = source
         .file_stem()
         .and_then(|s| s.to_str())
@@ -245,7 +243,7 @@ fn encode_path(path: &str) -> String {
 }
 
 /// Build the raw GitHub blob URL for an uploaded asset.
-pub fn asset_url(pr: &PrRef, branch: &str, filename: &str) -> String {
+pub(crate) fn asset_url(pr: &PrRef, branch: &str, filename: &str) -> String {
     format!(
         "https://{}/{}/{}/blob/{}/{filename}?raw=true",
         pr.host,
@@ -259,7 +257,7 @@ pub fn asset_url(pr: &PrRef, branch: &str, filename: &str) -> String {
 ///
 /// Images embed inline. Video is a plain link: GitHub does not render a video
 /// from `![]()`, so an image embed would show as a broken image.
-pub fn markdown_embed(alt: &str, url: &str, is_video: bool) -> String {
+pub(crate) fn markdown_embed(alt: &str, url: &str, is_video: bool) -> String {
     if is_video {
         format!("[{alt}]({url})")
     } else {
@@ -282,7 +280,7 @@ struct Fence {
 
 /// Advance `state` over one trimmed line. Returns true if the line is a fence
 /// delimiter. A fence closes only on the same character, at least as long as
-/// the opener, with nothing after it (CommonMark).
+/// the opener, with nothing after it (`CommonMark`).
 fn step_fence(state: &mut Option<Fence>, trimmed: &str) -> bool {
     let Some(ch) = trimmed.chars().next().filter(|c| matches!(c, '`' | '~')) else {
         return false;
@@ -355,7 +353,7 @@ fn is_asset_name(name: &str) -> bool {
         .and_then(|e| e.to_str())
         .is_some_and(|e| SUPPORTED_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
     let prefix_ok = name.strip_prefix("pr-").is_some_and(|rest| {
-        let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
         digits > 0 && rest.as_bytes().get(digits) == Some(&b'-')
     });
     prefix_ok && ext_ok && !name.contains('/')
@@ -371,7 +369,11 @@ const UNCLOSED_FENCE: &str = "PR body has an unclosed code fence; fix it or use 
 ///   while preserving surrounding sections.
 /// - Ignores headings and embeds inside fenced code blocks.
 /// - Fails rather than append inside an unclosed code fence.
-pub fn splice_markdown_section(body: &str, section: &str, embed: &str) -> Result<String, String> {
+pub(crate) fn splice_markdown_section(
+    body: &str,
+    section: &str,
+    embed: &str,
+) -> Result<String, String> {
     let normalized = body.replace("\r\n", "\n");
     let target_heading = format!("## {}", section.trim());
 
@@ -611,7 +613,7 @@ fn run_ffmpeg(args: &[&str]) -> Result<(), String> {
 }
 
 /// Transcode a video file into a 2-pass palette-optimized GIF inside `work_dir`.
-pub fn transcode_to_gif(input: &Path, work_dir: &Path) -> Result<PathBuf, String> {
+pub(crate) fn transcode_to_gif(input: &Path, work_dir: &Path) -> Result<PathBuf, String> {
     let input_str = input
         .to_str()
         .ok_or_else(|| format!("non-UTF-8 input path: {}", input.display()))?;
@@ -652,7 +654,7 @@ pub fn transcode_to_gif(input: &Path, work_dir: &Path) -> Result<PathBuf, String
 ///
 /// Returns `Ok(true)` if a new commit was pushed, or `Ok(false)` if the exact
 /// file contents were already present on `<remote>/<branch>`.
-pub fn publish_to_branch(
+pub(crate) fn publish_to_branch(
     repo_root: &Path,
     remote: &str,
     branch: &str,
@@ -773,7 +775,7 @@ fn embed_into_body(
 }
 
 /// Execute `belt-pr attach`.
-pub fn run_attach(
+pub(crate) fn run_attach(
     target: Option<&str>,
     repo: Option<&str>,
     opts: &AttachOpts,
@@ -797,15 +799,15 @@ pub fn run_attach(
         ));
     }
 
-    let _transcode_dir;
-    let (upload_path, output_ext) = if opts.mp4_to_gif {
-        let dir = TempDirGuard::create("belt-pr-attach-gif")?;
-        let gif = transcode_to_gif(&opts.file, dir.path())?;
-        _transcode_dir = Some(dir);
-        (gif, "gif".to_string())
+    // Held to the end of the scope: dropping it deletes the GIF.
+    let transcode_dir = if opts.mp4_to_gif {
+        Some(TempDirGuard::create("belt-pr-attach-gif")?)
     } else {
-        _transcode_dir = None;
-        (opts.file.clone(), source_ext)
+        None
+    };
+    let (upload_path, output_ext) = match &transcode_dir {
+        Some(dir) => (transcode_to_gif(&opts.file, dir.path())?, "gif".to_string()),
+        None => (opts.file.clone(), source_ext),
     };
 
     let digest = content_digest(&repo_root, &upload_path)?;
@@ -1115,7 +1117,7 @@ mod tests {
         let body = "````md\n```\n## Media\n~~~\n````\n";
         assert_eq!(
             splice_markdown_section(body, "Media", E1).unwrap(),
-            format!("{}\n## Media\n\n{E1}\n", body)
+            format!("{body}\n## Media\n\n{E1}\n")
         );
     }
 

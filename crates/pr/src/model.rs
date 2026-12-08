@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use local_common::json::{parse, JsonValue};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PrState {
+pub(crate) enum PrState {
     Open,
     Draft,
     Merged,
@@ -13,14 +13,14 @@ pub enum PrState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mergeable {
+pub(crate) enum Mergeable {
     Ready,
     Conflicting,
     Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MergeState {
+pub(crate) enum MergeState {
     Clean,
     Dirty,
     Blocked,
@@ -31,7 +31,7 @@ pub enum MergeState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewDecision {
+pub(crate) enum ReviewDecision {
     Approved,
     ChangesRequested,
     ReviewRequired,
@@ -39,7 +39,7 @@ pub enum ReviewDecision {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewState {
+pub(crate) enum ReviewState {
     Approved,
     ChangesRequested,
     Commented,
@@ -48,13 +48,13 @@ pub enum ReviewState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Review {
+pub(crate) struct Review {
     pub author: String,
     pub state: ReviewState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum CheckBucket {
+pub(crate) enum CheckBucket {
     Fail,
     Pending,
     Cancel,
@@ -63,7 +63,7 @@ pub enum CheckBucket {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Check {
+pub(crate) struct Check {
     pub name: String,
     pub workflow: Option<String>,
     pub bucket: CheckBucket,
@@ -71,33 +71,33 @@ pub struct Check {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileChange {
+pub(crate) struct FileChange {
     pub path: String,
     pub additions: u64,
     pub deletions: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Commit {
+pub(crate) struct Commit {
     pub oid: String,
     pub headline: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Label {
+pub(crate) struct Label {
     pub name: String,
     pub color: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ThreadCounts {
+pub(crate) struct ThreadCounts {
     pub total: usize,
     pub resolved: usize,
     pub unresolved: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullRequest {
+pub(crate) struct PullRequest {
     pub number: u64,
     pub title: String,
     pub url: String,
@@ -129,17 +129,17 @@ pub struct PullRequest {
 }
 
 impl PullRequest {
-    pub fn from_json_str(raw: &str) -> Result<Self, String> {
+    pub(crate) fn from_json_str(raw: &str) -> Result<Self, String> {
         let root = parse(raw).map_err(|e| format!("failed to parse `gh` JSON: {e}"))?;
         Self::from_json(&root)
     }
 
-    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
+    pub(crate) fn from_json(v: &JsonValue) -> Result<Self, String> {
         let number = v
             .get("number")
             .and_then(JsonValue::as_i64)
-            .ok_or_else(|| "missing `number` in `gh` output".to_string())?
-            .max(0) as u64;
+            .ok_or_else(|| "missing `number` in `gh` output".to_string())?;
+        let number = u64::try_from(number).unwrap_or(0);
 
         let title = str_field(v, "title").unwrap_or_default();
         let url = str_field(v, "url").unwrap_or_default();
@@ -207,7 +207,7 @@ impl PullRequest {
         let comment_count = v
             .get("comments")
             .and_then(JsonValue::as_array)
-            .map_or(0, |a| a.len());
+            .map_or(0, <[JsonValue]>::len);
 
         Ok(Self {
             number,
@@ -249,7 +249,8 @@ fn str_field(v: &JsonValue, key: &str) -> Option<String> {
 fn u64_field(v: &JsonValue, key: &str) -> u64 {
     v.get(key)
         .and_then(JsonValue::as_i64)
-        .map_or(0, |n| n.max(0) as u64)
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or(0)
 }
 
 fn parse_reviews(v: Option<&JsonValue>) -> Vec<Review> {
@@ -408,14 +409,14 @@ fn parse_files(v: Option<&JsonValue>) -> Vec<FileChange> {
         .collect()
 }
 
-pub fn now_epoch_secs() -> i64 {
+pub(crate) fn now_epoch_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Parse an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) into Unix epoch seconds.
-pub fn parse_iso_utc(s: &str) -> Option<i64> {
+pub(crate) fn parse_iso_utc(s: &str) -> Option<i64> {
     let s = s.strip_suffix('Z')?;
     let (date, time) = s.split_once('T')?;
     let mut dp = date.split('-');
@@ -453,7 +454,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
 }
 
 /// Format an ISO-8601 UTC timestamp relative to `now_secs` (`just now`, `14m ago`, `3h ago`, `5d ago`).
-pub fn relative_time(iso: &str, now_secs: i64) -> String {
+pub(crate) fn relative_time(iso: &str, now_secs: i64) -> String {
     let Some(ts) = parse_iso_utc(iso) else {
         return iso.to_string();
     };

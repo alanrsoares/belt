@@ -14,7 +14,7 @@ fn serve() -> ExitCode {
         }
         if let Some(reply) = handle(&line, &resolve_bin) {
             let mut out = stdout.lock();
-            if writeln!(out, "{reply}").and_then(|_| out.flush()).is_err() {
+            if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
                 return ExitCode::FAILURE;
             }
         }
@@ -42,7 +42,9 @@ fn main() -> ExitCode {
             };
             let bin = resolve_bin(tool.name);
             match Command::new(&bin).args(args).status() {
-                Ok(status) => ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8),
+                Ok(status) => ExitCode::from(
+                    u8::try_from(status.code().unwrap_or(1).clamp(0, 255)).unwrap_or(u8::MAX),
+                ),
                 Err(err) => {
                     eprintln!("belt: failed to run {}: {err}", bin.display());
                     ExitCode::FAILURE

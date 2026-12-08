@@ -150,9 +150,8 @@ pub fn strip_ansi(s: &str) -> String {
             State::Csi => State::Csi,
             State::Osc if c == '\x07' => State::Normal,
             State::Osc if c == '\x1b' => State::OscEscape,
-            State::Osc => State::Osc,
             State::OscEscape if c == '\\' => State::Normal,
-            State::OscEscape => State::Osc,
+            State::Osc | State::OscEscape => State::Osc,
         };
     }
     out
@@ -164,6 +163,11 @@ pub fn visible_width(s: &str) -> usize {
 }
 
 /// Render a horizontal progress meter bar (`▰` filled, `▱` empty).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "ratio is clamped to 0..=1, so the product is in 0..=width"
+)]
 pub fn draw_meter(ratio: f64, width: usize, color: &str, reset: &str, gray: &str) -> String {
     let clamped = ratio.clamp(0.0, 1.0);
     let filled = ((clamped * (width as f64)).round() as usize).min(width);
@@ -208,6 +212,7 @@ pub fn format_size(bytes: u64) -> String {
 }
 
 /// RAII guard that hides cursor on creation and restores it on drop.
+#[derive(Debug)]
 pub struct CursorGuard {
     active: bool,
 }
@@ -251,7 +256,7 @@ impl Colour {
         if !self.enabled {
             return text.to_string();
         }
-        format!("\x1b[{}m{}\x1b[0m", code, text)
+        format!("\x1b[{code}m{text}\x1b[0m")
     }
 
     /// Bold text.
@@ -290,7 +295,7 @@ impl Colour {
     }
 
     /// OSC 8 terminal hyperlink: cmd/ctrl-click on supporting terminals
-    /// (iTerm2, WezTerm, kitty, Ghostty, VS Code's integrated terminal, …)
+    /// (iTerm2, `WezTerm`, kitty, Ghostty, VS Code's integrated terminal, …)
     /// opens `url` directly. No-ops to plain `text` when disabled, so piping
     /// or a dumb terminal never sees raw escape codes.
     pub fn link(&self, text: impl AsRef<str>, url: impl AsRef<str>) -> String {
@@ -320,9 +325,7 @@ pub fn file_uri(path: &std::path::Path) -> String {
     let abs = if path.is_absolute() || has_windows_drive_prefix(path) {
         path.to_path_buf()
     } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
     };
 
     let path_str = abs.to_string_lossy();
@@ -336,7 +339,7 @@ pub fn file_uri(path: &std::path::Path) -> String {
             b'\\' => uri.push('/'),
             b':' => uri.push(':'),
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
-                uri.push(byte as char)
+                uri.push(byte as char);
             }
             _ => uri.push_str(&format!("%{byte:02X}")),
         }
@@ -352,13 +355,13 @@ fn parse_bool_env(val: &str) -> Option<bool> {
     }
 }
 
-/// Pure NerdFont detection decision, factored out for unit testing.
+/// Pure `NerdFont` detection decision, factored out for unit testing.
 ///
 /// Precedence:
 /// 1. Explicit `BELT_NERDFONT` / `NERDFONT` override.
 /// 2. Disabled when not a TTY, `TERM=dumb`, or `CI` is set.
-/// 3. Enabled for terminals with built-in NerdFont symbol fallback (`WezTerm`,
-///    `kitty`, `Ghostty`) or prompts that require NerdFont (`Oh My Posh`,
+/// 3. Enabled for terminals with built-in `NerdFont` symbol fallback (`WezTerm`,
+///    `kitty`, `Ghostty`) or prompts that require `NerdFont` (`Oh My Posh`,
 ///    `Powerlevel9k/10k`).
 pub fn nerdfont_decision(
     explicit_override: Option<bool>,
@@ -386,7 +389,7 @@ pub fn nerdfont_decision(
     matches!(term, Some("xterm-kitty"))
 }
 
-/// Whether NerdFont PUA glyphs should be emitted to `stream`.
+/// Whether `NerdFont` PUA glyphs should be emitted to `stream`.
 pub fn nerdfont_enabled_for(stream: &impl IsTerminal) -> bool {
     let explicit = std::env::var("BELT_NERDFONT")
         .ok()
@@ -419,7 +422,7 @@ pub fn nerdfont_enabled_for(stream: &impl IsTerminal) -> bool {
     )
 }
 
-/// Terminal glyph set that upgrades cleanly to NerdFont icons when available
+/// Terminal glyph set that upgrades cleanly to `NerdFont` icons when available
 /// and falls back to crisp standard Unicode everywhere else.
 #[derive(Debug, Clone, Copy)]
 pub struct Glyphs {

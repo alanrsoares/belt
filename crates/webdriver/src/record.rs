@@ -19,6 +19,7 @@ const GIF_FPS: f64 = 12.0;
 
 /// A caption shown during the recording, in real (wall-clock) seconds. Times
 /// map to the video clock only in `finish`, once every speed change is known.
+#[derive(Debug)]
 struct Cue {
     start: f64,
     /// When a timed caption hides itself; `None` runs to the next cue.
@@ -28,6 +29,7 @@ struct Cue {
     audio: Option<PathBuf>,
 }
 
+#[derive(Debug)]
 pub struct Recorder {
     out: String,
     dir: PathBuf,
@@ -55,10 +57,11 @@ const DEFAULT_CRF: u8 = 18;
 
 /// How a recording ended: the file or frames directory, and whether it fell
 /// short of a video (no ffmpeg, or an extension ffmpeg was not asked to make).
+#[derive(Debug)]
 pub struct Finished {
     pub path: String,
     pub encoded: bool,
-    /// The captions as WebVTT, when any caption showed.
+    /// The captions as `WebVTT`, when any caption showed.
     pub subtitles: Option<String>,
     /// Something the output lacks, e.g. narration a GIF cannot carry.
     pub notes: Vec<String>,
@@ -454,6 +457,11 @@ pub fn bridge(
     key.extend(read(to)?);
     key.extend(format!("{transitions:?}{secs}yuvj420p").bytes());
     let dir = root.join("bridges").join(format!("{:016x}", fnv1a(&key)));
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a bridge lasts a few seconds; `as` maps a negative length to 0"
+    )]
     let n = ((secs * FPS).round() as usize).max(1);
     let take = |dir: PathBuf| Take {
         entries: (0..n).map(|i| (frame_name(i), 1.0 / FPS)).collect(),
@@ -506,6 +514,7 @@ pub fn bridge(
 }
 
 /// One piece of a joined video: a take, or the bridge into the next one.
+#[derive(Debug)]
 pub struct Part {
     pub take: Take,
     pub bridge: bool,
@@ -628,6 +637,11 @@ fn encode(out: &str, work: &Path, take: &Take, crf: Option<u8>) -> Result<Finish
         let mut mix = String::new();
         for (i, (at, wav)) in narrated.iter().enumerate() {
             cmd.arg("-i").arg(wav);
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a cue time is non-negative seconds into the video"
+            )]
             let ms = (at * 1000.0).round() as u64;
             graph.push_str(&format!(";[{inputs}:a]adelay={ms}:all=1[a{i}]"));
             mix.push_str(&format!("[a{i}]"));
@@ -755,6 +769,11 @@ fn webvtt(cues: &[(f64, f64, &TakeCue)]) -> String {
     s
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a cue time is non-negative seconds into the video"
+)]
 fn vtt_time(t: f64) -> String {
     let ms = (t * 1000.0).round() as u64;
     format!(
@@ -767,6 +786,11 @@ fn vtt_time(t: f64) -> String {
 }
 
 /// One chapter per mark, each running to the next one (or the end).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "chapter marks are non-negative seconds into the video"
+)]
 fn ffmetadata(marks: &[(f64, String)], len: f64) -> String {
     let mut s = String::from(";FFMETADATA1\n");
     for (i, (start, text)) in marks.iter().enumerate() {
@@ -802,10 +826,13 @@ fn video_ext(path: &str) -> Option<&str> {
 pub fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a frame index within one recording fits i64"
+)]
 fn ticker(stamps: &[f64], end: f64) -> impl Fn(f64) -> i64 {
     let t0 = stamps.first().copied().unwrap_or(end);
     move |t| ((t - t0) * FPS).round() as i64
@@ -827,7 +854,7 @@ fn concat_entries(frames: &[(usize, f64)], end: f64) -> Vec<(usize, f64)> {
     let tick = ticker(&stamps, end);
     let mut out = Vec::new();
     for (n, (file, t)) in frames.iter().enumerate() {
-        let next = frames.get(n + 1).map(|(_, t)| *t).unwrap_or(end);
+        let next = frames.get(n + 1).map_or(end, |(_, t)| *t);
         let mut ticks = tick(next) - tick(*t);
         if n + 1 == frames.len() {
             // No later frame replaces the last one, so it always gets a tick.
@@ -904,7 +931,7 @@ mod tests {
         rec.add(1.0, Ok(vec![0xff]));
         rec.add(2.0, Err("bad screencast frame: x".to_string()));
         rec.add(3.0, Ok(vec![0xff]));
-        let err = rec.finish().err().expect("finish must fail");
+        let err = rec.finish().expect_err("finish must fail");
         assert!(err.contains("bad screencast frame: x"), "{err}");
         let _ = fs::remove_dir_all(format!("{}.frames", out.display()));
     }

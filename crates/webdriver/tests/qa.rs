@@ -1,6 +1,8 @@
 //! `expect-*`, `select`, `check`, `emulate`, `--init-script` and `type`'s
 //! caret against a real headless browser. Skips when none is installed.
 
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
+
 use webdriver::browser::{find_browser, BrowserInstance};
 use webdriver::cdp::CdpSession;
 use webdriver::dsl::{Emulation, StorageOp};

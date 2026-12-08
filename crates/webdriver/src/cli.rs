@@ -46,6 +46,7 @@ pub struct CliOptions {
     pub plan: bool,
 }
 
+#[derive(Debug)]
 pub enum Action {
     Run(Box<CliOptions>),
     ListSessions,

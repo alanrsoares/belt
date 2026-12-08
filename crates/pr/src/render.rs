@@ -10,7 +10,7 @@ use crate::model::{
 };
 
 #[derive(Debug, Clone, Copy)]
-pub struct RenderOpts {
+pub(crate) struct RenderOpts {
     pub width: usize,
     pub compact: bool,
     pub hud: bool,
@@ -32,7 +32,7 @@ const SEG_BAD: &str = "▓";
 const SEG_WAIT: &str = "▒";
 const SEG_EMPTY: &str = "░";
 
-pub fn render_pr(
+pub(crate) fn render_pr(
     pr: &PullRequest,
     c: &Colour,
     opts: RenderOpts,
@@ -516,6 +516,11 @@ fn render_status_strip(
     Ok(())
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "add <= total, so the rounded share is in 0..=slots"
+)]
 fn diff_blocks(add: u64, del: u64, slots: usize, c: &Colour) -> String {
     let total = add + del;
     if total == 0 {
@@ -659,8 +664,7 @@ fn render_checks(
         let wf = ch
             .workflow
             .as_deref()
-            .map(|w| format!(" {}", c.dim(format!("({w})"))))
-            .unwrap_or_default();
+            .map_or_default(|w| format!(" {}", c.dim(format!("({w})"))));
         writeln!(out, "  {icon} {name}{wf}")?;
     }
 
@@ -762,6 +766,11 @@ fn render_files(
     Ok(())
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "non-negative ratios; `as` saturates and both lengths are clamped"
+)]
 fn file_bar(add: u64, del: u64, max_total: u64, max_len: usize, c: &Colour) -> String {
     let total = add + del;
     if total == 0 {
@@ -845,14 +854,14 @@ fn strip_html_comments(input: &str) -> String {
 }
 
 fn wrap_plain_or_styled(s: &str, max_w: usize) -> Vec<String> {
-    if max_w == 0 || visible_width(s) <= max_w {
-        return vec![s.to_string()];
-    }
-
     enum Token {
         Ansi(String),
         Space,
         Char(char),
+    }
+
+    if max_w == 0 || visible_width(s) <= max_w {
+        return vec![s.to_string()];
     }
 
     let mut tokens = Vec::new();
@@ -862,7 +871,8 @@ fn wrap_plain_or_styled(s: &str, max_w: usize) -> Vec<String> {
             let mut seq = String::from(ch);
             match chars.peek().copied() {
                 Some('[') => {
-                    seq.push(chars.next().unwrap());
+                    chars.next();
+                    seq.push('[');
                     for c in chars.by_ref() {
                         seq.push(c);
                         if ('\x40'..='\x7e').contains(&c) {
@@ -871,14 +881,16 @@ fn wrap_plain_or_styled(s: &str, max_w: usize) -> Vec<String> {
                     }
                 }
                 Some(']') => {
-                    seq.push(chars.next().unwrap());
+                    chars.next();
+                    seq.push(']');
                     while let Some(c) = chars.next() {
                         seq.push(c);
                         if c == '\x07' {
                             break;
                         }
                         if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            seq.push(chars.next().unwrap());
+                            chars.next();
+                            seq.push('\\');
                             break;
                         }
                     }

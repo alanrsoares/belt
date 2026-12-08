@@ -39,7 +39,7 @@ impl Default for Parsed {
 
 pub const VERSION: &str = concat!("belt-portkill ", env!("CARGO_PKG_VERSION"));
 
-pub const HELP: &str = r#"belt-portkill [PORTS...] [OPTIONS] — inspect and kill processes on listening ports.
+pub const HELP: &str = r"belt-portkill [PORTS...] [OPTIONS] — inspect and kill processes on listening ports.
 
 Also available via `belt portkill`.
 
@@ -59,7 +59,7 @@ OPTIONS
         --no-color       disable colour output
     -h, --help           print this help
     -V, --version        print version
-"#;
+";
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> {
     let mut cursor = ArgCursor::new(args.into_iter());
