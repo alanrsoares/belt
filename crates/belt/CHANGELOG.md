@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.3](https://github.com/alanrsoares/belt/compare/belt-v0.7.2...belt-v0.7.3) (2026-12-08)
+
+
+### Bug Fixes
+
+* **belt:** pick the newest release, not the first ([#59](https://github.com/alanrsoares/belt/issues/59)) ([4b7d06a](https://github.com/alanrsoares/belt/commit/4b7d06a8db16be67ef04bec6dfc63845d02d8a02))
+
 ## [0.7.2](https://github.com/alanrsoares/belt/compare/belt-v0.7.1...belt-v0.7.2) (2026-12-07)
 
 ## [0.7.1](https://github.com/alanrsoares/belt/compare/belt-v0.7.0...belt-v0.7.1) (2026-12-07)

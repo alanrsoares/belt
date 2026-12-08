@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "belt"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "local-common",
 ]
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "webdriver"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "local-common",
 ]
