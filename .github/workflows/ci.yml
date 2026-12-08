@@ -1,8 +1,16 @@
 name: CI
 
+# PRs run on pull_request only; push covers main. Both on every branch ran
+# each job twice per PR push.
 on:
   push:
+    branches: [main]
   pull_request:
+
+# A new push to a PR cancels its stale run; main runs always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
