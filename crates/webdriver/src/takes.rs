@@ -241,8 +241,10 @@ fn saved(dir: &Path, hash: &str) -> Saved {
 enum Why {
     /// `--retake` names it.
     Forced,
-    /// `--dry-run`, `--tts-refresh` or `--frames` cache nothing, or no take is saved.
+    /// `--dry-run`, `--tts-refresh` or `--frames` cache nothing.
     NoCache,
+    /// No take is saved for it yet.
+    New,
     /// Its steps or flags changed since it was saved.
     Changed,
 }
@@ -252,6 +254,7 @@ impl Why {
         match self {
             Why::Forced => "forced",
             Why::NoCache => "no cache",
+            Why::New => "new",
             Why::Changed => "changed",
         }
     }
@@ -275,7 +278,7 @@ fn decide(cacheable: bool, forced: bool, saved: Saved) -> Decision {
         _ if forced => Decision::Record(Why::Forced),
         Saved::Fresh(take, url) => Decision::Cached(take, url),
         Saved::Stale => Decision::Record(Why::Changed),
-        Saved::Missing => Decision::Record(Why::NoCache),
+        Saved::Missing => Decision::Record(Why::New),
     }
 }
 
@@ -794,7 +797,7 @@ mod tests {
     #[test]
     fn a_changed_or_missing_take_records() {
         assert_eq!(why(decide(true, false, Saved::Stale)), Some(Why::Changed));
-        assert_eq!(why(decide(true, false, Saved::Missing)), Some(Why::NoCache));
+        assert_eq!(why(decide(true, false, Saved::Missing)), Some(Why::New));
     }
 
     #[test]
@@ -864,7 +867,7 @@ mod tests {
         };
         assert_eq!(
             show(&opts),
-            "ok take 1/2 \"One\": record (no cache)\nok take 2/2 \"Two\": record (no cache)\n"
+            "ok take 1/2 \"One\": record (new)\nok take 2/2 \"Two\": record (new)\n"
         );
 
         // Save take One under its hash, and take Two under a stale one.
