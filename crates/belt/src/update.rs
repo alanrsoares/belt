@@ -353,7 +353,8 @@ fn releases_for(tools: &[(&'static str, PathBuf)]) -> Result<Vec<JsonValue>, Str
 }
 
 /// Walk the feed until every crate in `want` has a release, the feed ends, or
-/// the page cap is reached.
+/// the page cap is reached. Assumes the feed is roughly newest-first, so the
+/// first page holding a crate's tags also holds its newest release.
 fn fetch_releases(want: &[&str], endpoint: &str, paged: bool) -> Result<Vec<JsonValue>, String> {
     let mut releases = Vec::new();
     if !paged {
@@ -385,17 +386,21 @@ fn parse_page(text: &str) -> Result<Vec<JsonValue>, String> {
         .ok_or_else(|| "unexpected release feed: expected an array".to_string())
 }
 
-/// The newest release of one crate, as `(version, release)`.
+/// The newest release of one crate, as `(version, release)`. Picks the highest
+/// version rather than the first match, since the feed is not strictly ordered.
 pub fn latest_for<'a>(
     releases: &'a [JsonValue],
     crate_name: &str,
 ) -> Option<(&'a str, &'a JsonValue)> {
     let prefix = format!("{crate_name}-v");
-    releases.iter().find_map(|release| {
-        let tag = release.get("tag_name").and_then(JsonValue::as_str)?;
-        let version = tag.strip_prefix(&prefix)?;
-        is_version(version).then_some((version, release))
-    })
+    releases
+        .iter()
+        .filter_map(|release| {
+            let tag = release.get("tag_name").and_then(JsonValue::as_str)?;
+            let version = tag.strip_prefix(&prefix)?;
+            is_version(version).then_some((version, release))
+        })
+        .max_by(|(a, _), (b, _)| cmp_semver(a, b))
 }
 
 /// The download URL of one asset inside a release, by exact name.
@@ -829,6 +834,32 @@ mod tests {
         {"tag_name":"v0.3.0","assets":[]},
         {"tag_name":"jwt-v0.5.1","assets":[]}
     ]"#;
+
+    #[test]
+    fn latest_release_ignores_feed_order() {
+        let feed = r#"[
+            {"tag_name":"webdriver-v0.9.0","assets":[]},
+            {"tag_name":"jwt-v0.5.1","assets":[]},
+            {"tag_name":"webdriver-v0.10.0","assets":[]},
+            {"tag_name":"belt-v0.8.1","assets":[]},
+            {"tag_name":"belt-v0.8.0","assets":[]},
+            {"tag_name":"belt-v0.10.0","assets":[]}
+        ]"#;
+        let releases: Vec<JsonValue> = parse(feed)
+            .unwrap()
+            .as_array()
+            .map(|array| array.to_vec())
+            .unwrap();
+        assert_eq!(
+            latest_for(&releases, "webdriver").map(|(v, _)| v),
+            Some("0.10.0")
+        );
+        assert_eq!(
+            latest_for(&releases, "belt").map(|(v, _)| v),
+            Some("0.10.0")
+        );
+        assert_eq!(latest_for(&releases, "jwt").map(|(v, _)| v), Some("0.5.1"));
+    }
 
     #[test]
     fn latest_release_picks_the_newest_per_crate() {
