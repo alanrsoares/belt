@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.12.0...webdriver-v0.13.0) (2026-12-08)
+
+
+### Features
+
+* **webdriver:** add tabs, mocks, HAR and music ([#65](https://github.com/alanrsoares/belt/issues/65)) ([38188b5](https://github.com/alanrsoares/belt/commit/38188b539b6699c9f03c0b1edad3809b964f4259))
+
 ## [0.12.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.11.0...webdriver-v0.12.0) (2026-12-08)
 
 
