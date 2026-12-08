@@ -1,5 +1,5 @@
 {
-  "crates/belt": "0.8.0",
+  "crates/belt": "0.8.1",
   "crates/fanout": "0.9.0",
   "crates/jwt": "0.7.0",
   "crates/local-common": "0.7.0",
