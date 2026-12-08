@@ -3,8 +3,9 @@
 
 #![expect(clippy::unwrap_used, reason = "integration test helpers")]
 
-use webdriver::browser::{find_browser, BrowserInstance};
-use webdriver::cdp::CdpSession;
+mod common;
+
+use common::{eval, launch, serve};
 use webdriver::dsl::{Emulation, StorageOp};
 
 const PAGE: &str = "data:text/html,<main>\
@@ -15,34 +16,6 @@ const PAGE: &str = "data:text/html,<main>\
 <span id='stuck'>Stuck <input type='checkbox' onclick='return false'></span>\
 <div contenteditable id='ed'>Hello world</div>\
 </main><script>document.getElementById('size').addEventListener('change', (e) => document.title = e.target.value)</script>";
-
-fn launch() -> Option<(BrowserInstance, CdpSession)> {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
-        return None;
-    }
-    Some(BrowserInstance::launch(None, true, None, &[]).unwrap())
-}
-
-/// `http://127.0.0.1:<port>/`, answering every request with an empty page.
-fn serve_blank() -> String {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for mut sock in listener.incoming().flatten() {
-            let _ = sock.read(&mut [0u8; 1024]);
-            let _ = sock.write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
-        }
-    });
-    url
-}
-
-fn eval(cdp: &mut CdpSession, js: &str) -> String {
-    cdp.evaluate(js).unwrap().to_json_string()
-}
 
 #[test]
 fn expectations_wait_and_explain_a_miss() {
@@ -204,7 +177,7 @@ fn emulate_and_init_scripts_reach_the_page() {
 
     // Geolocation needs a secure origin; about:blank's opaque one has none,
     // but loopback http counts. Local, so the test runs offline.
-    cdp.navigate(&serve_blank(), 10_000).unwrap();
+    cdp.navigate(&serve(""), 10_000).unwrap();
     assert_eq!(eval(&mut cdp, "window.__init"), "1");
     cdp.emulate(&Emulation::Geolocation {
         latitude: -36.85,
@@ -269,7 +242,7 @@ fn storage_survives_a_failed_navigation_and_applies_once() {
         value: "v".into(),
     });
     assert!(cdp.navigate("not a url", 2_000).is_err());
-    let page = serve_blank();
+    let page = serve("");
     cdp.navigate(&page, 10_000).unwrap();
     assert_eq!(eval(&mut cdp, "localStorage.getItem('k')"), "\"v\"");
     // The seed is gone: a reload keeps what the page wrote.

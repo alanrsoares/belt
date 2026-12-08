@@ -556,14 +556,15 @@ impl CdpSession {
         };
         self.dialogs.push(format!("{kind} {shown:?} ({verdict})"));
 
-        let mut reply = HashMap::new();
-        reply.insert("accept".to_string(), JsonValue::Bool(self.dialog_accept));
         let prompt = self
             .dialog_text
             .clone()
             .unwrap_or_else(|| text("defaultPrompt"));
-        reply.insert("promptText".to_string(), JsonValue::String(prompt));
-        self.send_nowait("Page.handleJavaScriptDialog", JsonValue::Object(reply))
+        let reply = json::obj([
+            ("accept", self.dialog_accept.into()),
+            ("promptText", prompt.into()),
+        ]);
+        self.send_nowait("Page.handleJavaScriptDialog", reply)
     }
 
     /// Send a command from inside the read loop. The reply carries an id
@@ -571,20 +572,22 @@ impl CdpSession {
     fn send_nowait(&mut self, method: &str, params: JsonValue) -> Result<(), String> {
         let id = self.next_id;
         self.next_id += 1;
-        let mut req = HashMap::new();
-        req.insert("id".to_string(), JsonValue::Number(id as f64));
-        req.insert("method".to_string(), JsonValue::String(method.to_string()));
-        req.insert("params".to_string(), params);
-        self.ws.send_text(&JsonValue::Object(req).to_json_string())
+        let req = json::obj([
+            ("id", (id as f64).into()),
+            ("method", method.into()),
+            ("params", params),
+        ]);
+        self.ws.send_text(&req.to_json_string())
     }
 
     /// Save a screencast frame and ack it; Chrome sends no more until acked.
     fn take_frame(&mut self, params: Option<&JsonValue>) -> Result<(), String> {
         let Some(p) = params else { return Ok(()) };
         if let Some(session_id) = p.get("sessionId").cloned() {
-            let mut ack = HashMap::new();
-            ack.insert("sessionId".to_string(), session_id);
-            self.send_nowait("Page.screencastFrameAck", JsonValue::Object(ack))?;
+            self.send_nowait(
+                "Page.screencastFrameAck",
+                json::obj([("sessionId", session_id)]),
+            )?;
         }
         let Some(Recording { recorder, .. }) = self.recording.as_mut() else {
             return Ok(());
@@ -706,10 +709,10 @@ impl CdpSession {
                 r.cursor_script = id;
             }
             self.evaluate_top(CURSOR_JS)?;
-            let mut params = HashMap::new();
-            params.insert("format".to_string(), JsonValue::String("jpeg".to_string()));
-            params.insert("quality".to_string(), JsonValue::Number(JPEG_QUALITY));
-            self.call("Page.startScreencast", JsonValue::Object(params))?;
+            self.call(
+                "Page.startScreencast",
+                json::obj([("format", "jpeg".into()), ("quality", JPEG_QUALITY.into())]),
+            )?;
             Ok(())
         })();
         if started.is_err() {
@@ -821,11 +824,9 @@ impl CdpSession {
             cursor_script,
         } = self.recording.take()?;
         if !cursor_script.is_empty() {
-            let mut id = HashMap::new();
-            id.insert("identifier".to_string(), JsonValue::String(cursor_script));
             let _ = self.call(
                 "Page.removeScriptToEvaluateOnNewDocument",
-                JsonValue::Object(id),
+                json::obj([("identifier", cursor_script.into())]),
             );
         }
         let _ = self.evaluate_top(
@@ -1554,12 +1555,12 @@ impl CdpSession {
         let req_id = self.next_id;
         self.next_id += 1;
 
-        let mut map = HashMap::new();
-        map.insert("id".to_string(), JsonValue::Number(req_id as f64));
-        map.insert("method".to_string(), JsonValue::String(method.to_string()));
-        map.insert("params".to_string(), params);
-
-        let req_json = JsonValue::Object(map).to_json_string();
+        let req_json = json::obj([
+            ("id", (req_id as f64).into()),
+            ("method", method.into()),
+            ("params", params),
+        ])
+        .to_json_string();
         self.ws.send_text(&req_json)?;
 
         // Wait for response matching req_id
@@ -1620,9 +1621,7 @@ impl CdpSession {
 
     fn navigate_raw(&mut self, url: &str, timeout_ms: u64) -> Result<(), String> {
         let storage = self.arm_storage()?;
-        let mut params = HashMap::new();
-        params.insert("url".to_string(), JsonValue::String(url.to_string()));
-        let navigated = self.call("Page.navigate", JsonValue::Object(params));
+        let navigated = self.call("Page.navigate", json::obj([("url", url.into())]));
         if let Err(e) = navigated {
             self.disarm_storage(storage);
             return Err(e);
@@ -1653,15 +1652,14 @@ impl CdpSession {
     }
 
     pub fn set_viewport(&mut self, width: u32, height: u32) -> Result<(), String> {
-        let mut params = HashMap::new();
-        params.insert("width".to_string(), JsonValue::Number(f64::from(width)));
-        params.insert("height".to_string(), JsonValue::Number(f64::from(height)));
-        params.insert("deviceScaleFactor".to_string(), JsonValue::Number(1.0));
-        params.insert("mobile".to_string(), JsonValue::Bool(false));
-
         self.call(
             "Emulation.setDeviceMetricsOverride",
-            JsonValue::Object(params),
+            json::obj([
+                ("width", width.into()),
+                ("height", height.into()),
+                ("deviceScaleFactor", 1.0.into()),
+                ("mobile", false.into()),
+            ]),
         )?;
         self.viewport = Some((width, height));
         Ok(())
@@ -1744,16 +1742,11 @@ impl CdpSession {
         object_id: &str,
         function_declaration: &str,
     ) -> Result<Option<String>, String> {
-        let mut params = HashMap::new();
-        params.insert(
-            "objectId".to_string(),
-            JsonValue::String(object_id.to_string()),
-        );
-        params.insert(
-            "functionDeclaration".to_string(),
-            JsonValue::String(function_declaration.to_string()),
-        );
-        let resp = self.call("Runtime.callFunctionOn", JsonValue::Object(params))?;
+        let params = json::obj([
+            ("objectId", object_id.into()),
+            ("functionDeclaration", function_declaration.into()),
+        ]);
+        let resp = self.call("Runtime.callFunctionOn", params)?;
         throw_if_exception(&resp)?;
         Ok(resp
             .get("result")
@@ -1767,19 +1760,13 @@ impl CdpSession {
         object_id: &str,
         function_declaration: &str,
     ) -> Result<JsonValue, String> {
-        let mut params = HashMap::new();
-        params.insert(
-            "objectId".to_string(),
-            JsonValue::String(object_id.to_string()),
-        );
-        params.insert(
-            "functionDeclaration".to_string(),
-            JsonValue::String(function_declaration.to_string()),
-        );
-        params.insert("returnByValue".to_string(), JsonValue::Bool(true));
-        params.insert("awaitPromise".to_string(), JsonValue::Bool(true));
-
-        let resp = self.call("Runtime.callFunctionOn", JsonValue::Object(params))?;
+        let params = json::obj([
+            ("objectId", object_id.into()),
+            ("functionDeclaration", function_declaration.into()),
+            ("returnByValue", true.into()),
+            ("awaitPromise", true.into()),
+        ]);
+        let resp = self.call("Runtime.callFunctionOn", params)?;
         throw_if_exception(&resp)?;
         Ok(resp
             .get("result")
@@ -1789,12 +1776,10 @@ impl CdpSession {
     }
 
     fn release(&mut self, object_id: &str) {
-        let mut params = HashMap::new();
-        params.insert(
-            "objectId".to_string(),
-            JsonValue::String(object_id.to_string()),
+        let _ = self.call(
+            "Runtime.releaseObject",
+            json::obj([("objectId", object_id.into())]),
         );
-        let _ = self.call("Runtime.releaseObject", JsonValue::Object(params));
     }
 
     fn target_context_id(&self) -> Result<Option<i64>, String> {
@@ -1970,12 +1955,10 @@ impl CdpSession {
             r#"function() { this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); }"#,
         )?;
 
-        let mut params = HashMap::new();
-        params.insert(
-            "objectId".to_string(),
-            JsonValue::String(object_id.to_string()),
-        );
-        let resp = self.call("DOM.getContentQuads", JsonValue::Object(params))?;
+        let resp = self.call(
+            "DOM.getContentQuads",
+            json::obj([("objectId", object_id.into())]),
+        )?;
 
         let quad = resp
             .get("quads")
@@ -2392,13 +2375,14 @@ impl CdpSession {
         let input =
             input?.ok_or_else(|| format!("'{spec}' is not or does not contain a file input"))?;
 
-        let mut params = HashMap::new();
-        params.insert(
-            "files".to_string(),
-            JsonValue::Array(files.iter().cloned().map(JsonValue::String).collect()),
-        );
-        params.insert("objectId".to_string(), JsonValue::String(input.clone()));
-        let result = self.call("DOM.setFileInputFiles", JsonValue::Object(params));
+        let params = json::obj([
+            (
+                "files",
+                JsonValue::Array(files.iter().cloned().map(JsonValue::String).collect()),
+            ),
+            ("objectId", input.clone().into()),
+        ]);
+        let result = self.call("DOM.setFileInputFiles", params);
         self.release(&input);
         result.map(|_| files.join(" "))
     }
@@ -2456,9 +2440,7 @@ impl CdpSession {
                 vec![text.to_string()]
             };
             for chunk in chunks {
-                let mut params = HashMap::new();
-                params.insert("text".to_string(), JsonValue::String(chunk));
-                self.call("Input.insertText", JsonValue::Object(params))?;
+                self.call("Input.insertText", json::obj([("text", chunk.into())]))?;
                 if self.is_recording() {
                     self.idle(TYPE_DELAY_MS)?;
                 }
@@ -2527,11 +2509,9 @@ impl CdpSession {
     /// The changes apply once: a later navigation keeps what the page wrote.
     fn disarm_storage(&mut self, seed: Option<Seed>) {
         if let Some(Seed { id, .. }) = seed {
-            let mut p = HashMap::new();
-            p.insert("identifier".to_string(), JsonValue::String(id));
             let _ = self.call(
                 "Page.removeScriptToEvaluateOnNewDocument",
-                JsonValue::Object(p),
+                json::obj([("identifier", id.into())]),
             );
         }
     }
@@ -2589,19 +2569,11 @@ impl CdpSession {
         let patterns = self
             .mocks
             .iter()
-            .map(|(m, _)| {
-                JsonValue::Object(HashMap::from([(
-                    "urlPattern".to_string(),
-                    JsonValue::String(m.pattern.clone()),
-                )]))
-            })
+            .map(|(m, _)| json::obj([("urlPattern", m.pattern.clone().into())]))
             .collect();
         self.call(
             "Fetch.enable",
-            JsonValue::Object(HashMap::from([(
-                "patterns".to_string(),
-                JsonValue::Array(patterns),
-            )])),
+            json::obj([("patterns", JsonValue::Array(patterns))]),
         )?;
         Ok(())
     }
@@ -2635,10 +2607,7 @@ impl CdpSession {
             }
             None => self.send_nowait(
                 "Fetch.continueRequest",
-                JsonValue::Object(HashMap::from([(
-                    "requestId".to_string(),
-                    JsonValue::String(id),
-                )])),
+                json::obj([("requestId", id.into())]),
             ),
         }
     }
@@ -2760,12 +2729,10 @@ impl CdpSession {
     }
 
     pub fn add_init_script(&mut self, source: &str) -> Result<String, String> {
-        let mut params = HashMap::new();
-        params.insert("source".to_string(), JsonValue::String(source.to_string()));
         Ok(self
             .call(
                 "Page.addScriptToEvaluateOnNewDocument",
-                JsonValue::Object(params),
+                json::obj([("source", source.into())]),
             )?
             .get("identifier")
             .and_then(|i| i.as_str())
@@ -3012,10 +2979,7 @@ impl CdpSession {
         self.media.clear();
         self.call(
             "Emulation.setEmulatedMedia",
-            JsonValue::Object(HashMap::from([(
-                "features".to_string(),
-                JsonValue::Array(Vec::new()),
-            )])),
+            json::obj([("features", JsonValue::Array(Vec::new()))]),
         )?;
         let empty = || JsonValue::Object(HashMap::new());
         if self
@@ -3031,10 +2995,7 @@ impl CdpSession {
                 .to_string();
             self.call(
                 "Emulation.setUserAgentOverride",
-                JsonValue::Object(HashMap::from([(
-                    "userAgent".to_string(),
-                    JsonValue::String(ua),
-                )])),
+                json::obj([("userAgent", ua.into())]),
             )?;
         }
         if self
@@ -3059,9 +3020,6 @@ impl CdpSession {
     }
 
     fn apply_emulation(&mut self, emulation: &Emulation) -> Result<(), String> {
-        let obj = |pairs: Vec<(&str, JsonValue)>| {
-            JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
-        };
         match emulation {
             Emulation::Media { feature, value } => {
                 self.media.retain(|(f, _)| f != feature);
@@ -3070,21 +3028,18 @@ impl CdpSession {
                     .media
                     .iter()
                     .map(|(f, v)| {
-                        obj(vec![
-                            ("name", JsonValue::String(f.clone())),
-                            ("value", JsonValue::String(v.clone())),
-                        ])
+                        json::obj([("name", f.clone().into()), ("value", v.clone().into())])
                     })
                     .collect();
                 self.call(
                     "Emulation.setEmulatedMedia",
-                    obj(vec![("features", JsonValue::Array(features))]),
+                    json::obj([("features", JsonValue::Array(features))]),
                 )?;
             }
             Emulation::UserAgent(ua) => {
                 self.call(
                     "Emulation.setUserAgentOverride",
-                    obj(vec![("userAgent", JsonValue::String(ua.clone()))]),
+                    json::obj([("userAgent", ua.clone().into())]),
                 )?;
             }
             Emulation::Geolocation {
@@ -3094,29 +3049,23 @@ impl CdpSession {
                 // Without the grant, a headless page's request is denied.
                 self.call(
                     "Browser.grantPermissions",
-                    obj(vec![(
-                        "permissions",
-                        JsonValue::Array(vec![JsonValue::String("geolocation".into())]),
-                    )]),
+                    json::obj([("permissions", JsonValue::Array(vec!["geolocation".into()]))]),
                 )?;
                 self.call(
                     "Emulation.setGeolocationOverride",
-                    obj(vec![
-                        ("latitude", JsonValue::Number(*latitude)),
-                        ("longitude", JsonValue::Number(*longitude)),
-                        ("accuracy", JsonValue::Number(10.0)),
+                    json::obj([
+                        ("latitude", (*latitude).into()),
+                        ("longitude", (*longitude).into()),
+                        ("accuracy", 10.0.into()),
                     ]),
                 )?;
             }
             Emulation::Touch(on) => {
                 self.call(
                     "Emulation.setTouchEmulationEnabled",
-                    obj(vec![
-                        ("enabled", JsonValue::Bool(*on)),
-                        (
-                            "maxTouchPoints",
-                            JsonValue::Number(if *on { 5.0 } else { 1.0 }),
-                        ),
+                    json::obj([
+                        ("enabled", (*on).into()),
+                        ("maxTouchPoints", (if *on { 5.0 } else { 1.0 }).into()),
                     ]),
                 )?;
             }
@@ -3156,14 +3105,14 @@ impl CdpSession {
                 .and_then(JsonValue::as_f64)
                 .unwrap_or(100.0);
 
-            let mut clip = HashMap::new();
-            clip.insert("x".to_string(), JsonValue::Number(x));
-            clip.insert("y".to_string(), JsonValue::Number(y));
-            clip.insert("width".to_string(), JsonValue::Number(w));
-            clip.insert("height".to_string(), JsonValue::Number(h));
-            clip.insert("scale".to_string(), JsonValue::Number(1.0));
-
-            params.insert("clip".to_string(), JsonValue::Object(clip));
+            let clip = json::obj([
+                ("x", x.into()),
+                ("y", y.into()),
+                ("width", w.into()),
+                ("height", h.into()),
+                ("scale", 1.0.into()),
+            ]);
+            params.insert("clip".to_string(), clip);
         } else if full_page {
             params.insert("captureBeyondViewport".to_string(), JsonValue::Bool(true));
         }
@@ -3178,10 +3127,10 @@ impl CdpSession {
     }
 
     pub fn print_to_pdf(&mut self) -> Result<Vec<u8>, String> {
-        let mut params = HashMap::new();
-        params.insert("printBackground".to_string(), JsonValue::Bool(true));
-
-        let resp = self.call("Page.printToPDF", JsonValue::Object(params))?;
+        let resp = self.call(
+            "Page.printToPDF",
+            json::obj([("printBackground", true.into())]),
+        )?;
         let data_b64 = resp
             .get("data")
             .and_then(|d| d.as_str())
