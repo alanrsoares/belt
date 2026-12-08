@@ -1293,6 +1293,7 @@ mod tests {
             args: vec!["-c".into(), script.into()],
             cwd: std::env::temp_dir(),
             color_idx: 0,
+            depends_on: None,
             estimated_cost: 1,
         }
     }

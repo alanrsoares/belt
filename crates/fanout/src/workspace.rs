@@ -30,6 +30,10 @@ pub struct TaskSpec {
     pub cwd: PathBuf,
     pub color_idx: usize,
     pub estimated_cost: usize,
+    /// The declaring target's `fanout.json` `dependsOn` for this script. Kept
+    /// on the task so one target's rule never reorders another target's tasks.
+    /// Wins over `turbo.json`.
+    pub depends_on: Option<Vec<String>>,
 }
 
 /// Root scripts a `check` runs when the repo ships no `fanout.json`. Only the
@@ -254,31 +258,6 @@ fn read_pkg(manifest_path: &Path, dir: &Path) -> Option<(WorkspacePkg, Vec<Strin
     ))
 }
 
-/// Pipeline rules for a run: `turbo.json`'s, then each requested target's
-/// `fanout.json` `dependsOn` over them.
-pub fn read_pipeline(root_dir: &Path, targets: &[String]) -> Result<Option<TurboPipeline>, String> {
-    let turbo = read_turbo_pipeline(root_dir);
-    let config = config::read(root_dir)?;
-    let edges: Vec<(&String, &Vec<String>)> = targets
-        .iter()
-        .filter_map(|t| config.as_ref().and_then(|c| c.target(t)))
-        .flat_map(|cfg| cfg.depends_on.iter())
-        .collect();
-    if edges.is_empty() {
-        return Ok(turbo);
-    }
-    let mut pipeline = turbo.unwrap_or_default();
-    for (task, depends_on) in edges {
-        pipeline.task_rules.insert(
-            task.clone(),
-            PipelineRule {
-                depends_on: depends_on.clone(),
-            },
-        );
-    }
-    Ok(Some(pipeline))
-}
-
 /// Read `turbo.json` task pipeline rules if present in the workspace root.
 pub fn read_turbo_pipeline(root_dir: &Path) -> Option<TurboPipeline> {
     let turbo_file = root_dir.join("turbo.json");
@@ -496,6 +475,7 @@ pub fn build_tasks(
                     args,
                     cwd: root_dir.to_path_buf(),
                     color_idx: 0,
+                    depends_on: configured.and_then(|c| c.depends_on.get(&gate).cloned()),
                     estimated_cost: task_cost(&gate, configured),
                 });
             }
@@ -530,6 +510,7 @@ pub fn build_tasks(
                 args,
                 cwd: pkg.dir.clone(),
                 color_idx: 0,
+                depends_on: configured.and_then(|c| c.depends_on.get(&script_for_pkgs).cloned()),
                 estimated_cost: task_cost(&task_name, configured),
             });
         }
@@ -622,6 +603,7 @@ fn build_cargo_tasks(opts: &Options, root_dir: &Path) -> Result<Vec<TaskSpec>, S
                 args: full_args,
                 cwd: root_dir.to_path_buf(),
                 color_idx: task_specs.len() % 7,
+                depends_on: None,
                 estimated_cost: estimate_cost(name),
             });
         }
@@ -876,14 +858,87 @@ mod tests {
         let (tasks, pkgs) = build_tasks(&Options::default(), &dir).unwrap();
         assert_eq!(task_names(&tasks), vec!["typecheck", "check:lib"]);
 
-        let pipeline = read_pipeline(&dir, &["check".to_string()]).unwrap();
-        let graph = TaskGraph::build(tasks, &pkgs, pipeline.as_ref(), false).unwrap();
+        let graph = TaskGraph::build(tasks, &pkgs, None, false).unwrap();
         assert!(graph.nodes[1].depends_on.contains(&0));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
-        // Another target does not inherit the edge.
-        assert!(read_pipeline(&dir, &["lint".to_string()])
-            .unwrap()
-            .is_none());
+    #[test]
+    fn depends_on_stays_with_its_target() {
+        let dir = js_workspace(
+            "fanout-test-ws-graph-scope",
+            &["prepare", "build"],
+            &["build"],
+            Some(
+                r#"{ "targets": {
+                    "check": { "root": ["prepare", "build"], "package": false,
+                               "dependsOn": { "build": ["prepare"] } },
+                    "build": { "root": [] }
+                } }"#,
+            ),
+        );
+        fs::create_dir_all(dir.join("packages/core")).unwrap();
+        fs::write(
+            dir.join("packages/core/package.json"),
+            r#"{ "name": "@w/core", "scripts": { "build": "true" } }"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("packages/app/package.json"),
+            r#"{ "name": "@w/app", "scripts": { "build": "true" }, "dependencies": { "@w/core": "*" } }"#,
+        )
+        .unwrap();
+
+        let opts = Options {
+            targets: vec!["check".to_string(), "build".to_string()],
+            ..Options::default()
+        };
+        let (tasks, pkgs) = build_tasks(&opts, &dir).unwrap();
+        let graph = TaskGraph::build(tasks, &pkgs, None, false).unwrap();
+        let id = |name: &str| graph.nodes.iter().find(|n| n.spec.name == name).unwrap().id;
+
+        // The root rule orders the root build only; package builds keep `^build`.
+        assert!(graph.nodes[id("build")].depends_on.contains(&id("prepare")));
+        assert!(graph.nodes[id("@w/app:build")]
+            .depends_on
+            .contains(&id("@w/core:build")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_target_keeps_its_own_depends_on_for_a_shared_task() {
+        let dir = js_workspace(
+            "fanout-test-ws-graph-shared",
+            &["clean", "verify", "compile"],
+            &[],
+            Some(
+                r#"{ "targets": {
+                    "first": { "root": ["clean", "compile"], "package": false,
+                               "dependsOn": { "compile": ["clean"] } },
+                    "second": { "root": ["verify", "compile"], "package": false,
+                                "dependsOn": { "compile": ["verify"] } }
+                } }"#,
+            ),
+        );
+
+        let opts = Options {
+            targets: vec!["first".to_string(), "second".to_string()],
+            ..Options::default()
+        };
+        let (tasks, pkgs) = build_tasks(&opts, &dir).unwrap();
+        assert_eq!(
+            task_names(&tasks),
+            vec!["clean", "compile", "verify", "compile"]
+        );
+        let graph = TaskGraph::build(tasks, &pkgs, None, false).unwrap();
+        assert!(
+            graph.nodes[1].depends_on.contains(&0),
+            "first: compile after clean"
+        );
+        assert!(
+            graph.nodes[3].depends_on.contains(&2),
+            "second: compile after verify"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
