@@ -1,5 +1,7 @@
 //! DSL grammar and step representation for browser automation.
 
+use crate::network::{Mock, MockAction, MockBody};
+
 /// A `storage` step.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StorageOp {
@@ -121,10 +123,12 @@ pub enum Step {
         mode: ConsoleMode,
     },
     /// Start a screencast to `path`, or stop it when `None`.
-    /// `crf` is the libx264 quality for an mp4 or mov.
+    /// `crf` is the libx264 quality for an mp4 or mov. `music` loops quietly
+    /// under the narration.
     Record {
         path: Option<String>,
         crf: Option<u8>,
+        music: Option<String>,
     },
     /// Play the video from here at `factor` times real speed.
     RecordSpeed {
@@ -137,6 +141,7 @@ pub enum Step {
     RecordTakes {
         path: String,
         crf: Option<u8>,
+        music: Option<String>,
     },
     /// In a take, run before it records and never in the video, e.g. seed
     /// the data it shows. Elsewhere, just the step.
@@ -223,6 +228,23 @@ pub enum Step {
     /// `localStorage` change for the next `goto` or `reload`, before the
     /// page's own scripts run.
     Storage(StorageOp),
+    /// List the open tabs.
+    Tabs,
+    /// Drive tab number `pick`, or the first whose URL or title contains it.
+    Tab {
+        pick: String,
+        timeout_ms: u64,
+    },
+    /// Print the request log, or the requests whose URL contains `filter`.
+    Requests {
+        filter: Option<String>,
+    },
+    /// Write the request log as HAR to `path`.
+    Har {
+        path: String,
+    },
+    /// Answer matching requests with a canned response; `None` clears all.
+    Mock(Option<Mock>),
     Close,
 }
 
@@ -282,6 +304,11 @@ impl Step {
             Step::Check { .. } => "uncheck",
             Step::Emulate(_) => "emulate",
             Step::Storage(_) => "storage",
+            Step::Tabs => "tabs",
+            Step::Tab { .. } => "tab",
+            Step::Requests { .. } => "requests",
+            Step::Har { .. } => "har",
+            Step::Mock(_) => "mock",
             Step::Close => "close",
         }
     }
@@ -417,6 +444,10 @@ pub fn parse_template(
     Ok(steps)
 }
 
+/// Stands in for an escaped `\{{` while placeholders are filled. A
+/// private-use character, so no script text can contain it by accident.
+const LITERAL_BRACES: &str = "\u{E000}";
+
 type Fill<'a, 'b> = Option<(&'a Vars, &'b mut std::collections::BTreeSet<String>)>;
 
 fn parse_lines(
@@ -432,10 +463,20 @@ fn parse_lines(
             continue;
         }
         let parsed = (|| {
-            let mut tokens = tokenize_line(trimmed)?;
             let mut filled = Vec::new();
+            let mut tokens;
             if let Some((vars, used)) = fill.as_mut() {
+                // `\{{` is a literal `{{`. The tokenizer drops the backslash,
+                // so hide the braces from `fill_tokens` until it is done.
+                tokens = tokenize_line(&trimmed.replace("\\{{", LITERAL_BRACES))?;
                 (tokens, filled) = fill_tokens(tokens, vars, used)?;
+                for t in &mut tokens {
+                    if t.contains(LITERAL_BRACES) {
+                        *t = t.replace(LITERAL_BRACES, "{{");
+                    }
+                }
+            } else {
+                tokens = tokenize_line(trimmed)?;
             }
             parse_marked(&tokens, &filled, default_timeout_ms)
         })()
@@ -764,6 +805,7 @@ fn parse_marked(
                 steps.push(Step::Record {
                     path: None,
                     crf: None,
+                    music: None,
                 });
             }
             "record" => {
@@ -774,20 +816,33 @@ fn parse_marked(
                     None => return Err("'record' requires <path> or 'stop'".to_string()),
                 };
                 idx += 1;
-                let takes_at = |idx: usize| tokens.get(idx).is_some_and(|t| t == "takes");
-                let mut takes = path.is_some() && takes_at(idx);
-                idx += usize::from(takes);
-                let crf = match &path {
-                    Some(path) => take_crf(tokens, &mut idx, path)?,
-                    None => None,
-                };
-                if path.is_some() && !takes && takes_at(idx) {
-                    takes = true;
-                    idx += 1;
+                // Options in any order, each once: takes, crf <n>, music <file>.
+                let (mut takes, mut crf, mut music) = (false, None, None);
+                if let Some(path) = &path {
+                    loop {
+                        match tokens.get(idx).map(String::as_str) {
+                            Some("takes") if !takes => {
+                                takes = true;
+                                idx += 1;
+                            }
+                            Some("crf") if crf.is_none() => crf = take_crf(tokens, &mut idx, path)?,
+                            Some("music") if music.is_none() => {
+                                music = Some(
+                                    tokens
+                                        .get(idx + 1)
+                                        .filter(|t| !t.is_empty())
+                                        .cloned()
+                                        .ok_or("'music' requires an audio file")?,
+                                );
+                                idx += 2;
+                            }
+                            _ => break,
+                        }
+                    }
                 }
                 match path {
-                    Some(path) if takes => steps.push(Step::RecordTakes { path, crf }),
-                    path => steps.push(Step::Record { path, crf }),
+                    Some(path) if takes => steps.push(Step::RecordTakes { path, crf, music }),
+                    path => steps.push(Step::Record { path, crf, music }),
                 }
             }
             "caption" => {
@@ -1341,6 +1396,43 @@ fn parse_marked(
                 };
                 steps.push(Step::Storage(op));
             }
+            "tabs" => {
+                idx += 1;
+                steps.push(Step::Tabs);
+            }
+            "tab" => {
+                idx += 1;
+                let pick = tokens
+                    .get(idx)
+                    .filter(|t| !t.is_empty())
+                    .cloned()
+                    .ok_or("'tab' requires a tab number or text in its URL or title")?;
+                idx += 1;
+                let timeout_ms = take_timeout(tokens, &mut idx, default_timeout_ms);
+                steps.push(Step::Tab { pick, timeout_ms });
+            }
+            "requests" => {
+                idx += 1;
+                // A filter is often URL-like (`/api/`), so only a verb ends it.
+                let filter = tokens.get(idx).filter(|_| !verb_at(idx)).cloned();
+                idx += usize::from(filter.is_some());
+                steps.push(Step::Requests { filter });
+            }
+            "har" => {
+                idx += 1;
+                let path = tokens
+                    .get(idx)
+                    .cloned()
+                    .ok_or("'har' requires a file path")?;
+                idx += 1;
+                steps.push(Step::Har { path });
+            }
+            "mock" => {
+                idx += 1;
+                let (mock, used) = parse_mock(&tokens[idx..])?;
+                idx += used;
+                steps.push(Step::Mock(mock));
+            }
             "emulate" => {
                 idx += 1;
                 let (emulation, used) = parse_emulation(&tokens[idx..])?;
@@ -1538,6 +1630,11 @@ const VERBS: &[&str] = &[
     "emulate",
     "setup",
     "storage",
+    "tabs",
+    "tab",
+    "requests",
+    "har",
+    "mock",
     "close",
 ];
 
@@ -1629,6 +1726,76 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 /// `color-scheme dark`, `reduced-motion reduce`, `user-agent <ua>`,
 /// `geolocation <lat> <lon>`, `touch on|off`. Returns the tokens used.
+/// `clear`, or `<pattern>` then options in any order, each once:
+/// `--status <n>`, `--body <text>` or `--file <path>`, `--type <mime>`, or
+/// `--abort` alone. Returns the mock (`None` for `clear`) and tokens used.
+fn parse_mock(tokens: &[String]) -> Result<(Option<Mock>, usize), String> {
+    const USAGE: &str =
+        "mock requires <url-pattern> [--status <n>] [--body <text>|--file <path>] [--type <mime>], <url-pattern> --abort, or clear";
+    let pattern = tokens.first().filter(|t| !t.is_empty()).ok_or(USAGE)?;
+    if pattern == "clear" {
+        return Ok((None, 1));
+    }
+    let (mut status, mut body, mut content_type, mut abort) = (None, None, None, false);
+    let mut i = 1;
+    let value = |i: usize, flag: &str| {
+        tokens
+            .get(i + 1)
+            .cloned()
+            .ok_or_else(|| format!("'{flag}' requires a value"))
+    };
+    loop {
+        match tokens.get(i).map(String::as_str) {
+            Some("--status") if status.is_none() => {
+                let n = value(i, "--status")?;
+                status = Some(
+                    n.parse::<u16>()
+                        .ok()
+                        .filter(|n| (100..=599).contains(n))
+                        .ok_or_else(|| format!("'--status' requires an HTTP status, not '{n}'"))?,
+                );
+                i += 2;
+            }
+            Some("--body") if body.is_none() => {
+                body = Some(MockBody::Text(value(i, "--body")?));
+                i += 2;
+            }
+            Some("--file") if body.is_none() => {
+                body = Some(MockBody::File(value(i, "--file")?));
+                i += 2;
+            }
+            Some("--type") if content_type.is_none() => {
+                content_type = Some(value(i, "--type")?);
+                i += 2;
+            }
+            Some("--abort") if !abort => {
+                abort = true;
+                i += 1;
+            }
+            _ => break,
+        }
+    }
+    let action = if abort {
+        if status.is_some() || body.is_some() || content_type.is_some() {
+            return Err("'mock --abort' fails the request: it takes no response options".into());
+        }
+        MockAction::Abort
+    } else {
+        MockAction::Fulfill {
+            status: status.unwrap_or(200),
+            body: body.unwrap_or(MockBody::Text(String::new())),
+            content_type,
+        }
+    };
+    Ok((
+        Some(Mock {
+            pattern: pattern.clone(),
+            action,
+        }),
+        i,
+    ))
+}
+
 fn parse_emulation(tokens: &[String]) -> Result<(Emulation, usize), String> {
     let usage = "'emulate' takes color-scheme light|dark, reduced-motion reduce|no-preference, \
                  user-agent <text>, geolocation <lat> <lon> or touch on|off";
@@ -2148,7 +2315,8 @@ mod tests {
             parse_script("record demo.mp4 crf 16", 1000).unwrap(),
             vec![Step::Record {
                 path: Some("demo.mp4".into()),
-                crf: Some(16)
+                crf: Some(16),
+                music: None
             }]
         );
         assert_eq!(
@@ -2196,7 +2364,8 @@ mod tests {
             vec![
                 Step::Record {
                     path: Some("demo.mp4".into()),
-                    crf: None
+                    crf: None,
+                    music: None
                 },
                 Step::Caption {
                     text: "Sign in".into(),
@@ -2214,7 +2383,8 @@ mod tests {
                 },
                 Step::Record {
                     path: None,
-                    crf: None
+                    crf: None,
+                    music: None
                 },
             ]
         );
@@ -2223,7 +2393,8 @@ mod tests {
             parse_script("record close", 1000).unwrap(),
             vec![Step::Record {
                 path: Some("close".into()),
-                crf: None
+                crf: None,
+                music: None
             }]
         );
         assert_eq!(
@@ -2343,7 +2514,8 @@ mod tests {
             parse_script("stop", 1000).unwrap(),
             vec![Step::Record {
                 path: None,
-                crf: None
+                crf: None,
+                music: None
             }]
         );
         // `stop` after a screenshot is a step, not the file name.
@@ -2472,6 +2644,20 @@ mod tests {
             parse_template("goto https://a", 1000, &vars(&[("typo", "1")]))
                 .unwrap_err()
                 .contains("not used")
+        );
+    }
+
+    #[test]
+    fn escaped_braces_stay_literal_in_a_template() {
+        let v = vars(&[("d", "today")]);
+        assert_eq!(
+            parse_template(r"click 'role=button:\{{RELEASE_DATE}} {{d}}'", 1000, &v).unwrap(),
+            parse_script("click 'role=button:{{RELEASE_DATE}} today'", 1000).unwrap()
+        );
+        // Without --var the backslash only escapes, as anywhere else.
+        assert_eq!(
+            parse_script(r"click role=button:\{{X}}", 1000).unwrap(),
+            parse_script("click role=button:{{X}}", 1000).unwrap()
         );
     }
 

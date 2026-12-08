@@ -45,6 +45,8 @@ pub struct Recorder {
     chapters: Vec<(f64, String)>,
     /// libx264 CRF for an mp4 or mov. `None` uses [`DEFAULT_CRF`].
     crf: Option<u8>,
+    /// Audio looped under the narration for the whole video.
+    music: Option<PathBuf>,
     /// Real time a `record drop` opened. The next record step closes it.
     drop_from: Option<f64>,
     /// First frame that could not be stored; `finish` reports it.
@@ -54,6 +56,10 @@ pub struct Recorder {
 /// Screen-recording default: a step sharper than ffmpeg's crf 23, so held
 /// UI type survives the first encode.
 const DEFAULT_CRF: u8 = 18;
+/// Music gain under the narration: about -14 dB, so speech stays clear.
+const MUSIC_VOLUME: f64 = 0.2;
+/// Seconds the music fades in at the start and out at the end.
+const MUSIC_FADE: f64 = 1.5;
 
 /// How a recording ended: the file or frames directory, and whether it fell
 /// short of a video (no ffmpeg, or an extension ffmpeg was not asked to make).
@@ -88,6 +94,7 @@ impl Recorder {
             cues: Vec::new(),
             chapters: Vec::new(),
             crf: None,
+            music: None,
             drop_from: None,
             error: None,
         })
@@ -97,6 +104,12 @@ impl Recorder {
     /// until `finish`, which rejects an explicit value they cannot apply.
     pub fn set_crf(&mut self, crf: u8) {
         self.crf = Some(crf);
+    }
+
+    /// Loop `path` under the narration when the video is encoded.
+    pub fn set_music(&mut self, path: &str) -> Result<(), String> {
+        self.music = Some(music_file(path)?);
+        Ok(())
     }
 
     /// Omit real time from `at` until [`Self::end_drop`].
@@ -288,8 +301,9 @@ impl Recorder {
     pub fn finish(self) -> Result<Finished, String> {
         let out = self.out.clone();
         let crf = self.crf;
+        let music = self.music.clone();
         let take = self.seal()?;
-        let done = encode(&out, &take.dir, &take.absolute(), crf)?;
+        let done = encode(&out, &take.dir, &take.absolute(), crf, music.as_deref())?;
         if done.encoded {
             let _ = fs::remove_dir_all(&take.dir);
         }
@@ -524,8 +538,24 @@ pub struct Part {
 /// captions and chapters moved to where it starts. A take's chapter at its
 /// very start moves back to the start of the bridge into it, as a live
 /// scene's chapter starts with its transition.
-pub fn join(out: &str, root: &Path, parts: &[Part], crf: Option<u8>) -> Result<Finished, String> {
-    encode(out, root, &lay_out(root, parts), crf)
+pub fn join(
+    out: &str,
+    root: &Path,
+    parts: &[Part],
+    crf: Option<u8>,
+    music: Option<&Path>,
+) -> Result<Finished, String> {
+    encode(out, root, &lay_out(root, parts), crf, music)
+}
+
+/// `path` as an absolute path to a file that exists, checked before any
+/// recording: a typo should not cost a whole take.
+pub fn music_file(path: &str) -> Result<PathBuf, String> {
+    let p = Path::new(path);
+    if !p.is_file() {
+        return Err(format!("music '{path}' is not a file"));
+    }
+    Ok(std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()))
 }
 
 /// `parts` as one take on one clock, for [`join`].
@@ -573,7 +603,13 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// Encode `take` (frames as absolute paths) to `out`: video, narration,
 /// subtitles and chapters. The concat list and metadata go in `work`. With
 /// no ffmpeg or no video extension, the frames stay and `path` is `work`.
-fn encode(out: &str, work: &Path, take: &Take, crf: Option<u8>) -> Result<Finished, String> {
+fn encode(
+    out: &str,
+    work: &Path,
+    take: &Take,
+    crf: Option<u8>,
+    music: Option<&Path>,
+) -> Result<Finished, String> {
     let list = work.join("frames.ffconcat");
     fs::write(&list, ffconcat(&relative_to(work, &take.entries)?))
         .map_err(|e| format!("failed to write '{}': {e}", list.display()))?;
@@ -609,6 +645,9 @@ fn encode(out: &str, work: &Path, take: &Take, crf: Option<u8>) -> Result<Finish
         if !narrated.is_empty() {
             notes.push("narration not mixed: frames only".to_string());
         }
+        if music.is_some() {
+            notes.push("music not mixed: frames only".to_string());
+        }
         drop_stale_vtt();
         return Ok(frames(notes));
     };
@@ -633,8 +672,18 @@ fn encode(out: &str, work: &Path, take: &Take, crf: Option<u8>) -> Result<Finish
         if !narrated.is_empty() {
             notes.push("a GIF has no sound: narration dropped".to_string());
         }
-    } else if !narrated.is_empty() {
+        if music.is_some() {
+            notes.push("a GIF has no sound: music dropped".to_string());
+        }
+    } else if !narrated.is_empty() || music.is_some() {
         let mut mix = String::new();
+        if let Some(bed) = music {
+            // Looped without end; `-t` below cuts it at the video's length.
+            cmd.args(["-stream_loop", "-1", "-i"]).arg(bed);
+            graph.push_str(&music_filter(inputs, len));
+            mix.push_str("[bed]");
+            inputs += 1;
+        }
         for (i, (at, wav)) in narrated.iter().enumerate() {
             cmd.arg("-i").arg(wav);
             #[expect(
@@ -649,7 +698,7 @@ fn encode(out: &str, work: &Path, take: &Take, crf: Option<u8>) -> Result<Finish
         }
         graph.push_str(&format!(
             ";{mix}amix=inputs={}:normalize=0[aud]",
-            narrated.len()
+            narrated.len() + usize::from(music.is_some())
         ));
         maps.push("[aud]".to_string());
     }
@@ -703,6 +752,9 @@ fn encode(out: &str, work: &Path, take: &Take, crf: Option<u8>) -> Result<Finish
             if !narrated.is_empty() {
                 notes.push("narration not mixed: no ffmpeg".to_string());
             }
+            if music.is_some() {
+                notes.push("music not mixed: no ffmpeg".to_string());
+            }
             drop_stale_vtt();
             Ok(frames(notes))
         }
@@ -711,6 +763,15 @@ fn encode(out: &str, work: &Path, take: &Take, crf: Option<u8>) -> Result<Finish
 }
 
 /// The video chain, ending in `[v]`. The fps filter makes CFR on any ffmpeg.
+/// Input `input` as a quiet bed `[bed]` that fades in, and fades out at `len`.
+fn music_filter(input: usize, len: f64) -> String {
+    let out_at = (len - MUSIC_FADE).max(0.0);
+    format!(
+        ";[{input}:a]volume={MUSIC_VOLUME},afade=t=in:d={MUSIC_FADE},\
+         afade=t=out:st={out_at:.2}:d={MUSIC_FADE}[bed]"
+    )
+}
+
 fn video_filter(ext: &str) -> String {
     match ext {
         // A palette made from this video, not ffmpeg's generic 256 colours.
@@ -1044,6 +1105,71 @@ mod tests {
         };
         assert!(take(true).is_some() && vtt.exists());
         assert!(take(false).is_none() && !vtt.exists());
+    }
+
+    #[test]
+    fn music_loops_under_the_whole_video_and_its_narration() {
+        let ff = |args: &[&str]| Command::new("ffmpeg").args(args).output();
+        if ff(&["-version"]).is_err() {
+            return; // No ffmpeg: nothing to mix with.
+        }
+        let dir = std::env::temp_dir().join(format!("wd-rec-music-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (jpg, bed, out) = (dir.join("f.jpg"), dir.join("bed.wav"), dir.join("v.mp4"));
+        let lavfi = |src: &str, extra: &[&str], to: &Path| {
+            let mut args = vec!["-y", "-loglevel", "error", "-f", "lavfi", "-i", src];
+            args.extend(extra);
+            args.push(to.to_str().unwrap());
+            assert!(ff(&args).unwrap().status.success(), "make {}", to.display());
+        };
+        lavfi("color=c=red:s=32x32", &["-frames:v", "1"], &jpg);
+        // Shorter than the video, so it has to loop.
+        lavfi("sine=d=1", &[], &bed);
+
+        let mut rec = Recorder::start(out.to_str().unwrap()).unwrap();
+        assert!(rec.set_music("no-such-bed.wav").is_err());
+        rec.set_music(bed.to_str().unwrap()).unwrap();
+        let t = now_secs() - 10.0;
+        rec.add(t, Ok(fs::read(&jpg).unwrap()));
+        rec.add(t + 3.0, Ok(fs::read(&jpg).unwrap()));
+        // Narration mixes over the bed.
+        rec.cue(t + 0.5, "hi", Some(t + 1.5), Some(bed.clone()));
+        let done = rec.finish().unwrap();
+        assert!(done.encoded && done.notes.is_empty(), "{:?}", done.notes);
+
+        let probe = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "a", "-show_entries"])
+            .args(["stream=duration", "-of", "csv=p=0"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        let secs: f64 = String::from_utf8_lossy(&probe.stdout)
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(secs > 2.5, "music runs the whole video, got {secs}s");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn music_parses_as_a_record_option_in_any_order() {
+        use crate::dsl::{parse_script, Step};
+        let want = |takes: bool| {
+            let (path, crf, music) = ("d.mp4".to_string(), Some(20), Some("bed.mp3".to_string()));
+            if takes {
+                Step::RecordTakes { path, crf, music }
+            } else {
+                Step::Record {
+                    path: Some(path),
+                    crf,
+                    music,
+                }
+            }
+        };
+        let one = |line: &str| parse_script(line, 1000).unwrap().remove(0);
+        assert_eq!(one("record d.mp4 music bed.mp3 crf 20"), want(false));
+        assert_eq!(one("record d.mp4 crf 20 takes music bed.mp3"), want(true));
+        assert!(parse_script("record d.mp4 music", 1000).is_err());
     }
 
     #[test]

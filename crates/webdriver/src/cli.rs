@@ -367,7 +367,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} [path] [flags]      Capture PNG (flags: --full-page, --selector <loc>)
     {} [path]                     Print page to PDF
     {} [path]                    Dump current HTML to file or stdout
-    {} <path> [crf N] | stop    Screencast via ffmpeg. mp4 and mov are libx264 crf 18; crf N is 0-51
+    {} <path> [crf N] [music f] | stop  Screencast via ffmpeg. mp4/mov are libx264 crf 18 (N: 0-51); music f loops under the voice
     record drop                    Omit the video until the next record step (captions skip it too)
     record speed <x>               Play the video from here at x times real speed (4 = fast, 1 = normal)
     record <path> takes            Record each navigating scene as a cached take; rerun records only changed takes
@@ -385,6 +385,11 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     check / uncheck <loc>          Click a checkbox, radio or switch (or its label) into that state
     storage set <k> <v>|clear [p]  Change localStorage before the page's scripts at the next goto/reload
     emulate <what> <value>         color-scheme, reduced-motion, user-agent, geolocation <lat> <lon>, touch
+    tabs                           List open tabs, newest first; * marks the one this run drives
+    tab <n|text> [t]               Drive tab n, or the first whose URL or title has text (waits for a popup)
+    requests [filter]              Print the request log: status, method, URL, type, size, time
+    har <path>                     Write the request log as HAR 1.2 (no bodies)
+    mock <pattern> [opts] | clear  Answer matching URLs: --status N, --body t | --file p, --type m, or --abort
     {}                          End the run (useful in --repl)
 
 {}

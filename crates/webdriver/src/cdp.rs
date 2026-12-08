@@ -2,6 +2,7 @@
 
 use crate::dsl::{reading_ms, Edge, Emulation, Entrance, StorageOp};
 use crate::locator;
+use crate::network::{self, Mock, MockAction, NetLog};
 use crate::record::{now_secs, Finished, Recorder, Take};
 use local_common::{
     base64,
@@ -17,6 +18,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[derive(Debug)]
 pub struct WebSocketClient {
     stream: TcpStream,
+    /// The `DevTools` port and page path, so a session can find other tabs.
+    port: u16,
+    path: String,
 }
 
 impl WebSocketClient {
@@ -31,7 +35,11 @@ impl WebSocketClient {
             .set_write_timeout(Some(Duration::from_secs(60)))
             .map_err(|e| format!("failed to set write timeout: {e}"))?;
 
-        let mut client = Self { stream };
+        let mut client = Self {
+            stream,
+            port,
+            path: path.to_string(),
+        };
         client.handshake(host, port, path)?;
         Ok(client)
     }
@@ -346,6 +354,10 @@ pub struct CdpSession {
     emulations: Vec<Emulation>,
     /// CSS media features set by `emulate`; Chrome replaces them all per call.
     media: Vec<(String, String)>,
+    /// Every request since launch, for `requests` and `har`.
+    net: NetLog,
+    /// `mock` answers with the body bytes each sends; the last match wins.
+    mocks: Vec<(Mock, Vec<u8>)>,
 }
 
 /// Viewport and emulation to put back before each take.
@@ -507,6 +519,8 @@ impl CdpSession {
             take_open: false,
             viewport: None,
             emulations: Vec::new(),
+            net: NetLog::default(),
+            mocks: Vec::new(),
         }
     }
 
@@ -589,11 +603,20 @@ impl CdpSession {
         Ok(())
     }
 
-    pub fn start_recording(&mut self, path: &str, crf: Option<u8>) -> Result<(), String> {
+    pub fn start_recording(
+        &mut self,
+        path: &str,
+        crf: Option<u8>,
+        music: Option<&str>,
+    ) -> Result<(), String> {
         if self.is_recording() {
             return Err("already recording; run 'record stop' first".to_string());
         }
-        self.record_with(Recorder::start(path)?, crf)
+        let mut recorder = Recorder::start(path)?;
+        if let Some(m) = music {
+            recorder.set_music(m)?;
+        }
+        self.record_with(recorder, crf)
     }
 
     /// Record a take into `dir`, for [`Self::stop_take`].
@@ -816,7 +839,9 @@ impl CdpSession {
     pub fn idle(&mut self, ms: u64) -> Result<(), String> {
         let end = Instant::now() + Duration::from_millis(ms);
         loop {
-            if self.is_recording() {
+            // Frames need acks and mocked requests need answers while the
+            // script waits; otherwise the page stalls until the next step.
+            if self.is_recording() || !self.mocks.is_empty() {
                 // A page mid-navigation has no context to evaluate in; the
                 // next pump or step catches a real socket failure.
                 let _ = self.drain_events();
@@ -1413,6 +1438,7 @@ impl CdpSession {
             return;
         };
         let params = val.get("params");
+        self.net.on_event(method, params);
 
         match method {
             "Runtime.executionContextCreated" => {
@@ -1551,6 +1577,7 @@ impl CdpSession {
             match val.get("method").and_then(|m| m.as_str()) {
                 Some("Page.javascriptDialogOpening") => self.accept_dialog(val.get("params"))?,
                 Some("Page.screencastFrame") => self.take_frame(val.get("params"))?,
+                Some("Fetch.requestPaused") => self.answer_paused(val.get("params"))?,
                 _ => {}
             }
 
@@ -2511,6 +2538,218 @@ impl CdpSession {
 
     /// Run `source` in every new document, before the page's own scripts.
     /// Returns the script's id.
+    /// The request log, for `requests` and `har`.
+    pub fn net_log(&self) -> &NetLog {
+        &self.net
+    }
+
+    /// Answer requests matching `mock` from now on, in this tab and any
+    /// later one. Returns the content type it sends.
+    pub fn add_mock(&mut self, mock: Mock) -> Result<String, String> {
+        let (body, mime) = match &mock.action {
+            MockAction::Fulfill {
+                body, content_type, ..
+            } => {
+                let (bytes, guessed) = network::mock_body(body)?;
+                (
+                    bytes,
+                    content_type.clone().unwrap_or_else(|| guessed.to_string()),
+                )
+            }
+            MockAction::Abort => (Vec::new(), String::new()),
+        };
+        let mock = match mock.action {
+            MockAction::Fulfill { status, body, .. } => Mock {
+                pattern: mock.pattern,
+                action: MockAction::Fulfill {
+                    status,
+                    body,
+                    content_type: Some(mime.clone()),
+                },
+            },
+            MockAction::Abort => mock,
+        };
+        self.mocks.push((mock, body));
+        self.apply_mocks()?;
+        Ok(mime)
+    }
+
+    /// Drop every mock; requests reach the network again.
+    pub fn clear_mocks(&mut self) -> Result<(), String> {
+        self.mocks.clear();
+        self.apply_mocks()
+    }
+
+    /// Tell Chrome which URLs to pause for us. Each call replaces the last.
+    fn apply_mocks(&mut self) -> Result<(), String> {
+        if self.mocks.is_empty() {
+            self.call("Fetch.disable", JsonValue::Object(HashMap::new()))?;
+            return Ok(());
+        }
+        let patterns = self
+            .mocks
+            .iter()
+            .map(|(m, _)| {
+                JsonValue::Object(HashMap::from([(
+                    "urlPattern".to_string(),
+                    JsonValue::String(m.pattern.clone()),
+                )]))
+            })
+            .collect();
+        self.call(
+            "Fetch.enable",
+            JsonValue::Object(HashMap::from([(
+                "patterns".to_string(),
+                JsonValue::Array(patterns),
+            )])),
+        )?;
+        Ok(())
+    }
+
+    /// A paused request: answer it from the newest matching mock. Chrome
+    /// pauses only URLs a mock asked for, so a miss just continues.
+    fn answer_paused(&mut self, params: Option<&JsonValue>) -> Result<(), String> {
+        let Some(p) = params else { return Ok(()) };
+        let id = p
+            .get("requestId")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let url = p
+            .get("request")
+            .and_then(|r| r.get("url"))
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
+        let hit = self
+            .mocks
+            .iter()
+            .rev()
+            .find(|(m, _)| network::glob_match(&m.pattern, url))
+            .map(|(m, body)| m.answer(&id, body));
+        match hit {
+            Some((method, answer)) => {
+                if let Some(nid) = p.get("networkId").and_then(JsonValue::as_str) {
+                    self.net.mark_mocked(nid);
+                }
+                self.send_nowait(method, answer)
+            }
+            None => self.send_nowait(
+                "Fetch.continueRequest",
+                JsonValue::Object(HashMap::from([(
+                    "requestId".to_string(),
+                    JsonValue::String(id),
+                )])),
+            ),
+        }
+    }
+
+    /// Page tabs as `(id, title, url, ws path)`, in Chrome's order: the most
+    /// recently opened or focused first.
+    fn page_targets(&self) -> Result<Vec<(String, String, String, String)>, String> {
+        let body = crate::browser::http_request(self.ws.port, "GET", "/json/list")?;
+        let list = json::parse(&body)?;
+        let field = |t: &JsonValue, k: &str| {
+            t.get(k)
+                .and_then(JsonValue::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        Ok(list
+            .as_array()
+            .unwrap_or_default()
+            .iter()
+            .filter(|t| t.get("type").and_then(JsonValue::as_str) == Some("page"))
+            .filter_map(|t| {
+                let ws = field(t, "webSocketDebuggerUrl");
+                let path = ws.find("/devtools/page/").map(|i| ws[i..].to_string())?;
+                Some((field(t, "id"), field(t, "title"), field(t, "url"), path))
+            })
+            .collect())
+    }
+
+    /// One line per tab, `*` on the one this run drives.
+    pub fn tabs(&self) -> Result<String, String> {
+        Ok(self
+            .page_targets()?
+            .iter()
+            .enumerate()
+            .map(|(i, (_, title, url, path))| {
+                let mark = if *path == self.ws.path { '*' } else { ' ' };
+                format!("{mark} {} {title} — {url}", i + 1)
+            })
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    /// Drive another tab: number `n` in `tabs`, or the first whose URL or
+    /// title contains `pick`, waiting for a popup that is still opening.
+    /// The new tab gets this run's viewport, emulation, init scripts and
+    /// mocks. Returns its URL.
+    pub fn switch_tab(
+        &mut self,
+        pick: &str,
+        timeout_ms: u64,
+        init_scripts: &[String],
+    ) -> Result<String, String> {
+        if self.is_recording() {
+            return Err("a recording follows one tab: 'record stop' before 'tab'".to_string());
+        }
+        let index = pick.parse::<usize>().ok().filter(|n| *n > 0);
+        let end = Instant::now() + Duration::from_millis(timeout_ms);
+        let (id, url, path) = loop {
+            let targets = self.page_targets()?;
+            let found = match index {
+                Some(n) => targets.get(n - 1),
+                None => targets
+                    .iter()
+                    .find(|(_, title, url, _)| url.contains(pick) || title.contains(pick)),
+            };
+            if let Some((id, _, url, path)) = found {
+                break (id.clone(), url.clone(), path.clone());
+            }
+            if Instant::now() >= end {
+                let open: Vec<String> = targets.iter().map(|(_, _, u, _)| u.clone()).collect();
+                return Err(format!(
+                    "no tab matches '{pick}' within {timeout_ms}ms; open: {}",
+                    open.join(", ")
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        if path == self.ws.path {
+            return Ok(url);
+        }
+        // Bring it to the front: a hidden tab paints nothing.
+        let _ = crate::browser::http_request(self.ws.port, "GET", &format!("/json/activate/{id}"));
+        let base = self.baseline();
+        self.ws = WebSocketClient::connect("127.0.0.1", self.ws.port, &path)?;
+        // Everything below belonged to the old tab's document.
+        self.contexts.clear();
+        self.target_frame = None;
+        self.refs.clear();
+        self.ref_of.clear();
+        self.next_ref = 1;
+        self.inflight.clear();
+        self.mouse = None;
+        self.pressed = false;
+        self.caption = None;
+        self.camera = 1.0;
+        self.zoom_origin = None;
+        self.scene = None;
+        self.media.clear();
+        self.viewport = None;
+        self.emulations.clear();
+        self.enable_domains()?;
+        self.restore(&base)?;
+        for source in init_scripts {
+            self.add_init_script(source)?;
+        }
+        if !self.mocks.is_empty() {
+            self.apply_mocks()?;
+        }
+        self.current_url()
+    }
+
     pub fn add_init_script(&mut self, source: &str) -> Result<String, String> {
         let mut params = HashMap::new();
         params.insert("source".to_string(), JsonValue::String(source.to_string()));

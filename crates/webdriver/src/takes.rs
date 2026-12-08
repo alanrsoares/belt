@@ -19,6 +19,8 @@ pub(crate) struct Plan<'a> {
     prelude: &'a [Step],
     path: String,
     crf: Option<u8>,
+    /// Checked when planned, so a missing file fails before any take.
+    music: Option<PathBuf>,
     takes: Vec<TakePlan>,
     epilogue: &'a [Step],
 }
@@ -66,7 +68,7 @@ pub(crate) fn plan(steps: &[Step]) -> Result<Option<Plan<'_>>, String> {
     else {
         return Ok(None);
     };
-    let Step::RecordTakes { path, crf } = &steps[at] else {
+    let Step::RecordTakes { path, crf, music } = &steps[at] else {
         unreachable!()
     };
     let rest = &steps[at + 1..];
@@ -139,6 +141,7 @@ pub(crate) fn plan(steps: &[Step]) -> Result<Option<Plan<'_>>, String> {
         prelude: &steps[..at],
         path: path.clone(),
         crf: *crf,
+        music: music.as_deref().map(record::music_file).transpose()?,
         takes,
         epilogue: rest.get(end + 1..).unwrap_or(&[]),
     }))
@@ -657,7 +660,7 @@ fn join(
         .filter(|p| p.bridge)
         .map(|p| p.take.dir.clone())
         .collect();
-    let failed = match record::join(&plan.path, root, &parts, plan.crf) {
+    let failed = match record::join(&plan.path, root, &parts, plan.crf, plan.music.as_deref()) {
         Ok(done) => {
             let o = recording_outcome(&done, c);
             let _ = writeln!(

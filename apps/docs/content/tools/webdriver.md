@@ -116,6 +116,8 @@ Verb-specific options:
 | `--errors`, `--full`, `--clear` | With `console`: show buffered errors, everything, or clear. |
 | `--full-page`, `--selector`     | With `screenshot`: capture the whole page or one element.   |
 | `--say <words>`                 | With `caption`: speak these words instead of the caption.   |
+| `--status`, `--body`, `--type`  | With `mock`: the response's status, body text and type.     |
+| `--file <path>`, `--abort`      | With `mock`: answer with a file's bytes, or fail instead.   |
 
 Checks fail the run when the page does not get there in time:
 
@@ -130,6 +132,21 @@ belt webdriver http://localhost:3000/cart \
 `emulate` overrides what the page sees for the rest of the run:
 `color-scheme dark`, `reduced-motion reduce`, `user-agent <text>`,
 `geolocation <lat> <lon>`, `touch on`.
+
+`mock` answers matching requests without the network, `requests` prints the
+log, and `har` saves it. `tab` follows a popup:
+
+```sh
+belt webdriver http://localhost:3000 \
+  mock '*/api/users*' --file users.json \
+  mock '*/analytics*' --abort \
+  click 'text=Sign in with GitHub' \
+  tab github.com \
+  requests /api/ \
+  har run.har
+```
+
+`record demo.mp4 music bed.mp3` loops a music bed under the narration.
 
 ## Agent skills
 
