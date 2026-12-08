@@ -5,6 +5,7 @@
 
 use crate::cdp::{Baseline, CdpSession};
 use crate::cli::CliOptions;
+use crate::dsl::Emulation;
 use crate::dsl::{Edge, Entrance, Step};
 use crate::record::{self, Part, Take};
 use crate::{execute_steps, recording_outcome, status_word, Flow};
@@ -218,6 +219,137 @@ fn take_hash(plan: &Plan, i: usize, base: &Baseline, opts: &CliOptions) -> Strin
     format!("{h:016x}")
 }
 
+/// What a take's folder holds for the hash it would record under.
+enum Saved {
+    /// A complete take with the same hash, and the page it ended on.
+    Fresh(Take, String),
+    /// A take from other steps or flags, or one with a file gone.
+    Stale,
+    Missing,
+}
+
+fn saved(dir: &Path, hash: &str) -> Saved {
+    match (Take::load(dir, hash), fs::read_to_string(dir.join(END_URL))) {
+        (Some(take), Ok(url)) => Saved::Fresh(take, url),
+        _ if dir.join("take.json").is_file() => Saved::Stale,
+        _ => Saved::Missing,
+    }
+}
+
+/// Why a take records.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Why {
+    /// `--retake` names it.
+    Forced,
+    /// `--dry-run`, `--tts-refresh` or `--frames` cache nothing.
+    NoCache,
+    /// No take is saved for it yet.
+    New,
+    /// Its steps or flags changed since it was saved.
+    Changed,
+}
+
+impl Why {
+    fn word(self) -> &'static str {
+        match self {
+            Why::Forced => "forced",
+            Why::NoCache => "no cache",
+            Why::New => "new",
+            Why::Changed => "changed",
+        }
+    }
+}
+
+enum Decision {
+    Cached(Take, String),
+    Record(Why),
+}
+
+/// A refreshed voice or a contact sheet needs every caption step to run.
+fn cacheable(opts: &CliOptions) -> bool {
+    !opts.dry_run && !opts.tts_refresh && opts.frames.is_none()
+}
+
+/// Whether a take reuses its saved video or records. The one place that
+/// decides, for `run` and for `--plan`, so the two cannot disagree.
+fn decide(cacheable: bool, forced: bool, saved: Saved) -> Decision {
+    match saved {
+        _ if !cacheable => Decision::Record(Why::NoCache),
+        _ if forced => Decision::Record(Why::Forced),
+        Saved::Fresh(take, url) => Decision::Cached(take, url),
+        Saved::Stale => Decision::Record(Why::Changed),
+        Saved::Missing => Decision::Record(Why::New),
+    }
+}
+
+fn takes_root(plan: &Plan) -> Result<PathBuf, String> {
+    std::path::absolute(format!("{}.takes", plan.path))
+        .map_err(|e| format!("bad path '{}': {e}", plan.path))
+}
+
+fn take_dir(root: &Path, i: usize, t: &TakePlan) -> PathBuf {
+    root.join(format!("{:02}-{}", i + 1, slug(&t.title)))
+}
+
+impl Plan<'_> {
+    /// The baseline the steps before `record` leave, worked out from the
+    /// script alone: only `viewport` and `emulate` move it, starting from
+    /// the viewport a session keeps (`start`). So `--plan` needs no browser
+    /// and runs none of the prelude's `goto`, sign-in or data steps. A
+    /// `viewport` or `emulate` behind `if` depends on the page, which only a
+    /// run can see.
+    fn baseline(&self, start: Option<(u32, u32)>) -> Result<Baseline, String> {
+        let mut viewport = start;
+        let mut emulations: Vec<Emulation> = Vec::new();
+        for step in self.prelude {
+            match (step, inner(step)) {
+                (Step::If { .. }, s) if matches!(s, Step::Viewport { .. } | Step::Emulate(_)) => {
+                    return Err(format!(
+                        "--plan cannot tell the viewport: '{}' runs behind 'if' before 'record'",
+                        s.verb()
+                    ));
+                }
+                (_, Step::Viewport { width, height }) => viewport = Some((*width, *height)),
+                (_, Step::Emulate(e)) => emulations.push(e.clone()),
+                _ => {}
+            }
+        }
+        Ok(Baseline::new(viewport, emulations))
+    }
+}
+
+/// `--plan`: say per take whether a run would reuse it or record it, from
+/// the same hash and decision as `run`, without a browser or any speech.
+pub fn preview(
+    plan: &Plan,
+    opts: &CliOptions,
+    start: Option<(u32, u32)>,
+    out: &mut impl Write,
+    c: &Colour,
+) -> Result<(), String> {
+    let forced = plan.forced(&opts.retake)?;
+    let base = plan.baseline(start)?;
+    let root = takes_root(plan)?;
+    let n = plan.takes.len();
+    let cacheable = cacheable(opts);
+    for (i, t) in plan.takes.iter().enumerate() {
+        let hash = take_hash(plan, i, &base, opts);
+        let saved = saved(&take_dir(&root, i, t), &hash);
+        let verdict = match decide(cacheable, forced[i], saved) {
+            Decision::Cached(..) => "cached".to_string(),
+            Decision::Record(why) => format!("record ({})", why.word()),
+        };
+        let _ = writeln!(
+            out,
+            "{} take {}/{n} \"{}\": {verdict}",
+            c.green("ok"),
+            i + 1,
+            t.title
+        );
+    }
+    Ok(())
+}
+
 /// Run a script with `record … takes`. Returns the failures to count.
 pub fn run(
     session: &mut CdpSession,
@@ -240,8 +372,7 @@ pub fn run(
         c,
     )?;
 
-    let root = std::path::absolute(format!("{}.takes", plan.path))
-        .map_err(|e| format!("bad path '{}': {e}", plan.path))?;
+    let root = takes_root(plan)?;
     let base = session.baseline();
     let n = plan.takes.len();
     if n == 1 {
@@ -251,8 +382,7 @@ pub fn run(
             c.yellow("warn")
         );
     }
-    // A refreshed voice or a contact sheet needs every caption step to run.
-    let cacheable = !opts.dry_run && !opts.tts_refresh && opts.frames.is_none();
+    let cacheable = cacheable(opts);
     let mut failed_takes = 0;
     let mut done: Vec<Option<Take>> = Vec::new();
     let mut dirs = Vec::new();
@@ -260,18 +390,15 @@ pub fn run(
     // it would after a take that ran.
     let mut resume: Option<String> = None;
     for (i, t) in plan.takes.iter().enumerate() {
-        let dir = root.join(format!("{:02}-{}", i + 1, slug(&t.title)));
+        let dir = take_dir(&root, i, t);
         dirs.push(dir.clone());
         let hash = take_hash(plan, i, &base, opts);
         let name = format!("take {}/{n} \"{}\"", i + 1, t.title);
-        if cacheable && !forced[i] {
-            let end_url = fs::read_to_string(dir.join(END_URL));
-            if let (Some(take), Ok(url)) = (Take::load(&dir, &hash), end_url) {
-                let _ = writeln!(out, "{} {name}: cached ({:.1}s)", c.green("ok"), take.len);
-                done.push(Some(take));
-                resume = Some(url);
-                continue;
-            }
+        if let Decision::Cached(take, url) = decide(cacheable, forced[i], saved(&dir, &hash)) {
+            let _ = writeln!(out, "{} {name}: cached ({:.1}s)", c.green("ok"), take.len);
+            done.push(Some(take));
+            resume = Some(url);
+            continue;
         }
         if let Some(url) = resume.take() {
             session.navigate(&url, opts.default_timeout_ms)?;
@@ -637,6 +764,140 @@ mod tests {
         assert!(plan(&steps).unwrap().is_some());
         let steps = parse_script("record a.mp4\nrecord b.mp4 takes\nstop", 1000).unwrap();
         assert!(plan(&steps).is_err());
+    }
+
+    fn fresh() -> Saved {
+        let take = Take {
+            dir: PathBuf::from("t"),
+            entries: Vec::new(),
+            len: 1.0,
+            cues: Vec::new(),
+            chapters: Vec::new(),
+        };
+        Saved::Fresh(take, "https://a.test/".into())
+    }
+
+    fn why(d: Decision) -> Option<Why> {
+        match d {
+            Decision::Record(w) => Some(w),
+            Decision::Cached(..) => None,
+        }
+    }
+
+    #[test]
+    fn a_saved_take_with_the_same_hash_is_cached() {
+        match decide(true, false, fresh()) {
+            Decision::Cached(take, url) => {
+                assert_eq!((take.len, url.as_str()), (1.0, "https://a.test/"))
+            }
+            Decision::Record(w) => panic!("recorded: {w:?}"),
+        }
+    }
+
+    #[test]
+    fn a_changed_or_missing_take_records() {
+        assert_eq!(why(decide(true, false, Saved::Stale)), Some(Why::Changed));
+        assert_eq!(why(decide(true, false, Saved::Missing)), Some(Why::New));
+    }
+
+    #[test]
+    fn retake_forces_a_cached_take() {
+        assert_eq!(why(decide(true, true, fresh())), Some(Why::Forced));
+        assert_eq!(why(decide(true, true, Saved::Stale)), Some(Why::Forced));
+    }
+
+    #[test]
+    fn nothing_is_cached_when_the_run_disables_the_cache() {
+        let mut opts = crate::cli::test_options();
+        assert!(cacheable(&opts));
+        opts.dry_run = true;
+        assert!(!cacheable(&opts));
+        opts.dry_run = false;
+        opts.tts_refresh = true;
+        assert!(!cacheable(&opts));
+        opts.tts_refresh = false;
+        opts.frames = Some("frames".into());
+        assert!(!cacheable(&opts));
+        assert_eq!(why(decide(false, false, fresh())), Some(Why::NoCache));
+        assert_eq!(why(decide(false, true, fresh())), Some(Why::NoCache));
+    }
+
+    #[test]
+    fn the_baseline_follows_viewport_and_emulate_before_record() {
+        let steps = parse_script(
+            "emulate touch on\nviewport 800 600\nrecord out.mp4 takes\nscene A\ngoto https://a.test\nstop",
+            1000,
+        )
+        .unwrap();
+        let p = plan(&steps).unwrap().unwrap();
+        let base = p.baseline(Some((1, 1))).unwrap();
+        assert_eq!(
+            base,
+            Baseline::new(Some((800, 600)), vec![Emulation::Touch(true)])
+        );
+        // No viewport step: a session's saved one stands.
+        let steps = parse_script(
+            "record out.mp4 takes\nscene A\ngoto https://a.test\nstop",
+            1000,
+        )
+        .unwrap();
+        let p = plan(&steps).unwrap().unwrap();
+        assert_eq!(
+            p.baseline(Some((1, 1))).unwrap(),
+            Baseline::new(Some((1, 1)), Vec::new())
+        );
+    }
+
+    #[test]
+    fn preview_reports_what_a_run_would_decide() {
+        let dir = std::env::temp_dir().join(format!("wd-plan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let script = format!(
+            "viewport 640 360\nrecord {}/out.mp4 takes\n\
+             scene One\ngoto https://a.test\nscene Two\ngoto https://b.test\nstop",
+            dir.display()
+        );
+        let steps = parse_script(&script, 1000).unwrap();
+        let p = plan(&steps).unwrap().unwrap();
+        let mut opts = crate::cli::test_options();
+        let show = |opts: &CliOptions| {
+            let mut out = Vec::new();
+            preview(&p, opts, None, &mut out, &Colour::new(false)).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(
+            show(&opts),
+            "ok take 1/2 \"One\": record (new)\nok take 2/2 \"Two\": record (new)\n"
+        );
+
+        // Save take One under its hash, and take Two under a stale one.
+        let base = p.baseline(None).unwrap();
+        let root = takes_root(&p).unwrap();
+        for (i, hash) in [(0, take_hash(&p, 0, &base, &opts)), (1, "old".to_string())] {
+            let d = take_dir(&root, i, &p.takes[i]);
+            fs::create_dir_all(&d).unwrap();
+            let frame = d.join("0.png");
+            fs::write(&frame, b"x").unwrap();
+            let take = Take {
+                dir: d.clone(),
+                entries: vec![("0.png".into(), 1.0)],
+                len: 1.0,
+                cues: Vec::new(),
+                chapters: Vec::new(),
+            };
+            take.save(&hash).unwrap();
+            fs::write(d.join(END_URL), "https://a.test/").unwrap();
+        }
+        assert_eq!(
+            show(&opts),
+            "ok take 1/2 \"One\": cached\nok take 2/2 \"Two\": record (changed)\n"
+        );
+        opts.retake = vec!["1".into()];
+        assert_eq!(
+            show(&opts),
+            "ok take 1/2 \"One\": record (forced)\nok take 2/2 \"Two\": record (changed)\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

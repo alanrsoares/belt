@@ -78,6 +78,7 @@ across separate CLI invocations).
 | `--dry-run`                  | Skip `record` steps and speech, to check a script fast.       |
 | `--retake <take>`           | Record a cached take again (number, title or `all`).          |
 | `--retakes <n>`             | Try a failed take up to n times (default 1).                  |
+| `--plan`                    | With takes, print per take `cached` or `record`, then exit.   |
 | `--frames <dir>`             | Save a PNG at each caption; with `--dry-run`, a contact sheet. |
 | `--init-script <file>`       | Run the JavaScript in every new document (repeatable).        |
 | `--narrate`                  | Speak captions while recording.                               |

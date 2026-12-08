@@ -42,6 +42,8 @@ pub struct CliOptions {
     pub retake: Vec<String>,
     /// How many times a failed take is tried again in the same run.
     pub retakes: usize,
+    /// `--plan`: print which takes would record, without recording.
+    pub plan: bool,
 }
 
 pub enum Action {
@@ -53,6 +55,15 @@ pub enum Action {
 }
 
 use local_common::{split_flag, ArgCursor};
+
+/// Default options, for tests of what a run does with them.
+#[cfg(test)]
+pub(crate) fn test_options() -> CliOptions {
+    match parse_args(&["about:blank".to_string()]) {
+        Ok(Action::Run(opts)) => *opts,
+        _ => panic!("default options parse"),
+    }
+}
 
 pub fn parse_args(args: &[String]) -> Result<Action, String> {
     parse(args.to_vec())
@@ -82,6 +93,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
     let mut frames = None;
     let mut retake = Vec::new();
     let mut retakes = 1;
+    let mut plan = false;
 
     let mut step_tokens = Vec::new();
     let mut has_args = false;
@@ -177,6 +189,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
                     .ok()
                     .and_then(|n| n.parse().ok())
                     .ok_or("--retakes requires a number")?;
+            }
+            "--plan" => {
+                plan = true;
             }
             "--frames" => {
                 frames = Some(
@@ -279,6 +294,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
         frames,
         retake,
         retakes,
+        plan,
     })))
 }
 
@@ -391,6 +407,8 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         --retake <take>         With 'record <path> takes': record this take again although
                                 cached (its number, its scene title, or all; repeatable)
         --retakes <n>           Times a failed take is tried again in the run (default 1)
+        --plan                  With 'record <path> takes': print per take whether it would be
+                                cached or recorded, then exit; records and speaks nothing
         --frames <dir>          Save a PNG at each caption as it shows, zoom included: with
                                 --dry-run, a contact sheet of the video without recording
         --init-script <file>    Run the JavaScript in every new document, before the page's

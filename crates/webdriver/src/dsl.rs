@@ -1566,6 +1566,7 @@ pub(crate) const RUN_FLAGS: &[&str] = &[
     "--dry-run",
     "--retake",
     "--retakes",
+    "--plan",
     "--frames",
     "--init-script",
     "-v",

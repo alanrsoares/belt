@@ -351,6 +351,17 @@ pub struct Baseline {
     emulations: Vec<Emulation>,
 }
 
+impl Baseline {
+    /// The baseline after a script sets `viewport` and `emulations`, without
+    /// a browser to hold them.
+    pub fn new(viewport: Option<(u32, u32)>, emulations: Vec<Emulation>) -> Self {
+        Self {
+            viewport,
+            emulations,
+        }
+    }
+}
+
 /// Queued storage changes installed for the next document: the init
 /// script's id, and the mark the document sets once it has run them.
 struct Seed {
