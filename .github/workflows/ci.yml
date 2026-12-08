@@ -42,7 +42,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-machete,actionlint
+          tool: cargo-machete
       - name: Rustdoc
         run: cargo doc --workspace --no-deps --locked
         env:
@@ -50,7 +50,9 @@ jobs:
       - name: Unused dependencies
         run: cargo machete
       - name: Lint workflows
-        run: actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
+          ./actionlint -color
 
   docs:
     runs-on: ubuntu-latest
