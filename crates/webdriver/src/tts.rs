@@ -10,6 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 /// yappr's headless server, which speaks the `ElevenLabs` API with Kokoro.
 const YAPPR_URL: &str = "http://localhost:8000";
@@ -27,6 +28,11 @@ const PARALLEL: usize = 4;
 /// `ElevenLabs`' smaller plans allow 2 requests at once; more get a 429.
 /// `$ELEVENLABS_CONCURRENCY` raises it for a bigger plan.
 const ELEVENLABS_PARALLEL: usize = 2;
+/// The cache keeps the clips used most recently up to this size. A clip
+/// this run used is never pruned, however big the run.
+const CACHE_CAP_BYTES: u64 = 64 * 1024 * 1024;
+/// A part file this old was left by a run that died mid-synthesis.
+const STALE_PART: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tts {
@@ -115,6 +121,7 @@ impl Tts {
                 .map_err(|e| e.to_string())
                 .and_then(|b| wav_secs(&b))
             {
+                touch(&path);
                 return Ok(Clip { path, secs });
             }
         }
@@ -166,6 +173,8 @@ impl Tts {
     /// A failed clip does not stop the others, so one run caches every clip
     /// it can and the next run asks only for the rest.
     pub fn warm(&self, texts: &[String], refresh: bool) -> Result<(), String> {
+        // Slack for coarse file times: a clip touched below still counts as used.
+        let started = SystemTime::now() - Duration::from_secs(2);
         let mut unique: Vec<&String> = texts.iter().filter(|t| !t.is_empty()).collect();
         unique.sort();
         unique.dedup();
@@ -185,6 +194,9 @@ impl Tts {
                     }
                 }
             });
+        }
+        if let Ok(dir) = cache_dir() {
+            prune(&dir, CACHE_CAP_BYTES, started);
         }
         match errors.len() {
             0 => Ok(()),
@@ -217,6 +229,47 @@ impl Tts {
             Tts::ElevenLabs { url, voice, model } => {
                 format!("elevenlabs\0{url}\0{voice}\0{model}\0{text}")
             }
+        }
+    }
+}
+
+/// Mark a cached clip as used now, so pruning keeps it.
+fn touch(path: &Path) {
+    let _ = fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.set_modified(SystemTime::now()));
+}
+
+/// Delete the least recently used clips until the cache fits in `cap`
+/// bytes, but never one used since `keep_since`. Part files a dead run left
+/// go too. Best effort: a file another run removed first is skipped.
+fn prune(dir: &Path, cap: u64, keep_since: SystemTime) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut clips = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        let modified = meta.modified().unwrap_or(now);
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".part.wav") {
+            if now.duration_since(modified).unwrap_or_default() > STALE_PART {
+                let _ = fs::remove_file(&path);
+            }
+        } else if name.ends_with(".wav") {
+            clips.push((modified, meta.len(), path));
+        }
+    }
+    clips.sort_by_key(|c| std::cmp::Reverse(c.0));
+    let mut total = 0u64;
+    for (modified, len, path) in clips {
+        total = total.saturating_add(len);
+        if total > cap && modified < keep_since {
+            let _ = fs::remove_file(&path);
         }
     }
 }
@@ -261,9 +314,13 @@ fn run_command(argv: &[String], text: &str, out: &Path) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("failed to run '{prog}': {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(text.as_bytes())
-            .map_err(|e| format!("failed to write to '{prog}': {e}"))?;
+        // A command that ignores stdin may exit first; its status decides.
+        match stdin.write_all(text.as_bytes()) {
+            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+                return Err(format!("failed to write to '{prog}': {e}"));
+            }
+            _ => {}
+        }
     }
     let o = child
         .wait_with_output()
@@ -431,6 +488,46 @@ mod tests {
         b.extend(declared.to_le_bytes());
         b.extend(vec![0; data as usize]);
         b
+    }
+
+    #[test]
+    fn prune_drops_the_oldest_clips_past_the_cap() {
+        let dir = std::env::temp_dir().join(format!("belt-tts-prune-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let now = SystemTime::now();
+        let ago = |secs: u64| now - Duration::from_secs(secs);
+        let file = |name: &str, at: SystemTime| {
+            let path = dir.join(name);
+            fs::write(&path, [0u8; 10]).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        file("new.wav", ago(10));
+        file("mid.wav", ago(100));
+        file("old.wav", ago(1_000));
+        file("older.wav", ago(5_000));
+        file("1.part.wav", ago(3 * 24 * 60 * 60));
+        file("2.part.wav", ago(10));
+        let left = || {
+            let mut names: Vec<String> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        // 20 bytes fit the two newest; a live part file stays.
+        prune(&dir, 20, ago(50));
+        assert_eq!(left(), ["2.part.wav", "mid.wav", "new.wav"]);
+        // Clips this run used stay even past the cap.
+        prune(&dir, 5, ago(150));
+        assert_eq!(left(), ["2.part.wav", "mid.wav", "new.wav"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -5,6 +5,7 @@ pub mod cdp;
 pub mod cli;
 pub mod dsl;
 pub mod locator;
+pub mod network;
 pub mod record;
 mod takes;
 pub mod tts;
@@ -374,6 +375,7 @@ fn run_step(
             | Step::Reload { .. }
             | Step::Scene { .. }
             | Step::Storage(_)
+            | Step::Mock(_)
             | Step::Setup(_)
     ) {
         session.play_scene_here()?;
@@ -438,12 +440,16 @@ fn run_step(
         Step::Record {
             path: Some(path),
             crf,
+            music,
         } => {
-            session.start_recording(path, *crf)?;
-            let note = match crf {
-                Some(n) => format!("recording to {path} crf {n}"),
-                None => format!("recording to {path}"),
-            };
+            session.start_recording(path, *crf, music.as_deref())?;
+            let mut note = format!("recording to {path}");
+            if let Some(n) = crf {
+                note.push_str(&format!(" crf {n}"));
+            }
+            if let Some(m) = music {
+                note.push_str(&format!(" music {m}"));
+            }
             Outcome::with(note)
         }
         Step::Record { path: None, .. } => recording_outcome(&session.stop_recording()?, c),
@@ -761,6 +767,38 @@ fn run_step(
         Step::Emulate(emulation) => {
             session.emulate(emulation)?;
             Outcome::ok()
+        }
+        Step::Tabs => {
+            let _ = writeln!(out, "{}", session.tabs()?);
+            Outcome::ok()
+        }
+        Step::Tab { pick, timeout_ms } => {
+            Outcome::with(session.switch_tab(pick, *timeout_ms, &opts.init_scripts)?)
+        }
+        Step::Requests { filter } => {
+            // Events since the last command are still unread on the socket.
+            session.drain_events()?;
+            let _ = writeln!(out, "{}", session.net_log().render(filter.as_deref()));
+            Outcome::ok()
+        }
+        Step::Har { path } => {
+            session.drain_events()?;
+            let n = session.net_log().write_har(path)?;
+            Outcome::with(format!("{n} requests to {}", linked(c, path)))
+        }
+        Step::Mock(None) => {
+            session.clear_mocks()?;
+            Outcome::with("mocks cleared")
+        }
+        Step::Mock(Some(mock)) => {
+            let pattern = mock.pattern.clone();
+            let abort = matches!(mock.action, network::MockAction::Abort);
+            let mime = session.add_mock(mock.clone())?;
+            Outcome::with(if abort {
+                format!("{pattern}: fails")
+            } else {
+                format!("{pattern}: {mime}")
+            })
         }
         Step::Html { path } => match path {
             Some(p) => {

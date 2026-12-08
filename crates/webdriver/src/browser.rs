@@ -381,7 +381,7 @@ fn dir_size(path: &Path) -> u64 {
     total
 }
 
-fn http_request(port: u16, method: &str, path: &str) -> Result<String, String> {
+pub(crate) fn http_request(port: u16, method: &str, path: &str) -> Result<String, String> {
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .map_err(|e| format!("failed to connect to 127.0.0.1:{port}: {e}"))?;
     stream
