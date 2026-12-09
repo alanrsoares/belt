@@ -92,23 +92,33 @@ claude mcp add belt -- belt mcp
 
 ### Token use: `webdriver` vs Claude in Chrome
 
-We ran the same 7 browser tasks with two setups. In arm A, the agent calls `belt webdriver` through Bash, with the webdriver skill loaded. In arm B, the agent uses Claude in Chrome (`claude --chrome`).
+We ran the same 7 browser tasks in three setups:
+
+- **CLI:** the agent calls `belt webdriver` through Bash, with the webdriver skill loaded.
+- **MCP:** the agent uses the `browser_*` tools of `belt mcp`.
+- **Chrome:** the agent uses Claude in Chrome (`claude --chrome`).
+
 The counts are API tokens from `claude -p`: input, cache and output combined. Each figure is the median of 5 runs on Sonnet 5.5 (2026-12-10).
 
-| Task | webdriver | Claude in Chrome | Ratio | Turns (A / B) | Passed (A / B) |
+| Task | CLI | MCP | Chrome | Turns (CLI / MCP / Chrome) | Passed (CLI / MCP / Chrome) |
 | :--- | ---: | ---: | ---: | :---: | :---: |
-| Read a long article | 22.7k | 48.8k | 2.2× | 2 / 4 | 5/5 / 5/5 |
-| Log in, read the title | 42.2k | 117.3k | 2.8× | 4 / 8 | 4/5 / 5/5 |
-| Extract a 30-row table | 32.3k | 47.3k | 1.5× | 3 / 4 | 5/5 / 5/5 |
-| Fill select, checkbox, radio | 53.7k | 117.6k | 2.2× | 5 / 9 | 5/5 / 5/5 |
-| Click link 250 of 300 | 20.7k | 137.6k | 6.6× | 2 / 12 | 5/5 / 5/5 |
-| 3-page click-through | 31.4k | 195.3k | 6.2× | 3 / 15 | 5/5 / 5/5 |
-| Infinite scroll to the end | 55.3k | 81.7k | 1.5× | 5 / 6 | 5/5 / 0/5 |
-| **Total** | **258k** | **745k** | **2.9×** | | |
+| Read a long article | 21.0k | 12.6k | 48.8k | 2 / 3 / 4 | 5 / 5 / 5 |
+| Log in, read the title | 42.5k | 28.7k | 117.3k | 4 / 10 / 8 | 5 / 5 / 5 |
+| Extract a 30-row table | 32.4k | 11.0k | 47.3k | 3 / 3 / 4 | 5 / 5 / 5 |
+| Fill select, checkbox, radio | 31.7k | 77.2k | 117.6k | 3 / 20 / 9 | 5 / 5 / 5 |
+| Click link 250 of 300 | 20.8k | 16.2k | 137.6k | 2 / 5 / 12 | 5 / 5 / 5 |
+| 3-page click-through | 31.8k | 28.0k | 195.3k | 3 / 9 / 15 | 5 / 5 / 5 |
+| Infinite scroll to the end | 32.1k | 43.9k | 81.7k | 3 / 20 / 6 | 5 / 5 / 0 |
+| **Total** | **212k** | **218k** | **746k** | | |
 
-For a session that does no browser work, the fixed cost is 10.2k tokens with webdriver and 15.2k with Claude in Chrome.
-One `webdriver` command can chain many steps, so multi-step tasks take fewer turns. Claude in Chrome takes one turn per action.
-In this run, the per-task dollar cost was about equal. The harness started each session in a new directory, so the skill text was written to the prompt cache again on every run.
+Claude in Chrome used 3.5 times the tokens of the CLI, and it failed every infinite-scroll run.
+For a session that does no browser work, the fixed cost is 5.1k tokens with MCP, 10.3k with the CLI (the skill text is most of the difference), and 15.2k with Chrome.
+
+- **CLI:** one `webdriver` command can chain many steps, so it needs few turns. Each new command starts a new browser.
+- **MCP:** this used the fewest tokens on simple reads and clicks. It has no tool for selects, checkboxes or scrolling, so those tasks took about 20 turns.
+- **Chrome:** it takes one turn per action.
+
+The Chrome figures come from an earlier run of the same harness.
 To reproduce the run, see [`bench/README.md`](bench/README.md).
 
 ### `belt update`
