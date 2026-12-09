@@ -1194,12 +1194,23 @@ mod tests {
             )
             .unwrap();
 
+            // Read a whole masked client frame. A request over 125 bytes has a
+            // 16-bit length; leaving it unread resets the socket on Windows and macOS.
+            let read_frame = |sock: &mut std::net::TcpStream| {
+                let mut hdr = [0u8; 2];
+                sock.read_exact(&mut hdr).unwrap();
+                let mut len = (hdr[1] & 0x7f) as usize;
+                if len == 126 {
+                    let mut ext = [0u8; 2];
+                    sock.read_exact(&mut ext).unwrap();
+                    len = u16::from_be_bytes(ext) as usize;
+                }
+                let mut body = vec![0u8; 4 + len];
+                sock.read_exact(&mut body).unwrap();
+            };
+
             // Read first CDP request (id=1, failing eval)
-            let mut hdr = [0u8; 2];
-            sock.read_exact(&mut hdr).unwrap();
-            let len = (hdr[1] & 0x7f) as usize;
-            let mut body = vec![0u8; 4 + len];
-            sock.read_exact(&mut body).unwrap();
+            read_frame(&mut sock);
 
             let err_reply = br#"{"id":1,"error":{"message":"synthetic failure"}}"#;
             let mut frame = vec![0x81, u8::try_from(err_reply.len()).unwrap()];
@@ -1207,10 +1218,7 @@ mod tests {
             sock.write_all(&frame).unwrap();
 
             // Read second CDP request (id=2, succeeding eval)
-            sock.read_exact(&mut hdr).unwrap();
-            let len2 = (hdr[1] & 0x7f) as usize;
-            let mut body2 = vec![0u8; 4 + len2];
-            sock.read_exact(&mut body2).unwrap();
+            read_frame(&mut sock);
 
             let ok_reply = br#"{"id":2,"result":{"result":{"value":42}}}"#;
             let mut frame2 = vec![0x81, u8::try_from(ok_reply.len()).unwrap()];
