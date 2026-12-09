@@ -13,6 +13,8 @@ export type Task = {
   armD?: (base: string) => string[][];
   /** Text that must appear in the joined results for the task to count as done. */
   expect: string;
+  /** Agentic bench: every value must appear in the reply's `ANSWER:` line. Default: `[expect]`. */
+  answer?: string[];
   /** Skipped unless `--include-slow` is passed (can block for a long time). */
   slow?: boolean;
 };
@@ -66,6 +68,7 @@ export const tasks: Task[] = [
       ],
     ],
     expect: "row-30",
+    answer: ["row-30", "1395"],
   },
   {
     id: "t4-form",

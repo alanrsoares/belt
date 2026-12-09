@@ -92,6 +92,8 @@ type Run = {
   arm: string;
   run: number;
   ok: boolean;
+  /** False when the session gave no usage (crash, timeout): left out of medians. */
+  measured: boolean;
   input: number;
   cacheWrite: number;
   cacheRead: number;
@@ -119,7 +121,7 @@ const runOnce = async (task: Task, arm: string, n: number): Promise<Run> => {
   clearTimeout(timer);
 
   const blank: Run = {
-    task: task.id, arm, run: n, ok: false, input: 0, cacheWrite: 0, cacheRead: 0, output: 0,
+    task: task.id, arm, run: n, ok: false, measured: false, input: 0, cacheWrite: 0, cacheRead: 0, output: 0,
     total: 0, costUsd: 0, turns: 0, ms: 0, note: "",
   };
   let res: {
@@ -142,10 +144,13 @@ const runOnce = async (task: Task, arm: string, n: number): Promise<Run> => {
   const cacheRead = mu.length ? sum((m) => m.cacheReadInputTokens) : (u.cache_read_input_tokens ?? 0);
   const output = mu.length ? sum((m) => m.outputTokens) : (u.output_tokens ?? 0);
   const answer = res.result ?? "";
-  const ok = answer.includes(task.expect);
+  // Check the final `ANSWER:` line only, so a marker elsewhere in the reply does not pass.
+  const line = answer.match(/ANSWER:(.*)$/gm)?.at(-1) ?? "";
+  const ok = (task.answer ?? [task.expect]).every((v) => line.includes(v));
   return {
     ...blank,
     ok,
+    measured: res.usage !== undefined || mu.length > 0,
     input, cacheWrite, cacheRead, output,
     total: input + cacheWrite + cacheRead + output,
     costUsd: res.total_cost_usd ?? 0,
@@ -181,13 +186,14 @@ for (const task of selected) {
 }
 
 console.log("\nmedians");
-console.log("task".padEnd(12), "arm", "pass", "total".padStart(8), "uncached".padStart(9), "output".padStart(7), "turns", "cost $".padStart(8), "sec");
+console.log("task".padEnd(12), "arm", "pass", "n=measured", "total".padStart(8), "uncached".padStart(9), "output".padStart(7), "turns", "cost $".padStart(8), "sec");
 for (const task of selected) {
   for (const arm of arms) {
     const rs = all.filter((r) => r.task === task.id && r.arm === arm);
-    const m = (f: (r: Run) => number): number => median(rs.map(f));
+    const m = (f: (r: Run) => number): number => median(rs.filter((r) => r.measured).map(f));
     console.log(
       task.id.padEnd(12), arm.padEnd(3), `${rs.filter((r) => r.ok).length}/${rs.length}`.padEnd(4),
+      `n=${rs.filter((r) => r.measured).length}`,
       String(m((r) => r.total)).padStart(8), String(m((r) => r.input + r.cacheWrite)).padStart(9),
       String(m((r) => r.output)).padStart(7), String(m((r) => r.turns)).padStart(5),
       m((r) => r.costUsd).toFixed(4).padStart(8), String(Math.round(m((r) => r.ms) / 1000)),
