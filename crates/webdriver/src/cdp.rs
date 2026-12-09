@@ -301,6 +301,10 @@ fn ax_reading_order(nodes: &[JsonValue]) -> Vec<&JsonValue> {
     out
 }
 
+/// Start of the error for a `ref=` not in the map. Only `snapshot` and `find`
+/// add refs, so waiting cannot fix it: retry loops fail at once on it.
+const UNKNOWN_REF: &str = "unknown reference";
+
 /// Longest page text `text` returns, in UTF-16 units.
 const TEXT_LIMIT: usize = 20_000;
 
@@ -1839,6 +1843,7 @@ impl CdpSession {
         loop {
             let reason = match self.probe(spec, need_visible) {
                 Ok(Ok(object_id)) => return Ok(object_id),
+                Err(reason) if reason.starts_with(UNKNOWN_REF) => return Err(reason),
                 Ok(Err(reason)) | Err(reason) => reason,
             };
             if start.elapsed() >= timeout {
@@ -1930,7 +1935,7 @@ impl CdpSession {
 
     fn resolve_reference(&mut self, reference: &str) -> Result<Option<String>, String> {
         let backend_node_id = *self.refs.get(reference).ok_or_else(|| {
-            format!("unknown reference '{reference}' — run `snapshot` to refresh references")
+            format!("{UNKNOWN_REF} '{reference}' — refs last only within one command, `--repl` or `--session`; run `snapshot` or `find` first, or use a `role=`/`text=` locator")
         })?;
 
         let mut params = HashMap::new();
@@ -2779,6 +2784,7 @@ impl CdpSession {
         loop {
             let reason = match check(self) {
                 Ok(Ok(())) => return Ok(()),
+                Err(reason) if reason.starts_with(UNKNOWN_REF) => return Err(reason),
                 Ok(Err(reason)) | Err(reason) => reason,
             };
             if start.elapsed() >= Duration::from_millis(timeout_ms) {
