@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.14.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.13.0...webdriver-v0.14.0) (2026-12-09)
+
+
+### Features
+
+* **webdriver:** add include for reusable scripts ([#80](https://github.com/alanrsoares/belt/issues/80)) ([e646575](https://github.com/alanrsoares/belt/commit/e646575ebb2b8c2bc916c28752a18c7a2f003e88)), closes [#76](https://github.com/alanrsoares/belt/issues/76)
+
+
+### Bug Fixes
+
+* **webdriver:** allow eval redeclare, hint same role ([#75](https://github.com/alanrsoares/belt/issues/75)) ([290fafd](https://github.com/alanrsoares/belt/commit/290fafdd767ecf063e93291fe518ba4c5de791bc)), closes [#72](https://github.com/alanrsoares/belt/issues/72) [#73](https://github.com/alanrsoares/belt/issues/73) [#74](https://github.com/alanrsoares/belt/issues/74)
+
 ## [0.13.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.12.0...webdriver-v0.13.0) (2026-12-08)
 
 
