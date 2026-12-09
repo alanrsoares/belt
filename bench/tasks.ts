@@ -7,6 +7,8 @@ export type Task = {
   name: string;
   /** Each inner array is the argv of one `webdriver` call. */
   armA: (base: string) => string[][];
+  /** Natural-language task for the agentic bench (`agent.ts`). */
+  prompt: (base: string) => string;
   /** Calls for arm D (new verbs); falls back to `armA`. */
   armD?: (base: string) => string[][];
   /** Text that must appear in the joined results for the task to count as done. */
@@ -20,6 +22,7 @@ const T = ["-t", "10s"];
 export const tasks: Task[] = [
   {
     id: "t1-article",
+    prompt: (b) => `Open ${b}/article and report the exact text of the last paragraph of the article.`,
     name: "Read the main text of a long article",
     // No `text` verb yet: `html` is the only full-content read.
     armA: (b) => [[...T, `${b}/article`, "html"]],
@@ -28,6 +31,7 @@ export const tasks: Task[] = [
   },
   {
     id: "t2-login",
+    prompt: (b) => `Open ${b}/login, sign in with user "admin" and password "secret", then report the page title.`,
     name: "Log in, confirm the dashboard loaded",
     armA: (b) => [
       [
@@ -50,6 +54,7 @@ export const tasks: Task[] = [
   },
   {
     id: "t3-table",
+    prompt: (b) => `Open ${b}/table and extract the table. Report the ID of the last row and the sum of the Qty column.`,
     name: "Extract a 30-row table",
     // No structured read verb: `eval` with a JS expression.
     armA: (b) => [
@@ -64,6 +69,7 @@ export const tasks: Task[] = [
   },
   {
     id: "t4-form",
+    prompt: (b) => `Open ${b}/form. Choose country US, accept the terms, choose the Pro plan and submit. Report the exact text that appears after submit.`,
     name: "Fill a form with select, checkbox and radio",
     // No select/check verbs: `eval` sets the values.
     armA: (b) => [
@@ -83,6 +89,7 @@ export const tasks: Task[] = [
   },
   {
     id: "t5-nav300",
+    prompt: (b) => `Open ${b}/nav300, click the link "Link 250" and report the URL after the click.`,
     name: "Find and click 'Link 250' in a 300-link nav bar",
     // The snapshot cap is 200 nodes, so 'Link 250' should be missing from it.
     armD: (b) => [
@@ -97,6 +104,7 @@ export const tasks: Task[] = [
   },
   {
     id: "t6-dialog",
+    prompt: (b) => `Open ${b}/dialog, click "Show alert", dismiss the alert, and report the text that then appears on the page.`,
     name: "Click a button that opens an alert, then continue",
     // No dialog handling: an open alert blocks CDP evaluate (up to 60 s).
     armA: (b) => [
@@ -107,6 +115,7 @@ export const tasks: Task[] = [
   },
   {
     id: "t7-flow",
+    prompt: (b) => `Open ${b}/flow/1 and click "Next" until you reach the last step. Report the value shown on the last step.`,
     name: "Multi-page flow: 3 clicks, check the final value",
     armA: (b) => [
       [
@@ -126,6 +135,7 @@ export const tasks: Task[] = [
   },
   {
     id: "t8-scroll",
+    prompt: (b) => `Open ${b}/scroll. Scroll down until no more items load. Report the text of the last item.`,
     name: "Infinite scroll: load 3 more batches, read the last item",
     // No scroll verb: `eval` scrolls, `wait` lets the page append items.
     armA: (b) => {
