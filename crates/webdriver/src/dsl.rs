@@ -2804,6 +2804,11 @@ mod tests {
             parse_script("scene Intro fadeout", 1000).unwrap_err(),
             "line 1: 'scene' does not take 'fadeout' (quote an argument that has spaces)"
         );
+        // #74: an unquoted multi-word query names the cause, not a new verb.
+        assert_eq!(
+            parse_script("find Block actions", 1000).unwrap_err(),
+            "line 1: 'find' does not take 'actions' (quote an argument that has spaces)"
+        );
         assert!(parse_script("caption Hello world auto", 1000)
             .unwrap_err()
             .contains("'caption' does not take 'world'"));

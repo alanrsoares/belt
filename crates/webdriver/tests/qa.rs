@@ -250,3 +250,32 @@ fn storage_survives_a_failed_navigation_and_applies_once() {
     cdp.reload(10_000).unwrap();
     assert_eq!(eval(&mut cdp, "localStorage.getItem('k')"), "\"page\"");
 }
+
+#[test]
+fn eval_steps_can_redeclare_const_and_keep_completion_values() {
+    let Some((_b, mut cdp)) = launch() else {
+        return;
+    };
+    cdp.navigate("data:text/html,<h1>One</h1><h2>Two</h2>", 10_000)
+        .unwrap();
+    let step = |cdp: &mut webdriver::cdp::CdpSession, js: &str| {
+        cdp.evaluate_step(js).unwrap().to_json_string()
+    };
+    assert_eq!(
+        step(
+            &mut cdp,
+            "const c = document.querySelector('h1'); c.textContent"
+        ),
+        "\"One\""
+    );
+    assert_eq!(
+        step(
+            &mut cdp,
+            "const c = document.querySelector('h2'); c.textContent"
+        ),
+        "\"Two\""
+    );
+    // Top-level await and object literals still work.
+    assert_eq!(step(&mut cdp, "await Promise.resolve(7)"), "7");
+    assert_eq!(step(&mut cdp, "({a: 1})"), "{\"a\":1}");
+}
