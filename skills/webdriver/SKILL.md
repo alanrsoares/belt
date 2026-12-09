@@ -33,7 +33,7 @@ One line per step: `ok`, `ok <payload>`, `warn <detail>`, or `err <message>`. Ex
 | `text=Some label` | Innermost element containing the text |
 | `role=button:Save` | ARIA role and accessible name (`placeholder` names an unlabelled field) |
 | `sel=<css>` or bare CSS | CSS selector |
-| `ref=e7` | Handle from the last `snapshot` or `find` |
+| `ref=e7` | Handle from the last `snapshot` or `find` in the same command, `--repl` or `--session`. A new call has no refs: use `role=` or `text=` |
 | `a >> b` | `b` inside `a`: `role=alertdialog >> role=button:Delete`. Chains; not for `ref=` |
 
 Actions retry until the element is present and visible, up to `--timeout`, so skip `wait-for` before `click`. Of several matches, the first visible wins (`upload` takes the first, hidden or not). Input is real browser events, so React `onChange` fires.
