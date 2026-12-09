@@ -622,7 +622,7 @@ fn run_step(
             session.type_text(selector, &text, *clear, opts.default_timeout_ms)?;
             Outcome::ok()
         }
-        Step::Eval { expr } => Outcome::with(cap(&session.evaluate(expr)?.to_json_string())),
+        Step::Eval { expr } => Outcome::with(cap(&session.evaluate_step(expr)?.to_json_string())),
         Step::Snapshot { all } => {
             // One extra node tells a full page from one that just fits.
             let mut nodes = session.snapshot(*all, SNAPSHOT_NODE_LIMIT + 1)?;

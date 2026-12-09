@@ -64,7 +64,7 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 - `fill <loc> <text>` — Clear, then type.
 - `fill-env <loc> <VAR>` — Like `fill`, with the text read from environment variable `VAR`, so a password stays out of the script, the argument list and the output. An unset `VAR` is an error.
 - `type-env <loc> <VAR>` — Same, appending like `type`.
-- `eval <js_expr>` — Evaluate JavaScript and print the JSON result, cut at 20,000 characters.
+- `eval <js_expr>` — Evaluate JavaScript and print the JSON result, cut at 20,000 characters. Runs like the DevTools console: top-level `await` works, and a later `eval` may declare the same `const` or `let` again.
 - `url` — Print the current URL.
 - `title` — Print the page title.
 - `find <query>` — List interactive nodes whose name contains the text or whose role matches. The refs work with `click`.

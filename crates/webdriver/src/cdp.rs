@@ -1695,7 +1695,17 @@ impl CdpSession {
     }
 
     pub fn evaluate(&mut self, expression: &str) -> Result<JsonValue, String> {
-        let resp = self.raw_evaluate(expression, true)?;
+        self.evaluate_value(expression, false)
+    }
+
+    /// Evaluate a script's `eval` step in REPL mode, as the Chrome console
+    /// does: a later step may declare the same top-level `const` or `let`.
+    pub fn evaluate_step(&mut self, expression: &str) -> Result<JsonValue, String> {
+        self.evaluate_value(expression, true)
+    }
+
+    fn evaluate_value(&mut self, expression: &str, repl: bool) -> Result<JsonValue, String> {
+        let resp = self.raw_evaluate(expression, true, repl)?;
         Ok(resp
             .get("result")
             .and_then(|r| r.get("value"))
@@ -1706,7 +1716,7 @@ impl CdpSession {
     /// Evaluate and keep the result as a live JS handle, so actions operate on
     /// the element itself rather than re-running a selector for every step.
     fn evaluate_handle(&mut self, expression: &str) -> Result<Option<String>, String> {
-        let resp = self.raw_evaluate(expression, false)?;
+        let resp = self.raw_evaluate(expression, false, false)?;
         Ok(resp
             .get("result")
             .and_then(|r| r.get("objectId"))
@@ -1714,7 +1724,12 @@ impl CdpSession {
             .map(ToString::to_string))
     }
 
-    fn raw_evaluate(&mut self, expression: &str, by_value: bool) -> Result<JsonValue, String> {
+    fn raw_evaluate(
+        &mut self,
+        expression: &str,
+        by_value: bool,
+        repl: bool,
+    ) -> Result<JsonValue, String> {
         let mut params = HashMap::new();
         params.insert(
             "expression".to_string(),
@@ -1722,6 +1737,9 @@ impl CdpSession {
         );
         params.insert("returnByValue".to_string(), JsonValue::Bool(by_value));
         params.insert("awaitPromise".to_string(), JsonValue::Bool(true));
+        if repl {
+            params.insert("replMode".to_string(), JsonValue::Bool(true));
+        }
 
         if let Some(context_id) = self.target_context_id()? {
             params.insert(
@@ -1890,14 +1908,23 @@ impl CdpSession {
         let Ok(nodes) = self.snapshot(false, usize::MAX) else {
             return String::new();
         };
-        let picks: Vec<String> = suggest(spec, &nodes)
-            .into_iter()
-            .map(|n| format!("{} {} \"{}\"", n.reference, n.role, n.name))
-            .collect();
-        if picks.is_empty() {
+        let list = |picks: Vec<&SnapshotNode>| {
+            picks
+                .iter()
+                .map(|n| format!("{} {} \"{}\"", n.reference, n.role, n.name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let picks = suggest(spec, &nodes);
+        if !picks.is_empty() {
+            return format!("; did you mean {}", list(picks));
+        }
+        // No shared words (another locale, a renamed control): the role may still match.
+        let same = same_role(spec, &nodes);
+        if same.is_empty() {
             String::new()
         } else {
-            format!("; did you mean {}", picks.join(", "))
+            format!("; same role: {}", list(same))
         }
     }
 
@@ -3349,7 +3376,8 @@ fn throw_if_exception(resp: &JsonValue) -> Result<(), String> {
 /// any case) their name shares as whole words, then by the locator's role. Words come
 /// first: the wrong role with the right name is the usual miss (a
 /// `combobox` taken for a `button`). Only the last `>>` part counts.
-fn suggest<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
+/// The last part of a chained locator, and its role if it is `role=`.
+fn locator_tail(spec: &str) -> (&str, Option<String>) {
     let last = spec.rsplit(">>").next().unwrap_or(spec).trim();
     let role = last.strip_prefix("role=").map(|r| {
         r.split_once(':')
@@ -3357,6 +3385,19 @@ fn suggest<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
             .trim()
             .to_lowercase()
     });
+    (last, role)
+}
+
+/// Up to five snapshot nodes with the locator's role, in reading order.
+fn same_role<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
+    let (_, Some(role)) = locator_tail(spec) else {
+        return Vec::new();
+    };
+    nodes.iter().filter(|n| n.role == role).take(5).collect()
+}
+
+fn suggest<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
+    let (last, role) = locator_tail(spec);
     let text = last
         .strip_prefix("text=")
         .or_else(|| {
@@ -3537,6 +3578,29 @@ mod tests {
         assert_eq!(picks, ["e5", "e4"]);
         assert_eq!(refs("dialog >> text=save"), ["e2", "e3"]);
         assert!(refs("#go").is_empty());
+    }
+
+    #[test]
+    fn same_role_lists_nodes_when_no_word_is_shared() {
+        let node = |r: &str, role: &str, name: &str| SnapshotNode {
+            reference: r.into(),
+            role: role.into(),
+            name: name.into(),
+            backend_node_id: 0,
+        };
+        let nodes = [
+            node("e1", "link", "Home"),
+            node("e2", "button", "Choose and order columns"),
+            node("e3", "button", "Full width"),
+        ];
+        let spec = "role=button:Spalten auswählen und anordnen";
+        assert!(suggest(spec, &nodes).is_empty());
+        let refs: Vec<_> = same_role(spec, &nodes)
+            .iter()
+            .map(|n| n.reference.clone())
+            .collect();
+        assert_eq!(refs, ["e2", "e3"]);
+        assert!(same_role("text=Spalten", &nodes).is_empty());
     }
 
     #[test]

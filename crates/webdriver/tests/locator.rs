@@ -99,3 +99,27 @@ fn role_names_follow_chromes_order() {
     cdp.wait_for("role=button:{{RELEASE_DATE}}", 2_000).unwrap();
     cdp.wait_for("role=textbox:Find a variable", 2_000).unwrap();
 }
+
+/// #73: a miss with no shared words still names the buttons that are there.
+#[test]
+fn a_role_miss_lists_the_same_role() {
+    if find_browser(None).is_err() {
+        eprintln!("skipped: no Chromium-family browser found");
+        return;
+    }
+    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
+    cdp.navigate(
+        "data:text/html,<button>Choose and order columns</button><button>Full width</button>",
+        10_000,
+    )
+    .unwrap();
+    let err = cdp
+        .wait_for("role=button:Spalten auswählen und anordnen", 300)
+        .unwrap_err();
+    assert!(
+        err.contains(
+            r#"; same role: e1 button "Choose and order columns", e2 button "Full width""#
+        ),
+        "{err}"
+    );
+}
