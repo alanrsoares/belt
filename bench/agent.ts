@@ -1,6 +1,7 @@
 // Agentic bench: real `claude -p` sessions, real API token counts.
 // Arm A: webdriver CLI through Bash, with the webdriver skill in the system prompt.
 // Arm B: Claude in Chrome (`--chrome`), its MCP tools only.
+// Arm C: `belt mcp` (typed `browser_*` tools on a kept `webdriver --repl`).
 //
 // Usage: bun bench/agent.ts [--arms A,B] [--tasks t1-article,t2-login] [--runs 5]
 //                           [--model sonnet] [--base http://localhost:4173]
@@ -31,7 +32,14 @@ const root = resolve(import.meta.dir, "..");
 // Put the repo build first on PATH as `belt` and `belt-webdriver`, as the skill names them.
 const bin = mkdtempSync(join(tmpdir(), "belt-bench-bin-"));
 symlinkSync(join(root, "target/release/belt"), join(bin, "belt"));
-symlinkSync(join(root, "target/release/webdriver"), join(bin, "belt-webdriver"));
+symlinkSync(join(root, "target/release/belt-webdriver"), join(bin, "belt-webdriver"));
+console.log(Bun.spawnSync([join(bin, "belt"), "webdriver", "--version"]).stdout.toString().trim());
+
+const mcpConfig = join(bin, "mcp.json");
+writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { belt: { command: join(bin, "belt"), args: ["mcp"] } } }));
+
+const transcripts = join(dirname(out), "transcripts");
+mkdirSync(transcripts, { recursive: true });
 
 // One cwd for every run: the cwd is in the system prompt, so a new one per run
 // would break the prompt cache before the appended skill text.
@@ -53,14 +61,18 @@ const selected = [baseline, ...tasks]
 
 const suffix = "\nEnd your reply with one line: `ANSWER: <the value>`.";
 
+// Arm A's allow rule matches by prefix, so an env-var prefix (`PW=… belt …`) is blocked.
 const armArgs = (arm: string): string[] =>
   arm === "A"
     ? [
         "--no-chrome", "--tools", "Bash",
         "--allowedTools", "Bash(belt webdriver:*)", "Bash(belt-webdriver:*)",
-        "--append-system-prompt", `Use the webdriver CLI below for all browser work.\n\n${skill}`,
+        "--append-system-prompt",
+        `Use the webdriver CLI below for all browser work. Commands must start with \`belt webdriver\`: pass values inline, not through env vars.\n\n${skill}`,
       ]
-    : ["--chrome", "--tools", "", "--allowedTools", "mcp__claude-in-chrome__*"];
+    : arm === "C"
+      ? ["--no-chrome", "--tools", "", "--mcp-config", mcpConfig, "--allowedTools", "mcp__belt__*"]
+      : ["--chrome", "--tools", "", "--allowedTools", "mcp__claude-in-chrome__*"];
 
 // Strip the proxy (it compresses tool results) and user plugins/hooks.
 const env: Record<string, string | undefined> = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
@@ -95,11 +107,11 @@ const runOnce = async (task: Task, arm: string, n: number): Promise<Run> => {
   const proc = Bun.spawn(
     [
       "claude", "-p", task.prompt(base) + suffix,
-      "--model", model, "--max-turns", maxTurns, "--output-format", "json",
+      "--model", model, "--max-turns", maxTurns, "--output-format", "stream-json", "--verbose",
       "--setting-sources", "", "--strict-mcp-config",
       ...armArgs(arm),
     ],
-    { cwd, env, stdout: "pipe", stderr: "pipe" },
+    { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
   );
   const timer = setTimeout(() => proc.kill(), timeoutMs);
   const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
@@ -114,8 +126,10 @@ const runOnce = async (task: Task, arm: string, n: number): Promise<Run> => {
     result?: string; usage?: Usage; total_cost_usd?: number; num_turns?: number;
     duration_ms?: number; subtype?: string; modelUsage?: Record<string, { inputTokens?: number; outputTokens?: number; cacheReadInputTokens?: number; cacheCreationInputTokens?: number }>;
   };
+  writeFileSync(join(transcripts, `${task.id}-${arm}-${n}.jsonl`), stdout);
   try {
-    res = JSON.parse(stdout);
+    // The last stream-json line is the `result` event.
+    res = JSON.parse(stdout.trim().split("\n").at(-1) ?? "");
   } catch {
     return { ...blank, note: `no JSON (exit ${proc.exitCode}): ${(stderr || stdout).slice(0, 160)}` };
   }
