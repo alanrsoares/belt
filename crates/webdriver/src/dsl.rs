@@ -1,6 +1,7 @@
 //! DSL grammar and step representation for browser automation.
 
 use crate::network::{Mock, MockAction, MockBody};
+use std::path::{Path, PathBuf};
 
 /// A `storage` step.
 #[derive(Debug, Clone, PartialEq)]
@@ -423,7 +424,7 @@ pub type Vars = std::collections::BTreeMap<String, Vec<String>>;
 
 /// Parse a multi-line script string into DSL steps.
 pub fn parse_script(script: &str, default_timeout_ms: u64) -> Result<Vec<Step>, String> {
-    parse_lines(script, default_timeout_ms, None)
+    parse_lines(script, default_timeout_ms, None, None)
 }
 
 /// Parse a script template: `{{name}}` takes the one value of `name` inside any token, and a
@@ -437,11 +438,79 @@ pub fn parse_template(
     vars: &Vars,
 ) -> Result<Vec<Step>, String> {
     let mut used = std::collections::BTreeSet::new();
-    let steps = parse_lines(script, default_timeout_ms, Some((vars, &mut used)))?;
+    let steps = parse_lines(script, default_timeout_ms, Some((vars, &mut used)), None)?;
     if let Some(unused) = vars.keys().find(|name| !used.contains(name.as_str())) {
         return Err(format!("--var '{unused}' is not used by the script"));
     }
     Ok(steps)
+}
+
+/// Parse the script file at `path`, filled from `vars` as `parse_template` does when any are
+/// given. A line `include <file> [name=value ...]` splices in another script's steps, read from
+/// the including file's directory and filled from its own pairs by the same rules.
+pub fn parse_file(path: &Path, default_timeout_ms: u64, vars: &Vars) -> Result<Vec<Step>, String> {
+    parse_file_in(path, default_timeout_ms, vars, "--var", &mut Vec::new())
+}
+
+/// `parse_file`, with `stack` holding the files that include this one, to stop a cycle.
+fn parse_file_in(
+    path: &Path,
+    default_timeout_ms: u64,
+    vars: &Vars,
+    var_kind: &str,
+    stack: &mut Vec<PathBuf>,
+) -> Result<Vec<Step>, String> {
+    // The caller names the file: the run's `--file`, or the `include` line.
+    let read_err = |e: std::io::Error| format!("cannot read it: {e}");
+    let key = std::fs::canonicalize(path).map_err(read_err)?;
+    if let Some(at) = stack.iter().position(|p| *p == key) {
+        let name = |p: &PathBuf| {
+            p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        };
+        let chain: Vec<String> = stack[at..].iter().chain([&key]).map(name).collect();
+        return Err(format!("include cycle: {}", chain.join(" -> ")));
+    }
+    let script = std::fs::read_to_string(path).map_err(read_err)?;
+    let dir = path.parent().unwrap_or_else(|| Path::new(""));
+    let mut used = std::collections::BTreeSet::new();
+    // Without values a script is literal, as before templates: `{{x}}` stays text.
+    let fill = (!vars.is_empty()).then_some((vars, &mut used));
+    stack.push(key);
+    let steps = parse_lines(&script, default_timeout_ms, fill, Some((dir, &mut *stack)));
+    stack.pop();
+    let steps = steps?;
+    if let Some(unused) = vars.keys().find(|name| !used.contains(name.as_str())) {
+        return Err(format!("{var_kind} '{unused}' is not used by the script"));
+    }
+    Ok(steps)
+}
+
+/// The steps of `include <file> [name=value ...]`, its file read from `dir`.
+fn parse_include(
+    args: &[String],
+    default_timeout_ms: u64,
+    dir: &Path,
+    stack: &mut Vec<PathBuf>,
+) -> Result<Vec<Step>, String> {
+    let (file, pairs) = args
+        .split_first()
+        .filter(|(f, _)| !f.is_empty())
+        .ok_or("'include' requires a script file")?;
+    let mut vars = Vars::new();
+    for pair in pairs {
+        let (name, value) = pair
+            .split_once('=')
+            .ok_or_else(|| format!("include value '{pair}' is not name=value"))?;
+        vars.entry(name.to_string())
+            .or_default()
+            .push(value.to_string());
+    }
+    let path = dir.join(file);
+    parse_file_in(&path, default_timeout_ms, &vars, "include value", stack)
+        .map_err(|e| format!("{file}: {e}"))
 }
 
 /// Stands in for an escaped `\{{` while placeholders are filled. A
@@ -450,10 +519,14 @@ const LITERAL_BRACES: &str = "\u{E000}";
 
 type Fill<'a, 'b> = Option<(&'a Vars, &'b mut std::collections::BTreeSet<String>)>;
 
+/// Where `include` reads from, and the files that include this one.
+type Includes<'a> = Option<(&'a Path, &'a mut Vec<PathBuf>)>;
+
 fn parse_lines(
     script: &str,
     default_timeout_ms: u64,
     mut fill: Fill<'_, '_>,
+    mut includes: Includes<'_>,
 ) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
 
@@ -477,6 +550,14 @@ fn parse_lines(
                 }
             } else {
                 tokens = tokenize_line(trimmed)?;
+            }
+            if let (Some((dir, stack)), Some("include")) =
+                (includes.as_mut(), tokens.first().map(String::as_str))
+            {
+                // `parse_marked` already refuses a filled value at the start of a step.
+                if !filled.first().copied().unwrap_or(false) {
+                    return parse_include(&tokens[1..], default_timeout_ms, dir, stack);
+                }
             }
             parse_marked(&tokens, &filled, default_timeout_ms)
         })()
@@ -663,6 +744,9 @@ fn parse_marked(
         }
 
         match tok.as_str() {
+            "include" => {
+                return Err("'include' must start its own line in a script file".to_string());
+            }
             "goto" => {
                 idx += 1;
                 if idx >= tokens.len() {
@@ -1053,14 +1137,11 @@ fn parse_marked(
                         selector = Some(tokens[idx].clone());
                         idx += 1;
                     } else if !tokens[idx].starts_with('-')
-                        && (std::path::Path::new(&tokens[idx])
-                            .extension()
-                            .is_some_and(|e| {
-                                ["png", "jpg", "jpeg"]
-                                    .iter()
-                                    .any(|x| e.eq_ignore_ascii_case(x))
-                            })
-                            || !verb_at(idx))
+                        && (Path::new(&tokens[idx]).extension().is_some_and(|e| {
+                            ["png", "jpg", "jpeg"]
+                                .iter()
+                                .any(|x| e.eq_ignore_ascii_case(x))
+                        }) || !verb_at(idx))
                     {
                         path.clone_from(&tokens[idx]);
                         idx += 1;
@@ -1579,6 +1660,7 @@ fn is_url(s: &str) -> bool {
 }
 
 const VERBS: &[&str] = &[
+    "include",
     "goto",
     "viewport",
     "wait-for",
@@ -2794,6 +2876,106 @@ mod tests {
                 expr: "{{n}}".into()
             }]
         );
+    }
+
+    /// A fresh directory holding `files`, removed by the caller.
+    fn script_dir(tag: &str, files: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wd-include-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        for (name, body) in files {
+            std::fs::write(dir.join(name), body).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn include_splices_a_filled_script_from_the_including_dir() {
+        let dir = script_dir(
+            "splice",
+            &[
+                (
+                    "main.wd",
+                    "goto https://e.com\ninclude lib/login.wd user={{who}} 'pass=a b'\nurl",
+                ),
+                (
+                    "lib/login.wd",
+                    "include fill.wd sel=#user text={{user}}\nfill-env #pass {{pass}}",
+                ),
+                ("lib/fill.wd", "fill {{sel}} {{text}}"),
+            ],
+        );
+        let vars = Vars::from([("who".to_string(), vec!["ada".to_string()])]);
+        let steps = parse_file(&dir.join("main.wd"), 1000, &vars).unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                Step::Goto("https://e.com".into()),
+                Step::Type {
+                    selector: "#user".into(),
+                    text: "ada".into(),
+                    clear: true
+                },
+                Step::TypeEnv {
+                    selector: "#pass".into(),
+                    var: "a b".into(),
+                    clear: true
+                },
+                Step::Url,
+            ]
+        );
+        // Without values an included script is literal.
+        std::fs::write(dir.join("lib/fill.wd"), "eval '{{x}}'").unwrap();
+        std::fs::write(dir.join("main.wd"), "include lib/fill.wd").unwrap();
+        assert_eq!(
+            parse_file(&dir.join("main.wd"), 1000, &Vars::new()).unwrap(),
+            vec![Step::Eval {
+                expr: "{{x}}".into()
+            }]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn include_errors_name_the_file_line_and_cause() {
+        let dir = script_dir(
+            "errors",
+            &[
+                ("a.wd", "url\ninclude b.wd"),
+                ("b.wd", "include a.wd"),
+                ("bad.wd", "url\nclik h1"),
+                ("vars.wd", "fill #q {{q}}"),
+            ],
+        );
+        let err = |main: &str| {
+            std::fs::write(dir.join("main.wd"), main).unwrap();
+            parse_file(&dir.join("main.wd"), 1000, &Vars::new()).unwrap_err()
+        };
+        assert_eq!(
+            err("include a.wd"),
+            "line 1: a.wd: line 2: b.wd: line 1: a.wd: include cycle: a.wd -> b.wd -> a.wd"
+        );
+        assert_eq!(
+            err("url\ninclude bad.wd"),
+            "line 2: bad.wd: line 2: unknown verb 'clik': did you mean 'click'?"
+        );
+        assert!(err("include gone.wd").starts_with("line 1: gone.wd: cannot read it: "));
+        assert_eq!(
+            err("include vars.wd q=1 z=2"),
+            "line 1: vars.wd: include value 'z' is not used by the script"
+        );
+        assert_eq!(
+            err("include vars.wd q"),
+            "line 1: include value 'q' is not name=value"
+        );
+        assert_eq!(err("include"), "line 1: 'include' requires a script file");
+        assert_eq!(
+            err("url include vars.wd"),
+            "line 1: 'include' must start its own line in a script file"
+        );
+        // Only a script file has a directory to include from.
+        assert!(parse_script("include vars.wd", 1000).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

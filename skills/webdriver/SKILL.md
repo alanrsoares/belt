@@ -102,6 +102,7 @@ Actions retry until the element is present and visible, up to `--timeout`. When 
 - `requests [filter]` — Print every request since launch, or those whose URL contains the filter: status (`ERR` if it failed), method, URL, type, size, time, and `mocked`.
 - `har <path>` — Write the request log as HAR 1.2, without bodies, for DevTools or a HAR viewer.
 - `mock <url-pattern> [--status <n>] [--body <text> | --file <path>] [--type <mime>]` — Answer requests whose URL matches with this response (status 200 and an empty body by default), in this tab and any later one. The pattern spans the whole URL: `*` is any run, `?` one character, so start it with `*` (`*/api/users*`). The type comes from `--type`, the file's extension, or JSON-looking text. CORS headers allow any origin. `mock <pattern> --abort` fails the request instead; `mock clear` removes every mock. The newest matching mock wins.
+- `include <file> [name=value ...]` — `--file` only, own line. Splice in another script (shared login). Path is relative to the including file. Pairs fill it by `--var` rules; no pairs means literal. Cycles fail with the chain. Errors nest: `line 2: login.wd: line 3: …`.
 - `close` — End the run (useful in `--repl`).
 
 ## Options

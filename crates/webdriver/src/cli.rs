@@ -252,15 +252,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
     let mut steps = Vec::new();
 
     if let Some(file_path) = script_file {
-        let content = fs::read_to_string(&file_path)
-            .map_err(|e| format!("failed to read script file '{file_path}': {e}"))?;
-        // Without --var a script is literal, as before templates: `{{x}}` stays text.
-        let parsed = if vars.is_empty() {
-            dsl::parse_script(&content, default_timeout_ms)
-        } else {
-            dsl::parse_template(&content, default_timeout_ms, &vars)
-        }
-        .map_err(|e| format!("{file_path}: {e}"))?;
+        let parsed = dsl::parse_file(std::path::Path::new(&file_path), default_timeout_ms, &vars)
+            .map_err(|e| format!("{file_path}: {e}"))?;
         steps.extend(parsed);
     }
 
@@ -390,6 +383,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     requests [filter]              Print the request log: status, method, URL, type, size, time
     har <path>                     Write the request log as HAR 1.2 (no bodies)
     mock <pattern> [opts] | clear  Answer matching URLs: --status N, --body t | --file p, --type m, or --abort
+    include <file> [name=value]  In a --file script: splice in another script, filled from the pairs
     {}                          End the run (useful in --repl)
 
 {}
