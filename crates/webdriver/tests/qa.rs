@@ -35,6 +35,21 @@ fn expectations_wait_and_explain_a_miss() {
     let miss = cdp.expect_count("li", 3, 200).unwrap_err();
     assert!(miss.contains("found 2"), "{miss}");
     assert!(cdp.expect_count("ref=e1", 1, 200).is_err());
+    // An unknown ref fails at once: waiting cannot add it.
+    let start = std::time::Instant::now();
+    let stale = cdp.expect_text("ref=e99", "x", 5_000).unwrap_err();
+    assert!(stale.starts_with("unknown reference 'e99'"), "{stale}");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "{stale}"
+    );
+    let start = std::time::Instant::now();
+    let stale = cdp.click("ref=e99", 5_000).unwrap_err();
+    assert!(stale.starts_with("unknown reference 'e99'"), "{stale}");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "{stale}"
+    );
     // A hidden inner copy of the text does not hide the visible button.
     eval(
         &mut cdp,
