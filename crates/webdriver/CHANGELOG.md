@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.14.0...webdriver-v0.15.0) (2026-12-11)
+
+
+### Features
+
+* **bench:** compare webdriver, belt mcp, claude in chrome ([#82](https://github.com/alanrsoares/belt/issues/82)) ([7e893e7](https://github.com/alanrsoares/belt/commit/7e893e78eca787d4dcc1381364d990a20ce72417))
+
 ## [0.14.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.13.0...webdriver-v0.14.0) (2026-12-09)
 
 
