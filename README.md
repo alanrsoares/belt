@@ -92,36 +92,7 @@ claude mcp add belt -- belt mcp
 
 ### Token use: `webdriver` vs Claude in Chrome
 
-We ran the same 7 browser tasks in three setups:
-
-- **CLI:** the agent calls `belt webdriver` through Bash, with the webdriver skill loaded.
-- **MCP:** the agent uses the `browser_*` tools of `belt mcp`.
-- **Chrome:** the agent uses Claude in Chrome (`claude --chrome`).
-
-The counts are API tokens from `claude -p`: input, cache and output combined. Each figure is the median of 5 runs on Sonnet 5.5 (2026-12-10).
-
-| Task | CLI | MCP | Chrome | Turns (CLI / MCP / Chrome) | Passed (CLI / MCP / Chrome) |
-| :--- | ---: | ---: | ---: | :---: | :---: |
-| Read a long article | 21.0k | 12.6k | 48.8k | 2 / 3 / 4 | 5 / 0 / 5 |
-| Log in, read the title | 42.5k | 28.7k | 117.3k | 4 / 10 / 8 | 5 / 5 / 5 |
-| Extract a 30-row table | 32.4k | 11.0k | 47.3k | 3 / 3 / 4 | 5 / 5 / 5 |
-| Fill select, checkbox, radio | 31.7k | 77.2k | 117.6k | 3 / 20 / 9 | 5 / 5 / 5 |
-| Click link 250 of 300 | 20.8k | 16.2k | 137.6k | 2 / 5 / 12 | 5 / 5 / 5 |
-| 3-page click-through | 31.8k | 28.0k | 195.3k | 3 / 9 / 15 | 5 / 5 / 5 |
-| Infinite scroll to the end | 32.1k | 43.9k | 81.7k | 3 / 20 / 6 | 5 / 5 / 0 |
-| **Total** | **212k** | **218k** | **746k** | | |
-
-Claude in Chrome used 3.5 times the tokens of the CLI, and it failed every infinite-scroll run.
-MCP failed every article run: its answer named paragraph 40, not the last paragraph.
-For a session that does no browser work, the fixed cost is 5.1k tokens with MCP, 10.3k with the CLI (the skill text is most of the difference), and 15.2k with Chrome.
-
-- **CLI:** one `webdriver` command can chain many steps, so it needs few turns. Each new command starts a new browser.
-- **MCP:** this used the fewest tokens on simple reads and clicks. It has no tool for selects, checkboxes or scrolling, so those tasks took about 20 turns.
-- **Chrome:** it takes one turn per action.
-
-A run passes when its final `ANSWER:` line holds the expected values (the table task needs both the row ID and the Qty sum).
-The Chrome figures come from an earlier run that checked only that the expected text appeared somewhere in the reply, so its pass counts are less strict.
-To reproduce the run, see [`bench/README.md`](bench/README.md).
+On the same 7 browser tasks, the `belt webdriver` CLI used about 212k tokens and `belt mcp` about 218k. Claude in Chrome used 746k, and failed every infinite-scroll run. Medians of 5 runs on Sonnet 5.5. See the [full results](https://alanrsoares.github.io/belt/guides/webdriver-benchmarks/) or [`bench/README.md`](bench/README.md) to rerun them.
 
 ### `belt update`
 
