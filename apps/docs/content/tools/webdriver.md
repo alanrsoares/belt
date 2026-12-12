@@ -148,6 +148,12 @@ belt webdriver http://localhost:3000 \
 
 `record demo.mp4 music bed.mp3` loops a music bed under the narration.
 
+## Benchmarks
+
+For the same seven browser tasks, the CLI used about 3.5 times fewer tokens
+than Claude in Chrome. See the [benchmarks guide](@/guides/webdriver-benchmarks.md)
+for the full results and how to rerun them.
+
 ## Agent skills
 
 ```sh
