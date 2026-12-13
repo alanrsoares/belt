@@ -228,12 +228,17 @@ impl WebSocketClient {
                 (0x2, _) => return Err("websocket binary messages are not supported".to_string()),
                 (other, _) => return Err(format!("unsupported websocket opcode 0x{other:02X}")),
             }
-            let start = message.len();
-            message.resize(start + len, 0);
-            self.read_exact(
-                &mut message[start..],
-                &format!("frame payload of {len} bytes"),
-            )?;
+            // Grow with the bytes that arrive, so a header that claims a huge
+            // length costs nothing until the peer actually sends it.
+            let got = (&mut self.reader)
+                .take(len as u64)
+                .read_to_end(&mut message)
+                .map_err(|e| format!("failed to read frame payload of {len} bytes: {e}"))?;
+            if got < len {
+                return Err(format!(
+                    "failed to read frame payload of {len} bytes: connection closed after {got}"
+                ));
+            }
 
             if fin {
                 return String::from_utf8(message)
@@ -492,6 +497,11 @@ mod tests {
             (&[0x82, 1, 0][..], "binary"),
             (&[0x83, 0][..], "unsupported websocket opcode 0x03"),
             (&[0x81, 2, 0xC3, 0x28][..], "invalid UTF-8"),
+            // Claims 200 MiB, sends 3 bytes: fails without allocating 200 MiB.
+            (
+                &[0x81, 127, 0, 0, 0, 0, 0x0C, 0x80, 0, 0, b'a', b'b', b'c'][..],
+                "connection closed after 3",
+            ),
             (
                 &[0x81, 127, 0, 0, 0, 0, 0x20, 0, 0, 0][..],
                 "exceeds maximum allowed",
