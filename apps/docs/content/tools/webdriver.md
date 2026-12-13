@@ -87,7 +87,7 @@ across separate CLI invocations).
 | `--frames <dir>`             | Save a PNG at each caption; with `--dry-run`, a contact sheet. |
 | `--init-script <file>`       | Run the JavaScript in every new document (repeatable).        |
 | `--narrate`                  | Speak captions while recording.                               |
-| `--tts <backend>`            | Narrate with say, espeak, yappr or elevenlabs.                |
+| `--tts <backend>`            | Narrate with say, espeak, [yappr](https://github.com/alanrsoares/yappr) or elevenlabs.|
 | `--tts-refresh`              | Make the run's speech again instead of using the cache.       |
 | `--json`                     | Print one JSON object per step (`step`, `verb`, `ok`, `value` or `error`, `ms`). |
 | `-q, --quiet`                | Print only steps that carry a payload.                        |
