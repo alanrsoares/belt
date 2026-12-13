@@ -1,5 +1,6 @@
 //! `fanout` — concurrent quality gate & task matrix runner (inspired by Turborepo).
 
+pub mod cache;
 pub mod cli;
 pub mod config;
 pub mod dag;
@@ -11,6 +12,7 @@ pub mod scm;
 pub mod ui;
 pub mod workspace;
 
+use std::collections::HashSet;
 use std::env;
 use std::path::Path;
 
@@ -90,7 +92,57 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> i32 {
             }
 
             let pipeline = workspace::read_turbo_pipeline(&root_dir);
-            runner::execute_tasks(&root_dir, &tasks, &pkgs, pipeline.as_ref(), &opts)
+            // Only gates are cached: a script such as `build` can write files,
+            // and a skipped task restores none.
+            let gates_only = opts
+                .targets
+                .iter()
+                .all(|t| t == "check" || t == "check:full");
+            let keys = if gates_only {
+                // A Cargo workspace reads fanout.json only here, so its errors
+                // surface here: a dropped `env` would let the cache skip wrongly.
+                let env = match config::read(&root_dir) {
+                    Ok(cfg) => cfg.map_or_default(|c| c.env),
+                    Err(e) => {
+                        eprintln!("fanout: {e}");
+                        return 1;
+                    }
+                };
+                cache::keys(&root_dir, &tasks, &pkgs, &env)
+            } else {
+                cache::Keys::new()
+            };
+            let hits = if opts.force {
+                HashSet::new()
+            } else {
+                cache::hits(
+                    &tasks,
+                    &pkgs,
+                    pipeline.as_ref(),
+                    opts.topological,
+                    &keys,
+                    &history::load(&root_dir),
+                )
+            };
+            let (cached, tasks): (Vec<_>, Vec<_>) = tasks
+                .into_iter()
+                .enumerate()
+                .partition(|(i, _)| hits.contains(i));
+            let tasks: Vec<_> = tasks.into_iter().map(|(_, t)| t).collect();
+            if !opts.compact {
+                for (_, task) in &cached {
+                    println!("cached {}", task.name);
+                }
+            }
+            if tasks.is_empty() && !cached.is_empty() {
+                if !opts.compact {
+                    let n = cached.len();
+                    let s = if n == 1 { "" } else { "s" };
+                    println!("{n} task{s} cached, nothing to run");
+                }
+                return 0;
+            }
+            runner::execute_tasks(&root_dir, &tasks, &pkgs, pipeline.as_ref(), &opts, &keys)
         }
     }
 }

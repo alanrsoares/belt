@@ -24,6 +24,7 @@ FLAGS:
     --bail             Abort remaining tasks on first failure
     --compact          CI report, but silent until a task fails
                        (the report is the default off a TTY or with CI=true)
+    --force            Run every task, even ones the pass cache would skip
     --dry-run, --list  Print the resolved task list and exit without running it
     --topological      Enforce topological package dependency order (^build)
                        (alias: --deps)
@@ -68,6 +69,7 @@ pub struct Options {
     pub timeout_ms: u64,
     pub compact: bool,
     pub dry_run: bool,
+    pub force: bool,
     pub json: bool,
     pub tail_lines: usize,
     pub jobs: usize,
@@ -92,6 +94,7 @@ impl Default for Options {
             timeout_ms: 15 * 60 * 1000,
             compact: false,
             dry_run: false,
+            force: false,
             json: false,
             tail_lines: 40,
             jobs: default_jobs,
@@ -112,6 +115,7 @@ const LONG_FLAGS: &[&str] = &[
     "--bail",
     "--compact",
     "--dry-run",
+    "--force",
     "--list",
     "--json",
     "--topological",
@@ -150,6 +154,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             }
             "--bail" => opts.bail = true,
             "--compact" => opts.compact = true,
+            "--force" => opts.force = true,
             "--dry-run" | "--list" => opts.dry_run = true,
             "--json" => opts.json = true,
             "--topological" | "--deps" => opts.topological = true,

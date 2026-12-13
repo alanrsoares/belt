@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use local_common::is_terminal;
 
+use crate::cache;
 use crate::cli::Options;
 use crate::dag::{TaskGraph, TurboPipeline};
 use crate::history;
@@ -125,6 +126,7 @@ pub fn execute_tasks(
     pkgs: &[WorkspacePkg],
     pipeline: Option<&TurboPipeline>,
     opts: &Options,
+    keys: &cache::Keys,
 ) -> i32 {
     let num_tasks = tasks.len();
     if num_tasks == 0 {
@@ -528,13 +530,22 @@ pub fn execute_tasks(
 
     let has_failures = final_results.iter().any(|r| r.outcome.is_bad());
 
-    // Only a pass is a full-length sample: a failure or timeout stops early.
+    // Only a pass is a full-length sample; a failure or timeout also ends
+    // the cached pass for its inputs. A cancelled task proved nothing either way.
     history::record(
         root_dir,
-        final_results
-            .iter()
-            .filter(|r| r.outcome == Outcome::Passed)
-            .map(|r| (r.name.as_str(), r.duration)),
+        final_results.iter().filter_map(|r| match r.outcome {
+            Outcome::Passed => Some(history::Sample::Passed {
+                name: &r.name,
+                took: r.duration,
+                inputs: keys.get(&r.name).copied(),
+            }),
+            Outcome::Failed(_) | Outcome::Timeout => Some(history::Sample::Failed {
+                name: &r.name,
+                inputs: keys.get(&r.name).copied(),
+            }),
+            Outcome::Pending | Outcome::Running | Outcome::Cancelled => None,
+        }),
     );
 
     match mode {

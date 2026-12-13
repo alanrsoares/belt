@@ -64,6 +64,7 @@ Actions setup and `fanout.json` tuning.
 | :---------------------- | :---------------------------------------------------------------- |
 | `--bail`                | Abort remaining tasks on first failure.                           |
 | `--compact`             | CI report, but silent until a task fails.                         |
+| `--force`               | Run every task, even ones the pass cache would skip.              |
 | `--dry-run, --list`     | Print the resolved task list and exit.                            |
 | `--topological, --deps` | Enforce topological package dependency order (`^build`).          |
 | `--json`                | With `affected`: print a JSON array of `{name, dir}`.             |
@@ -130,3 +131,31 @@ Off a TTY or with
 `CI=true`/`CI=1`, `fanout` emits GitHub Actions `::group::` and `::error::`
 annotations. Signals (`SIGINT`/`SIGTERM`/`SIGHUP`) kill running children and
 exit `130`.
+
+## Pass cache
+
+A `check` or `check:full` run skips a task that passed before with the same
+inputs, and prints `cached <task>`. Each task keeps its 8 most recent passes,
+so switching back to a branch still hits. The inputs are:
+
+- The task's command and arguments.
+- Every file git sees in the task's package and in the workspace packages it
+  depends on, directly or not. A root task sees the whole workspace.
+- Files at the workspace root, such as lockfiles and shared config.
+- The environment variables that the top-level `env` of `fanout.json` lists,
+  by name or `*` pattern. A listed name that is unset counts too.
+
+```json
+{ "env": ["NODE_ENV", "VITE_*"] }
+```
+
+With `env`, `targets` is optional.
+
+Tracked files count by their git index entry. Changed and untracked files count
+by their content. A task still runs when a task that depends on it runs,
+because a skipped task restores no output files.
+
+The cache does not see gitignored files, files outside the workspace,
+unlisted environment variables or tool versions that no root file pins. Use `--force`
+when one of those changed. Other targets, such as `build`, are never cached.
+Outside a git work tree, the cache is off.
