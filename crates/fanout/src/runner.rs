@@ -629,7 +629,7 @@ fn print_plan_header(tasks: &[TaskSpec], opts: &Options, s: &Styles) {
 pub(crate) fn resolve_runner_bin(bin: &str) -> String {
     #[cfg(windows)]
     {
-        let has_ext = std::path::Path::new(bin).extension().is_some_and(|e| {
+        let has_ext = Path::new(bin).extension().is_some_and(|e| {
             ["exe", "cmd", "bat"]
                 .iter()
                 .any(|x| e.eq_ignore_ascii_case(x))
