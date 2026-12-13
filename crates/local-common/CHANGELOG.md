@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/alanrsoares/belt/compare/local-common-v0.8.0...local-common-v0.8.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **local-common:** parse JSON strictly per RFC 8259 ([#95](https://github.com/alanrsoares/belt/issues/95)) ([d75cbda](https://github.com/alanrsoares/belt/commit/d75cbda8730d360b18f370d48b3b7f2ecb199f42))
+
 ## [0.8.0](https://github.com/alanrsoares/belt/compare/local-common-v0.7.0...local-common-v0.8.0) (2026-12-13)
 
 
