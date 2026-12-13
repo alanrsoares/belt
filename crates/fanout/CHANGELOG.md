@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.0](https://github.com/alanrsoares/belt/compare/fanout-v0.10.1...fanout-v0.11.0) (2026-12-13)
+
+
+### Features
+
+* **fanout:** cache passing check tasks ([#110](https://github.com/alanrsoares/belt/issues/110)) ([fd2c51f](https://github.com/alanrsoares/belt/commit/fd2c51f5bd3cf194e653cd1b8c39e307a198cf95))
+* **fanout:** rank tasks by measured durations ([#108](https://github.com/alanrsoares/belt/issues/108)) ([f56f461](https://github.com/alanrsoares/belt/commit/f56f4614bc76ccc639116903044b4b5c27a43bdd))
+
 ## [0.10.1](https://github.com/alanrsoares/belt/compare/fanout-v0.10.0...fanout-v0.10.1) (2026-12-13)
 
 ## [0.10.0](https://github.com/alanrsoares/belt/compare/fanout-v0.9.0...fanout-v0.10.0) (2026-12-13)
