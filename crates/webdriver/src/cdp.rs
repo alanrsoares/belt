@@ -3431,27 +3431,22 @@ fn locator_tail(spec: &str) -> (&str, Option<String>) {
 /// name strips the exact-match `=` and surrounding quotes.
 fn role_locator_name(spec: &str) -> Option<(String, String)> {
     let last = spec.rsplit(">>").next().unwrap_or(spec).trim();
-    let Some(rest) = last.strip_prefix("role=") else {
-        return None;
-    };
+    let rest = last.strip_prefix("role=")?;
     let (role, name) = match rest.find(':') {
         Some(i) => (&rest[..i], Some(rest[i + 1..].trim())),
         None => (rest, None),
     };
-    let Some(name) = name else { return None };
+    let name = name?;
     // Match the JS side, which lowercases both the queried name and the
     // element's accessible name before comparing.
     let want = name.strip_prefix('=').unwrap_or(name).trim().to_lowercase();
-    let want = {
-        let bytes = want.as_bytes();
-        if want.len() >= 2
-            && matches!(bytes.first(), Some(b'"') | Some(b'\''))
-            && bytes.first() == bytes.last()
-        {
-            want[1..want.len() - 1].to_string()
-        } else {
-            want
-        }
+    let quoted = want.len() >= 2
+        && matches!(want.as_bytes().first(), Some(b'"' | b'\''))
+        && want.as_bytes().first() == want.as_bytes().last();
+    let want = if quoted {
+        want[1..want.len() - 1].to_string()
+    } else {
+        want
     };
     Some((role.trim().to_lowercase(), want))
 }
