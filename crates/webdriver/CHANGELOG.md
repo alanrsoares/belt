@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.18.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.17.0...webdriver-v0.18.0) (2026-12-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* **webdriver:** YAPPR_URL is no longer read; set ELEVENLABS_URL.
+
+### Bug Fixes
+
+* **webdriver:** fail goto when the page never loads ([#105](https://github.com/alanrsoares/belt/issues/105)) ([ece7625](https://github.com/alanrsoares/belt/commit/ece7625ea77f58f7a9ccaf57afe45b5a992c3e5d))
+* **webdriver:** read ELEVENLABS_URL for yappr ([#103](https://github.com/alanrsoares/belt/issues/103)) ([c5c7c8c](https://github.com/alanrsoares/belt/commit/c5c7c8c39953a19228a13f8c780d19b95c819e8c))
+
 ## [0.17.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.16.0...webdriver-v0.17.0) (2026-12-13)
 
 
