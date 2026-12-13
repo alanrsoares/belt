@@ -26,10 +26,15 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
     const text = (e) => ((e && e.textContent) || '').trim();
     const join = (els) => els.map(text).filter(Boolean).join(' ');
     const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+    // A fieldset is named by its first <legend>, and a table by its
+    // <caption>; both sit before generic labels in the name order.
+    const legend = el.tagName === 'FIELDSET' && el.querySelector('legend');
+    const caption = el.tagName === 'TABLE' && el.querySelector('caption');
     // A field's text is its options or initial value, never its name.
     const field = /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
     const pressable = el.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(el.type);
     const v = join(ids.map((id) => document.getElementById(id))) ||
+      (legend ? text(legend) : '') || (caption ? text(caption) : '') ||
       el.getAttribute('aria-label') ||
       join(Array.from(el.labels || [])) ||
       el.getAttribute('alt') ||
@@ -51,12 +56,18 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
       if (t === 'search') return 'searchbox';
       return 'textbox';
     }
+    // A <section> is a region only when it has a name; a bare one is generic.
+    const region = tag === 'section' && window.__wd.name(el) !== '';
     return {
       button: 'button', select: 'combobox', textarea: 'textbox', img: 'img',
       h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading',
       h6: 'heading', nav: 'navigation', table: 'table', ul: 'list', ol: 'list',
       li: 'listitem', form: 'form', dialog: 'dialog', main: 'main',
-      header: 'banner', footer: 'contentinfo', summary: 'button'
+      header: 'banner', footer: 'contentinfo', summary: 'button',
+      fieldset: 'group', legend: 'none',
+      hr: 'separator', progress: 'progressbar', meter: 'meter',
+      output: 'status', article: 'article', aside: 'complementary',
+      option: 'option', section: region ? 'region' : null
     }[tag] || null;
   },
   // `data-wd-overlay` marks the recording cursor and captions, never targets.
@@ -126,11 +137,33 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
       return hits.filter((e) => !hits.some((o) => o !== e && e.contains(o)));
     }
     if (spec.startsWith('role=')) {
+      // `role=button`, `role=button:Publish`, `role=button:="Publish"`:
+      // the first `:` separates the role, an optional `=` on the name
+      // demands a full-name match. Quotes around the name are delimiters.
+      const unquote = (s) => {
+        const q = s.slice(0, 1);
+        return s.length >= 2 && q !== '' && (q === '"' || q === "'") && s.slice(-1) === q
+          ? s.slice(1, -1) : s;
+      };
       const rest = spec.slice(5);
       const sep = rest.indexOf(':');
-      const role = (sep < 0 ? rest : rest.slice(0, sep)).trim();
-      const want = sep < 0 ? null : rest.slice(sep + 1).trim().toLowerCase();
-      return filter((e) => window.__wd.role(e) === role && (want === null || window.__wd.name(e).includes(want)));
+      const role = (sep < 0 ? rest : rest.slice(0, sep)).trim().toLowerCase();
+      let namePart = sep < 0 ? null : rest.slice(sep + 1).trim();
+      const exact = namePart !== null && namePart.slice(0, 1) === '=';
+      if (exact) namePart = namePart.slice(1).trim();
+      if (namePart !== null) namePart = unquote(namePart);
+      const want = namePart === null ? null : namePart.toLowerCase();
+      const matches = filter((e) => window.__wd.role(e) === role &&
+        (want === null || window.__wd.name(e).includes(want)));
+      // An exact name (case-insensitive, whitespace collapsed by name())
+      // wins over a substring, so `:Publish` hits the button named
+      // "Publish", not one merely containing it; `:="..."` refuses the
+      // substring fallback.
+      if (want !== null) {
+        const precise = matches.filter((e) => window.__wd.name(e) === want);
+        if (precise.length || exact) return precise;
+      }
+      return matches;
     }
     return Array.from(root.querySelectorAll(spec.startsWith('sel=') ? spec.slice(4) : spec));
   },

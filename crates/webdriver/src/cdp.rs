@@ -356,6 +356,9 @@ pub struct CdpSession {
     /// back the state the steps before it left.
     viewport: Option<(u32, u32)>,
     emulations: Vec<Emulation>,
+    /// A `role=` locator that resolved to an element whose name differs from
+    /// the queried one: the step prints it so a wrong target is visible.
+    hit_note: Option<String>,
     /// CSS media features set by `emulate`; Chrome replaces them all per call.
     media: Vec<(String, String)>,
     /// Every request since launch, for `requests` and `har`.
@@ -523,6 +526,7 @@ impl CdpSession {
             take_open: false,
             viewport: None,
             emulations: Vec::new(),
+            hit_note: None,
             net: NetLog::default(),
             mocks: Vec::new(),
         }
@@ -1868,6 +1872,7 @@ impl CdpSession {
         let Some(object_id) = candidate else {
             return Ok(Err(format!("no element matched '{spec}'")));
         };
+        self.note_hit(spec, &object_id);
         if !need_visible {
             return Ok(Ok(object_id));
         }
@@ -1886,6 +1891,33 @@ impl CdpSession {
         self.release(&object_id);
         // A probe that failed says nothing about visibility.
         visible.map(|_| Err(format!("'{spec}' matched but is not visible")))
+    }
+
+    /// After a successful lookup: if a `role=` locator's name part did not
+    /// name the element it landed on exactly, remember the hit's name so the
+    /// step can print it — a wrong target is then visible at a glance.
+    fn note_hit(&mut self, spec: &str, object_id: &str) {
+        self.hit_note = None;
+        let Some((role, want)) = role_locator_name(spec) else {
+            return;
+        };
+        let Ok(JsonValue::String(hit_name)) = self.call_on(
+            object_id,
+            "function() {\n  if (window.__wd) return window.__wd.name(this);\n  return '';\n}",
+        ) else {
+            return;
+        };
+        let hit_name = hit_name.trim();
+        if hit_name.is_empty() || hit_name == want {
+            return;
+        }
+        self.hit_note = Some(format!("{role} \"{hit_name}\""));
+    }
+
+    /// Take the hit note computed by the last successful locator lookup.
+    /// `click`, `fill`, `check` and friends print it after the status word.
+    pub fn take_hit_note(&mut self) -> Option<String> {
+        self.hit_note.take()
     }
 
     /// What to add to a locator miss: no page at all, the viewport for a
@@ -3394,7 +3426,35 @@ fn locator_tail(spec: &str) -> (&str, Option<String>) {
     (last, role)
 }
 
-/// Up to five snapshot nodes with the locator's role, in reading order.
+/// The queried role and name for a `role=` locator, for the hit note:
+/// `None` when the locator is not a `role=` form or queries no name. The
+/// name strips the exact-match `=` and surrounding quotes.
+fn role_locator_name(spec: &str) -> Option<(String, String)> {
+    let last = spec.rsplit(">>").next().unwrap_or(spec).trim();
+    let Some(rest) = last.strip_prefix("role=") else {
+        return None;
+    };
+    let (role, name) = match rest.find(':') {
+        Some(i) => (&rest[..i], Some(rest[i + 1..].trim())),
+        None => (rest, None),
+    };
+    let Some(name) = name else { return None };
+    // Match the JS side, which lowercases both the queried name and the
+    // element's accessible name before comparing.
+    let want = name.strip_prefix('=').unwrap_or(name).trim().to_lowercase();
+    let want = {
+        let bytes = want.as_bytes();
+        if want.len() >= 2
+            && matches!(bytes.first(), Some(b'"') | Some(b'\''))
+            && bytes.first() == bytes.last()
+        {
+            want[1..want.len() - 1].to_string()
+        } else {
+            want
+        }
+    };
+    Some((role.trim().to_lowercase(), want))
+}
 fn same_role<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
     let (_, Some(role)) = locator_tail(spec) else {
         return Vec::new();

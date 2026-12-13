@@ -123,3 +123,63 @@ fn a_role_miss_lists_the_same_role() {
         "{err}"
     );
 }
+
+/// #83: an exact name wins over a substring, so `:Publish` picks the button
+/// named "Publish" even though another button's name merely contains it.
+const PUBLISH: &str = "data:text/html,\
+<div><button id='folder'>Show what Publishing holds</button></div>\
+<div><button id='real'>Publish</button></div>";
+
+#[test]
+fn an_exact_name_wins_over_a_substring() {
+    if find_browser(None).is_err() {
+        eprintln!("skipped: no Chromium-family browser found");
+        return;
+    }
+    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
+    cdp.navigate(PUBLISH, 10_000).unwrap();
+
+    let id = |cdp: &mut _, spec: &str| {
+        let js = format!("window.__wd.find({spec:?}).id");
+        webdriver::cdp::CdpSession::evaluate(cdp, &webdriver::locator::with_prelude(&js))
+            .unwrap()
+            .to_json_string()
+    };
+    // The substring form still resolves, but to the exact match.
+    assert_eq!(id(&mut cdp, "role=button:Publish"), "\"real\"");
+    // The explicit exact form agrees.
+    assert_eq!(id(&mut cdp, r#"role=button:="Publish""#), "\"real\"");
+    // A substring with no exact match still falls back to the containing one.
+    cdp.wait_for("role=button:Publishing", 2_000).unwrap();
+}
+
+/// #84: a `<fieldset>` is a `group` named by its `<legend>`, and a `<table>`
+/// is named by its `<caption>`.
+const GROUPS: &str = "data:text/html,\
+<fieldset id='fs'><legend>Billing details</legend>\
+<input id='cc' aria-label='Number'></fieldset>\
+<table id='tbl'><caption>Shipping rates</caption><tr><td>1</td></tr></table>\
+<section id='named' aria-label='Pricing'>x</section>";
+
+#[test]
+fn fieldset_and_table_take_implicit_roles_and_names() {
+    if find_browser(None).is_err() {
+        eprintln!("skipped: no Chromium-family browser found");
+        return;
+    }
+    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
+    cdp.navigate(GROUPS, 10_000).unwrap();
+
+    let id = |cdp: &mut _, spec: &str| {
+        let js = format!("window.__wd.find({spec:?})?.id ?? 'none'");
+        webdriver::cdp::CdpSession::evaluate(cdp, &webdriver::locator::with_prelude(&js))
+            .unwrap()
+            .to_json_string()
+    };
+    assert_eq!(id(&mut cdp, "role=group:Billing details"), "\"fs\"");
+    assert_eq!(id(&mut cdp, "role=table:Shipping rates"), "\"tbl\"");
+    // A named <section> is a region; the fieldset's legend is its name, not
+    // the inner input's.
+    assert_eq!(id(&mut cdp, "role=region:Pricing"), "\"named\"");
+    assert_eq!(id(&mut cdp, "role=textbox:Number"), "\"cc\"");
+}

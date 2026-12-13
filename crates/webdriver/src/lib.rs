@@ -558,7 +558,7 @@ fn run_step(
         Step::Reload { timeout_ms } => Outcome::with(session.reload(*timeout_ms)?),
         Step::Click { selector } => {
             session.click(selector, opts.default_timeout_ms)?;
-            Outcome::ok()
+            ok_with_hit(session)
         }
         Step::Upload { selector, paths } => {
             Outcome::with(session.upload(selector, paths, opts.default_timeout_ms)?)
@@ -609,7 +609,7 @@ fn run_step(
             clear,
         } => {
             session.type_text(selector, text, *clear, opts.default_timeout_ms)?;
-            Outcome::ok()
+            ok_with_hit(session)
         }
         Step::TypeEnv {
             selector,
@@ -620,7 +620,7 @@ fn run_step(
             let text = std::env::var(var)
                 .map_err(|_| format!("environment variable '{var}' is not set"))?;
             session.type_text(selector, &text, *clear, opts.default_timeout_ms)?;
-            Outcome::ok()
+            ok_with_hit(session)
         }
         Step::Eval { expr } => Outcome::with(cap(&session.evaluate_step(expr)?.to_json_string())),
         Step::Snapshot { all } => {
@@ -758,7 +758,7 @@ fn run_step(
         }
         Step::Check { selector, on } => {
             session.set_checked(selector, *on, opts.default_timeout_ms)?;
-            Outcome::ok()
+            ok_with_hit(session)
         }
         Step::Storage(op) => {
             session.queue_storage(op);
@@ -920,6 +920,15 @@ fn status_word(status: &Status, c: &Colour) -> String {
     match status {
         Status::Ok => c.green("ok"),
         Status::Warn => c.yellow("warn"),
+    }
+}
+
+/// `ok`, or `ok <role> "<name>"` when a `role=` locator landed on an element
+/// whose name differs from the one queried: a wrong target is visible at once.
+fn ok_with_hit(session: &mut CdpSession) -> Outcome {
+    match session.take_hit_note() {
+        Some(h) => Outcome::with(h),
+        None => Outcome::ok(),
     }
 }
 
