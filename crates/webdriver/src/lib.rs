@@ -819,6 +819,9 @@ fn run_step(
         Step::Text { selector } => {
             Outcome::ok().body(vec![session.page_text(selector.as_deref())?])
         }
+        Step::Markdown { selector } => {
+            Outcome::ok().body(vec![session.page_markdown(selector.as_deref())?])
+        }
         Step::Dialog { accept, text } => {
             session.set_dialog_policy(*accept, text.clone());
             Outcome::with(if *accept {

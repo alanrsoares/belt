@@ -337,3 +337,27 @@ fn actions_wait_until_the_element_is_enabled() {
     // Reading and waiting do not care whether it is enabled.
     cdp.wait_for("#aria", 200).unwrap();
 }
+
+#[test]
+fn markdown_keeps_structure_and_drops_chrome() {
+    let Some((_b, mut cdp)) = launch() else {
+        return;
+    };
+    let url = serve(
+        "<title>Doc</title><nav><a href='/x'>Menu</a></nav><main>\
+         <h1>Guide</h1><p>Read <a href='/a'>this</a> and <b>that</b>.</p>\
+         <div>Loose <em>text</em> <div>inner block</div></div>\
+         <ul><li>one<ul><li>nested</li></ul></li><li>two</li></ul>\
+         <pre>let x = 1;</pre><table><tr><th>k</th><th>v</th></tr><tr><td>a</td><td>1</td></tr></table>\
+         <p hidden>secret</p><script>var no = 1;</script></main><footer>foot</footer>",
+    );
+    cdp.navigate(&url, 10_000).unwrap();
+    let md = cdp.page_markdown(None).unwrap();
+    let want = format!(
+        "Title: Doc\nURL: {url}\n\n# Guide\n\nRead [this]({url}a) and **that**.\n\nLoose *text*\n\n\
+         inner block\n\n- one\n  - nested\n- two\n\n```\nlet x = 1;\n```\n\n\
+         | k | v |\n| --- | --- |\n| a | 1 |"
+    );
+    assert_eq!(md, want);
+    assert!(cdp.page_markdown(Some("css=#nope")).is_err());
+}

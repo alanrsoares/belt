@@ -1503,6 +1503,24 @@ impl CdpSession {
     /// Visible text of `selector`, else of `main`/`article`/body, blank runs
     /// collapsed and capped. Far cheaper than `get_html` for reading a page.
     pub fn page_text(&mut self, selector: Option<&str>) -> Result<String, String> {
+        self.read_root(
+            selector,
+            "e.innerText.replace(/[ \\t]+\\n/g,'\\n').replace(/\\n{3,}/g,'\\n\\n').trim()",
+        )
+    }
+
+    /// The readable content of `selector`, else of `main`/`article`/body, as
+    /// Markdown under the page's title and URL, capped like `page_text`.
+    pub fn page_markdown(&mut self, selector: Option<&str>) -> Result<String, String> {
+        let body = self.read_root(selector, &format!("({})(e)", include_str!("markdown.js")))?;
+        let title = self.title()?;
+        let url = self.current_url()?;
+        Ok(format!("Title: {title}\nURL: {url}\n\n{body}"))
+    }
+
+    /// Run `read`, an expression over the element `e`, on `selector`'s
+    /// element (else `main`/`article`/body) and cap its string result.
+    fn read_root(&mut self, selector: Option<&str>, read: &str) -> Result<String, String> {
         let pick = match selector {
             Some(sel) => format!(
                 "window.__wd.find({})",
@@ -1512,7 +1530,7 @@ impl CdpSession {
                 .to_string(),
         };
         let js = locator::with_prelude(&format!(
-            "(()=>{{const e={pick};if(!e)return null;const t=e.innerText.replace(/[ \\t]+\\n/g,'\\n').replace(/\\n{{3,}}/g,'\\n\\n').trim();return t.length>{TEXT_LIMIT}?t.slice(0,{TEXT_LIMIT})+'\\n[truncated '+(t.length-{TEXT_LIMIT})+' chars]':t}})()"
+            "(()=>{{const e={pick};if(!e)return null;const t={read};return t.length>{TEXT_LIMIT}?t.slice(0,{TEXT_LIMIT})+'\\n[truncated '+(t.length-{TEXT_LIMIT})+' chars]':t}})()"
         ));
         match self.evaluate(&js)?.as_str() {
             Some(t) => Ok(t.to_string()),
