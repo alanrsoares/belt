@@ -1,7 +1,9 @@
-//! Measured task durations, kept per workspace so the scheduler ranks tasks
-//! by how long they really take instead of by a guess from their name.
+//! Task history, kept per workspace: measured durations, so the scheduler
+//! ranks tasks by how long they really take, and the inputs of each task's
+//! last pass, for the pass cache.
 //!
-//! The store is one `<ms>\t<task name>` line per task, under
+//! The store is one `<ms>\t<task name>` or `<ms>\t<inputs>\t<task name>` line
+//! per task, under
 //! `~/.local/share/belt/fanout/durations/<hash of the workspace root>`.
 
 use std::collections::HashMap;
@@ -10,8 +12,38 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-/// Task name to smoothed duration in milliseconds.
-pub type Durations = HashMap<String, u64>;
+/// What the store keeps for one task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Entry {
+    /// Smoothed duration of passing runs, in milliseconds.
+    pub ms: u64,
+    /// Cache key of the inputs of the last run, when that run passed.
+    pub pass: Option<u128>,
+}
+
+/// Task name to its entry.
+pub type Durations = HashMap<String, Entry>;
+
+/// One task's outcome, as the store records it.
+#[derive(Debug)]
+pub enum Sample<'a> {
+    /// Passed in `took`; `inputs` is the cache key of what it saw, if known.
+    Passed {
+        name: &'a str,
+        took: Duration,
+        inputs: Option<u128>,
+    },
+    /// Failed or timed out: not a full-length run, and no longer a pass.
+    Failed { name: &'a str },
+}
+
+impl Sample<'_> {
+    fn name(&self) -> &str {
+        match self {
+            Self::Passed { name, .. } | Self::Failed { name } => name,
+        }
+    }
+}
 
 /// The store for `root_dir`, or `None` when there is no home directory.
 fn store_path(root_dir: &Path) -> Option<PathBuf> {
@@ -32,8 +64,13 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 fn parse(text: &str) -> Durations {
     text.lines()
         .filter_map(|line| {
-            let (ms, name) = line.split_once('\t')?;
-            Some((name.to_string(), ms.parse().ok()?))
+            let (ms, rest) = line.split_once('\t')?;
+            let (pass, name) = match rest.split_once('\t') {
+                Some((key, name)) => (Some(u128::from_str_radix(key, 16).ok()?), name),
+                None => (None, rest),
+            };
+            let ms = ms.parse().ok()?;
+            Some((name.to_string(), Entry { ms, pass }))
         })
         .collect()
 }
@@ -41,7 +78,10 @@ fn parse(text: &str) -> Durations {
 fn render(durations: &Durations) -> String {
     let mut lines: Vec<String> = durations
         .iter()
-        .map(|(name, ms)| format!("{ms}\t{name}\n"))
+        .map(|(name, e)| match e.pass {
+            Some(key) => format!("{}\t{key:032x}\t{name}\n", e.ms),
+            None => format!("{}\t{name}\n", e.ms),
+        })
         .collect();
     lines.sort();
     lines.concat()
@@ -64,19 +104,19 @@ fn smooth(previous: Option<u64>, sample: Duration) -> u64 {
     previous.map_or(ms, |p| p / 2 + ms / 2)
 }
 
-/// Merges passed tasks' durations into the store for `root_dir`. Errors are
-/// ignored: a lost sample only costs a less exact order on the next run.
-pub fn record<'a>(root_dir: &Path, samples: impl IntoIterator<Item = (&'a str, Duration)>) {
+/// Merges task outcomes into the store for `root_dir`. Errors are ignored: a
+/// lost sample only costs a less exact order, or a cache miss, next run.
+pub fn record<'a>(root_dir: &Path, samples: impl IntoIterator<Item = Sample<'a>>) {
     if let Some(path) = store_path(root_dir) {
         record_at(&path, samples);
     }
 }
 
-fn record_at<'a>(path: &Path, samples: impl IntoIterator<Item = (&'a str, Duration)>) {
+fn record_at<'a>(path: &Path, samples: impl IntoIterator<Item = Sample<'a>>) {
     let samples: Vec<_> = samples
         .into_iter()
         // The store is line- and tab-separated, and `lines()` also eats a `\r`.
-        .filter(|(name, _)| !name.contains(['\t', '\n', '\r']))
+        .filter(|s| !s.name().contains(['\t', '\n', '\r']))
         .collect();
     if samples.is_empty() {
         return;
@@ -93,9 +133,18 @@ fn record_at<'a>(path: &Path, samples: impl IntoIterator<Item = (&'a str, Durati
         return;
     };
     let mut durations = load_at(path);
-    for (name, took) in samples {
-        let next = smooth(durations.get(name).copied(), took);
-        durations.insert(name.to_string(), next);
+    for sample in samples {
+        match sample {
+            Sample::Passed { name, took, inputs } => {
+                let ms = smooth(durations.get(name).map(|e| e.ms), took);
+                durations.insert(name.to_string(), Entry { ms, pass: inputs });
+            }
+            Sample::Failed { name } => {
+                if let Some(e) = durations.get_mut(name) {
+                    e.pass = None;
+                }
+            }
+        }
     }
     // Write then rename, so a reader never sees a half-written file.
     let tmp = path.with_extension("tmp");
@@ -125,7 +174,7 @@ fn lock(path: &Path) -> Option<fs::File> {
 pub fn cost_secs(durations: &Durations, task_name: &str) -> Option<usize> {
     durations
         .get(task_name)
-        .map(|&ms| usize::try_from(ms / 1000).unwrap_or(usize::MAX))
+        .map(|e| usize::try_from(e.ms / 1000).unwrap_or(usize::MAX))
 }
 
 #[cfg(test)]
@@ -135,10 +184,10 @@ mod tests {
     #[test]
     fn store_round_trips_and_skips_bad_lines() {
         let mut d = Durations::new();
-        d.insert("@w/app:test".into(), 41_000);
-        d.insert("lint".into(), 900);
+        d.insert("@w/app:test".into(), entry(41_000, None));
+        d.insert("lint".into(), entry(900, Some(u128::MAX)));
         let mut text = render(&d);
-        text.push_str("garbage\nnot-a-number\tx\n");
+        text.push_str("garbage\nnot-a-number\tx\n1\tnot-hex\ty\n");
         assert_eq!(parse(&text), d);
     }
 
@@ -150,9 +199,31 @@ mod tests {
 
     #[test]
     fn cost_is_whole_seconds() {
-        let d: Durations = [("test".to_string(), 41_999)].into();
+        let d: Durations = [("test".to_string(), entry(41_999, None))].into();
         assert_eq!(cost_secs(&d, "test"), Some(41));
         assert_eq!(cost_secs(&d, "lint"), None);
+    }
+
+    fn entry(ms: u64, pass: Option<u128>) -> Entry {
+        Entry { ms, pass }
+    }
+
+    fn passed(name: &str, secs: u64, inputs: Option<u128>) -> Sample<'_> {
+        Sample::Passed {
+            name,
+            took: Duration::from_secs(secs),
+            inputs,
+        }
+    }
+
+    #[test]
+    fn a_failure_clears_the_pass_but_keeps_the_duration() {
+        let path = temp_store("failure");
+        record_at(&path, [passed("test", 4, Some(7))]);
+        assert_eq!(load_at(&path)["test"], entry(4000, Some(7)));
+        record_at(&path, [Sample::Failed { name: "test" }]);
+        assert_eq!(load_at(&path)["test"], entry(4000, None));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     fn temp_store(name: &str) -> PathBuf {
@@ -165,15 +236,9 @@ mod tests {
     #[test]
     fn names_the_store_cannot_hold_are_skipped() {
         let path = temp_store("names");
-        record_at(
-            &path,
-            [
-                ("test\r", Duration::from_secs(1)),
-                ("ok", Duration::from_secs(2)),
-            ],
-        );
+        record_at(&path, [passed("test\r", 1, None), passed("ok", 2, None)]);
         let d = load_at(&path);
-        assert_eq!(d.get("ok"), Some(&2000));
+        assert_eq!(d.get("ok"), Some(&entry(2000, None)));
         assert_eq!(d.len(), 1);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
@@ -185,7 +250,7 @@ mod tests {
         thread::scope(|s| {
             for name in &names {
                 let path = &path;
-                s.spawn(move || record_at(path, [(name.as_str(), Duration::from_secs(1))]));
+                s.spawn(move || record_at(path, [passed(name, 1, None)]));
             }
         });
         assert_eq!(load_at(&path).len(), names.len());

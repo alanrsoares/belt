@@ -110,7 +110,7 @@ fn expand(filter: &Filter, pkgs: &[WorkspacePkg], base: &HashSet<String>) -> Has
 type Edges<'a> = HashMap<&'a str, Vec<&'a str>>;
 
 /// package -> packages it depends on.
-fn forward_edges(pkgs: &[WorkspacePkg]) -> Edges<'_> {
+pub(crate) fn forward_edges(pkgs: &[WorkspacePkg]) -> Edges<'_> {
     pkgs.iter()
         .map(|p| {
             (
@@ -133,7 +133,7 @@ fn reverse_edges(pkgs: &[WorkspacePkg]) -> Edges<'_> {
 }
 
 /// Everything reachable from `start` along `edges` (includes `start`).
-fn closure(start: &HashSet<String>, edges: &Edges<'_>) -> HashSet<String> {
+pub(crate) fn closure(start: &HashSet<String>, edges: &Edges<'_>) -> HashSet<String> {
     let mut seen = start.clone();
     let mut queue: Vec<String> = start.iter().cloned().collect();
     while let Some(name) = queue.pop() {
