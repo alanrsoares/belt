@@ -123,3 +123,75 @@ fn tab_follows_a_popup_and_back() {
     let miss = cdp.switch_tab("nowhere", 200, &[]).unwrap_err();
     assert!(miss.contains("no tab matches 'nowhere'"), "{miss}");
 }
+
+/// `http://127.0.0.1:<port>/`, answering every request with its own request
+/// head as plain text, so a test can see the cookies and headers sent.
+fn serve_echo() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut sock in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+            let _ = sock.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{head}",
+                    head.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    url
+}
+
+#[test]
+fn cookie_header_and_init_script_verbs_reach_the_page() {
+    use webdriver::dsl::{CookieOp, HeaderOp};
+    let Some((_b, mut cdp)) = launch() else {
+        return;
+    };
+    let url = serve_echo();
+    let sent = |cdp: &mut webdriver::cdp::CdpSession| {
+        cdp.navigate(&url, 10_000).unwrap();
+        eval(cdp, "document.body.innerText")
+    };
+
+    let set = |name: &str, url: Option<&str>| CookieOp::Set {
+        name: name.into(),
+        value: "abc".into(),
+        url: url.map(str::to_string),
+    };
+    assert_eq!(cdp.cookie(&set("sid", Some(&url))).unwrap(), url);
+    cdp.header(&HeaderOp::Set {
+        name: "X-Belt".into(),
+        value: "1".into(),
+    })
+    .unwrap();
+    let script = std::env::temp_dir().join(format!("wd-init-{}.js", std::process::id()));
+    std::fs::write(&script, "window.__hooked = 7;").unwrap();
+    cdp.add_verb_init_script(std::fs::read_to_string(&script).unwrap())
+        .unwrap();
+    let _ = std::fs::remove_file(script);
+
+    let head = sent(&mut cdp);
+    assert!(head.contains("cookie: sid=abc"), "{head}");
+    assert!(head.contains("x-belt: 1"), "{head}");
+    assert_eq!(eval(&mut cdp, "window.__hooked"), "7");
+
+    // Without a URL, the cookie is for the current page.
+    assert_eq!(cdp.cookie(&set("two", None)).unwrap(), url);
+    cdp.header(&HeaderOp::Clear).unwrap();
+    let head = sent(&mut cdp);
+    assert!(head.contains("two=abc"), "{head}");
+    assert!(!head.contains("x-belt"), "{head}");
+
+    cdp.cookie(&CookieOp::Clear).unwrap();
+    assert!(!sent(&mut cdp).contains("cookie:"));
+
+    cdp.navigate("about:blank", 10_000).unwrap();
+    let err = cdp.cookie(&set("x", None)).unwrap_err();
+    assert!(err.contains("needs an http(s) URL"), "{err}");
+}
