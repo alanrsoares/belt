@@ -162,32 +162,36 @@ impl TaskGraph {
         Ok(order)
     }
 
-    /// Names of the tasks Kahn's algorithm left unordered, minus the ones
-    /// that only wait on a cycle, so the error names the cycle itself.
+    /// Names of the tasks on a cycle, among the ones Kahn's algorithm left
+    /// unordered. Tasks that only wait on a cycle, or sit between two, are
+    /// left out.
     fn cycle_names(&self, in_degrees: &[usize]) -> Vec<String> {
-        let mut stuck: HashSet<usize> = (0..self.nodes.len())
+        let stuck: HashSet<usize> = (0..self.nodes.len())
             .filter(|&i| in_degrees[i] > 0)
             .collect();
-        // A task with no stuck dependent cannot close a loop; peel until fixed.
-        loop {
-            let tails: Vec<usize> = stuck
-                .iter()
-                .copied()
-                .filter(|&i| self.nodes[i].dependents.iter().all(|d| !stuck.contains(d)))
-                .collect();
-            if tails.is_empty() {
-                break;
-            }
-            for i in tails {
-                stuck.remove(&i);
-            }
-        }
         let mut names: Vec<String> = stuck
-            .into_iter()
+            .iter()
+            .copied()
+            .filter(|&i| self.on_cycle(i, &stuck))
             .map(|i| self.nodes[i].spec.name.clone())
             .collect();
         names.sort();
         names
+    }
+
+    /// True when following dependents inside `within` leads back to `start`.
+    fn on_cycle(&self, start: usize, within: &HashSet<usize>) -> bool {
+        let mut seen = HashSet::new();
+        let mut stack: Vec<usize> = self.nodes[start].dependents.iter().copied().collect();
+        while let Some(i) = stack.pop() {
+            if i == start {
+                return true;
+            }
+            if within.contains(&i) && seen.insert(i) {
+                stack.extend(self.nodes[i].dependents.iter().copied());
+            }
+        }
+        false
     }
 
     /// Return tasks with in-degree 0 that can start immediately.
@@ -236,6 +240,19 @@ mod tests {
         };
         let err = graph.topological_order().unwrap_err();
         assert!(err.ends_with(": a, b"), "{err}");
+
+        // bridge waits on one cycle and feeds another, but is on neither.
+        let graph = TaskGraph {
+            nodes: vec![
+                node(0, "a", &[1], &[1]),
+                node(1, "b", &[0], &[0, 2]),
+                node(2, "bridge", &[1], &[3]),
+                node(3, "d", &[2, 4], &[4]),
+                node(4, "e", &[3], &[3]),
+            ],
+        };
+        let err = graph.topological_order().unwrap_err();
+        assert!(err.ends_with(": a, b, d, e"), "{err}");
     }
 
     #[test]
