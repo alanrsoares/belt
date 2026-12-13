@@ -9,6 +9,7 @@ pub mod network;
 pub mod record;
 mod takes;
 pub mod tts;
+mod ws;
 
 use browser::BrowserInstance;
 use cdp::{CdpSession, ConsoleEntry};
@@ -1560,12 +1561,7 @@ mod tests {
 
         let server = thread::spawn(move || {
             let (mut sock, _) = listener.accept().unwrap();
-            let mut req = [0u8; 512];
-            let _ = sock.read(&mut req);
-            sock.write_all(
-                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
-            )
-            .unwrap();
+            ws::accept_handshake(&mut sock);
 
             // Read a whole masked client frame. A request over 125 bytes has a
             // 16-bit length; leaving it unread resets the socket on Windows and macOS.
