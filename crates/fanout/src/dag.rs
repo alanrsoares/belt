@@ -153,10 +153,45 @@ impl TaskGraph {
         }
 
         if order.len() != self.nodes.len() {
-            return Err("cyclical task dependency detected in workspace".to_string());
+            return Err(format!(
+                "cyclical task dependency detected in workspace: {}",
+                self.cycle_names(&in_degrees).join(", ")
+            ));
         }
 
         Ok(order)
+    }
+
+    /// Names of the tasks on a cycle, among the ones Kahn's algorithm left
+    /// unordered. Tasks that only wait on a cycle, or sit between two, are
+    /// left out.
+    fn cycle_names(&self, in_degrees: &[usize]) -> Vec<String> {
+        let stuck: HashSet<usize> = (0..self.nodes.len())
+            .filter(|&i| in_degrees[i] > 0)
+            .collect();
+        let mut names: Vec<String> = stuck
+            .iter()
+            .copied()
+            .filter(|&i| self.on_cycle(i, &stuck))
+            .map(|i| self.nodes[i].spec.name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// True when following dependents inside `within` leads back to `start`.
+    fn on_cycle(&self, start: usize, within: &HashSet<usize>) -> bool {
+        let mut seen = HashSet::new();
+        let mut stack: Vec<usize> = self.nodes[start].dependents.iter().copied().collect();
+        while let Some(i) = stack.pop() {
+            if i == start {
+                return true;
+            }
+            if within.contains(&i) && seen.insert(i) {
+                stack.extend(self.nodes[i].dependents.iter().copied());
+            }
+        }
+        false
     }
 
     /// Return tasks with in-degree 0 that can start immediately.
@@ -174,6 +209,51 @@ impl TaskGraph {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn cycle_error_names_only_the_tasks_in_the_cycle() {
+        let node = |id: usize, name: &str, deps: &[usize], dependents: &[usize]| TaskNode {
+            id,
+            spec: TaskSpec {
+                name: name.into(),
+                pkg_name: None,
+                script_name: name.into(),
+                runner_bin: "bun".into(),
+                args: vec![],
+                cwd: PathBuf::from("/root"),
+                color_idx: 0,
+                depends_on: None,
+                estimated_cost: 0,
+            },
+            depends_on: deps.iter().copied().collect(),
+            dependents: dependents.iter().copied().collect(),
+            rank: 0,
+        };
+        // a -> b -> a is the cycle; c waits on it; d is free.
+        let graph = TaskGraph {
+            nodes: vec![
+                node(0, "a", &[1], &[1, 2]),
+                node(1, "b", &[0], &[0]),
+                node(2, "c", &[0], &[]),
+                node(3, "d", &[], &[]),
+            ],
+        };
+        let err = graph.topological_order().unwrap_err();
+        assert!(err.ends_with(": a, b"), "{err}");
+
+        // bridge waits on one cycle and feeds another, but is on neither.
+        let graph = TaskGraph {
+            nodes: vec![
+                node(0, "a", &[1], &[1]),
+                node(1, "b", &[0], &[0, 2]),
+                node(2, "bridge", &[1], &[3]),
+                node(3, "d", &[2, 4], &[4]),
+                node(4, "e", &[3], &[3]),
+            ],
+        };
+        let err = graph.topological_order().unwrap_err();
+        assert!(err.ends_with(": a, b, d, e"), "{err}");
+    }
 
     #[test]
     fn topological_dependency_resolution() {

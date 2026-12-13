@@ -117,8 +117,16 @@ output, such as a build that empties the folder a typecheck emits into:
 }
 ```
 
-Tasks schedule longest-first (`test*` = 3, `*dashboard*`/`*ui*` = 2,
-`*:typecheck` = 1, default = 0; override via `cost`). Off a TTY or with
+Tasks schedule longest-first, with the critical path first. A task's cost is
+in rough seconds. The first match sets it:
+
+1. The target's `cost` in `fanout.json`.
+2. The duration measured on earlier passing runs in this workspace, kept in
+   `~/.local/share/belt/fanout/durations/` (`$XDG_DATA_HOME` wins).
+3. The name heuristic: `test*` = 3, `*dashboard*`/`*ui*` = 2,
+   `*:typecheck` = 1, default = 0.
+
+Off a TTY or with
 `CI=true`/`CI=1`, `fanout` emits GitHub Actions `::group::` and `::error::`
 annotations. Signals (`SIGINT`/`SIGTERM`/`SIGHUP`) kill running children and
 exit `130`.
