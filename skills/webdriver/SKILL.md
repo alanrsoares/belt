@@ -132,6 +132,8 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `--retakes <n>` — Retries for a failed take (default `1`).
 - `--plan` — Print per take whether it would be cached or recorded, then exit 0.
 - `--frames <dir>` — PNG at each caption; with `--dry-run`, a contact sheet.
+- `--deny-private` — Refuse requests to hosts that resolve to a loopback, RFC 1918, link-local (cloud metadata), CGNAT or IPv6 private address. Each redirect hop is checked again. A refused `goto` fails with `blocked: <host> resolves to <ip>`; refused subresources show as `ERR` in `requests`. Covers the driven tab and tabs taken with `tab`. It does not cover workers, or popups before `tab`. belt resolves the host separately from the browser, so a DNS answer that changes between the two lookups gets through.
+- `--idle-timeout <duration>` — With `--repl`: no command for that long closes the browser and exits 0, so a crashed parent leaves no Chromium behind.
 - `--init-script <file>` — JavaScript in every new document before the page's own, repeatable. The DOM is not built yet: wrap DOM work in `addEventListener("DOMContentLoaded", …)`.
 - `--narrate` — Speak captions while recording (`say` on macOS, else `espeak-ng`).
 - `--tts <backend>` — Narrate with `say`, `espeak`, `yappr`, `elevenlabs` (each `:voice`), or a command with `{out}` and `{text}`.
