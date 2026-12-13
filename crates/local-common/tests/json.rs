@@ -118,3 +118,74 @@ fn random_values_round_trip() {
         assert_eq!(back, value, "{text}");
     }
 }
+
+/// Bytes the grammar cares about, so mutations hit parser branches often.
+const INTERESTING: &[u8] = b"[]{}\",:\\-+0123456789.eEu \t\n\x00\x1f\xc3\xa9truefalsenull";
+
+impl Rng {
+    /// A position in `0..=len`.
+    fn pos(&mut self, len: usize) -> usize {
+        usize::try_from(self.below(len as u64 + 1)).unwrap_or_default()
+    }
+
+    fn byte(&mut self) -> u8 {
+        match self.below(3) {
+            0 => INTERESTING[self.pos(INTERESTING.len() - 1)],
+            _ => self.next().to_le_bytes()[0],
+        }
+    }
+
+    /// One random edit of `input`: flip, insert, delete, duplicate or truncate.
+    fn mutate(&mut self, input: &mut Vec<u8>) {
+        match self.below(5) {
+            0 if !input.is_empty() => {
+                let at = self.pos(input.len() - 1);
+                input[at] = self.byte();
+            }
+            1 => {
+                let at = self.pos(input.len());
+                let b = self.byte();
+                input.insert(at, b);
+            }
+            2 if !input.is_empty() => {
+                let at = self.pos(input.len() - 1);
+                input.remove(at);
+            }
+            3 => {
+                let (a, b) = (self.pos(input.len()), self.pos(input.len()));
+                let chunk = input[a.min(b)..a.max(b)].to_vec();
+                let at = self.pos(input.len());
+                input.splice(at..at, chunk);
+            }
+            _ => {
+                let at = self.pos(input.len());
+                input.truncate(at);
+            }
+        }
+    }
+}
+
+/// Stable-toolchain fuzzing: mutate the suite and random values and check
+/// that `parse` never panics and that whatever it accepts round-trips.
+#[test]
+fn mutated_input_never_panics_and_accepted_input_round_trips() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/jsontestsuite");
+    let mut seeds: Vec<Vec<u8>> = std::fs::read_dir(dir)
+        .expect("read jsontestsuite dir")
+        .map(|e| std::fs::read(e.expect("dir entry").path()).expect("read case"))
+        .collect();
+    let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+    seeds.extend((0..64).map(|_| rng.value(4).to_json_string().into_bytes()));
+
+    for i in 0..20_000 {
+        let mut input = seeds[i % seeds.len()].clone();
+        for _ in 0..=rng.below(4) {
+            rng.mutate(&mut input);
+        }
+        let text = String::from_utf8_lossy(&input);
+        if let Ok(value) = parse(&text) {
+            let again = value.to_json_string();
+            assert_eq!(parse(&again).as_ref(), Ok(&value), "{text:?}");
+        }
+    }
+}
