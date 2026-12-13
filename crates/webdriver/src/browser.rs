@@ -569,6 +569,23 @@ fn listed_page(port: u16, blank: bool) -> Option<String> {
     })
 }
 
+/// For tests that drive a real browser: `Ok(true)` when one is installed,
+/// `Ok(false)` (skip, with a note) when not. Under CI (`CI` set, as GitHub
+/// Actions does) a missing browser is an `Err`: a skip there would turn
+/// every browser test into a silent pass.
+#[doc(hidden)]
+pub fn test_browser_available() -> Result<bool, String> {
+    let ci = env::var("CI").is_ok_and(|v| !v.is_empty() && v != "false");
+    match find_browser(None) {
+        Ok(_) => Ok(true),
+        Err(e) if ci => Err(format!("CI needs a browser for this test: {e}")),
+        Err(_) => {
+            eprintln!("skipped: no Chromium-family browser found");
+            Ok(false)
+        }
+    }
+}
+
 pub fn find_browser(custom: Option<&str>) -> Result<PathBuf, String> {
     if let Some(c) = custom {
         let p = PathBuf::from(c);

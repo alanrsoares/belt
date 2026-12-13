@@ -33,9 +33,12 @@ fmt:
 fmt-check:
     cargo fmt --check
 
-# Full CI / QA gate, executed through fanout itself
+# Full CI / QA gate: lockfile, then fmt + clippy + tests in parallel through
+# fanout itself, then rustdoc. The pre-push hook runs this.
 qa:
-    cargo run --quiet -p fanout -- check
+    cargo fetch --locked --quiet
+    cargo run --quiet --locked -p fanout -- check
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --quiet
 
 # ------------------------------------------------------------------------------
 # Build

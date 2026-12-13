@@ -1,3 +1,5 @@
 #!/bin/sh
-# Enable with `just hooks`. Mirrors the CI lint gate; run `just qa` for tests.
-exec cargo clippy --workspace --all-targets --locked -- -D warnings
+# Enable with `just hooks`. Runs `just qa`: what CI checks on every OS, minus
+# the cross-platform matrix. Skip once with `git push --no-verify`.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+exec just qa

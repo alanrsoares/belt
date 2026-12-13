@@ -1,0 +1,7 @@
+# Local and CI use the same compiler, so clippy agrees on both. Bump on
+# purpose; the weekly "Toolchain canary" workflow flags a newer stable's
+# lints before a bump. The MSRV is `rust-version` in Cargo.toml, checked in CI.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

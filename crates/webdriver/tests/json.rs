@@ -9,7 +9,6 @@
 )]
 
 use local_common::json::{self, JsonValue};
-use webdriver::browser::find_browser;
 
 fn run(args: &[&str]) -> (i32, Vec<JsonValue>) {
     let args: Vec<String> = args.iter().map(ToString::to_string).collect();
@@ -30,8 +29,7 @@ fn field<'a>(v: &'a JsonValue, key: &str) -> &'a JsonValue {
 
 #[test]
 fn every_step_is_one_json_object() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (code, lines) = run(&[
@@ -83,7 +81,7 @@ fn every_step_is_one_json_object() {
 
 #[test]
 fn a_run_that_stops_still_reports_the_failed_step() {
-    if find_browser(None).is_err() {
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (code, lines) = run(&[

@@ -1,7 +1,7 @@
 //! `role=` locators against a real headless browser. Skips when none is
 //! installed, since the locator logic runs as page JavaScript.
 
-use webdriver::browser::{find_browser, BrowserInstance};
+use webdriver::browser::BrowserInstance;
 
 const PAGE: &str = "data:text/html,<dialog open>\
 <label for='book'>Book name</label><input id='book' value='Dune'>\
@@ -11,8 +11,7 @@ const PAGE: &str = "data:text/html,<dialog open>\
 
 #[test]
 fn role_matches_inputs_by_label_for_and_aria_labelledby() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
@@ -32,8 +31,7 @@ const SCOPED: &str = "data:text/html,<button id='bar'>Delete</button>\
 
 #[test]
 fn chaining_scopes_a_locator_to_a_container() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
@@ -65,8 +63,7 @@ const TWIN: &str =
 
 #[test]
 fn a_hidden_first_match_yields_to_a_visible_one() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
@@ -85,8 +82,7 @@ fn a_hidden_first_match_yields_to_a_visible_one() {
 /// Content beats a `title` tooltip, and a `placeholder` names a bare field.
 #[test]
 fn role_names_follow_chromes_order() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
@@ -103,8 +99,7 @@ fn role_names_follow_chromes_order() {
 /// #73: a miss with no shared words still names the buttons that are there.
 #[test]
 fn a_role_miss_lists_the_same_role() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
@@ -132,8 +127,7 @@ const PUBLISH: &str = "data:text/html,\
 
 #[test]
 fn an_exact_name_wins_over_a_substring() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
@@ -163,8 +157,7 @@ const GROUPS: &str = "data:text/html,\
 
 #[test]
 fn fieldset_and_table_take_implicit_roles_and_names() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
@@ -198,8 +191,7 @@ const EDGES: &str = "data:text/html,\
 
 #[test]
 fn role_locators_match_chromes_tree_on_edge_cases() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
@@ -232,8 +224,7 @@ const NOTES: &str = "data:text/html,\
 
 #[test]
 fn hit_notes_keep_case_and_hide_values() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
@@ -264,8 +255,7 @@ const ROLES: &str = "data:text/html,\
 
 #[test]
 fn implicit_roles_and_content_names_follow_chrome() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
