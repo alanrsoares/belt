@@ -165,6 +165,33 @@ list_assets() {
 
 ASSETS=$(list_assets)
 
+# One "<tag>\t<asset name>" line per tarball, plus a "<tag>\t" line per release
+# (so a release with no assets still shows), in API order, newest first.
+list_releases() {
+  printf '%s\n' "$RELEASE_JSON" |
+    tr ',' '\n' |
+    grep -oE '"(tag_name|name)" *: *"[^"]*"' |
+    awk -F'"' '
+      $2 == "tag_name" { tag = $4; print tag "\t"; next }
+      $2 == "name" && $4 ~ /\.tar\.gz$/ { print tag "\t" $4 }
+    '
+}
+
+# warn_if_skipped <tool> <asset>: latest mode takes the first release that has
+# the asset. When a newer release of the same tool lacks it (a failed build),
+# say so on stderr rather than quietly installing an older version.
+warn_if_skipped() {
+  crate=${1#belt-}
+  [ "$1" = belt ] && crate=belt
+  releases=$(list_releases)
+  newest=$(printf '%s\n' "$releases" | awk -F'\t' -v p="${crate}-v" 'index($1, p) == 1 { print $1; exit }')
+  picked=$(printf '%s\n' "$releases" | awk -F'\t' -v n="$2" '$2 == n { print $1; exit }')
+  if [ -n "$newest" ] && [ -n "$picked" ] && [ "$newest" != "$picked" ]; then
+    printf 'warning: %s has no %s-%s asset; installing v%s\n' \
+      "$newest" "$OS" "$ARCH" "${picked#*-v}" >&2
+  fi
+}
+
 # pick_asset <exact-name>: print the download ref, empty when absent.
 pick_asset() {
   printf '%s\n' "$ASSETS" | awk -F'\t' -v name="$1" '$1 == name { print $2; exit }'
@@ -229,6 +256,7 @@ for tool in $TOOLS; do
        CI builds macos-arm64, macos-x64, linux-x64, linux-arm64, and windows-x64."
   fi
   [ -f "$dir/$bin" ] || fail "$bin is missing from $asset"
+  [ "$MODE" = latest ] && warn_if_skipped "$tool" "$asset"
   install -m 755 "$dir/$bin" "$BIN_DIR/$bin" 2>/dev/null || {
     cp "$dir/$bin" "$BIN_DIR/$bin"
     chmod 755 "$BIN_DIR/$bin" 2>/dev/null || true
