@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/alanrsoares/belt/compare/fanout-v0.9.0...fanout-v0.10.0) (2026-12-13)
+
+
+### Features
+
+* **webdriver:** exact role names and hit note ([#91](https://github.com/alanrsoares/belt/issues/91)) ([4dfbe52](https://github.com/alanrsoares/belt/commit/4dfbe52880e889ec7f7ddf25cfd4a9008bb7468f))
+
 ## [0.9.0](https://github.com/alanrsoares/belt/compare/fanout-v0.8.2...fanout-v0.9.0) (2026-12-08)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/alanrsoares/belt/compare/belt-v0.8.1...belt-v0.9.0) (2026-12-13)
+
+
+### Features
+
+* **webdriver:** exact role names and hit note ([#91](https://github.com/alanrsoares/belt/issues/91)) ([4dfbe52](https://github.com/alanrsoares/belt/commit/4dfbe52880e889ec7f7ddf25cfd4a9008bb7468f))
+
 ## [0.8.1](https://github.com/alanrsoares/belt/compare/belt-v0.8.0...belt-v0.8.1) (2026-12-08)
 
 
