@@ -50,7 +50,8 @@ fn deny_private_blocks_a_redirect_to_loopback() {
         .navigate(&format!("http://public.test:{front_port}/"), 10_000)
         .unwrap_err();
     assert_eq!(err, "blocked: 127.0.0.1 resolves to 127.0.0.1");
-    assert_eq!(front_hits.load(Ordering::SeqCst), 1);
+    // Windows Chrome may retry the front request; only the secret count matters.
+    assert!(front_hits.load(Ordering::SeqCst) >= 1);
 
     let direct = cdp
         .navigate(&format!("http://127.0.0.1:{secret_port}/"), 10_000)
