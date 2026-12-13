@@ -9,13 +9,22 @@
 )]
 
 use local_common::json::{self, JsonValue};
-use webdriver::browser::find_browser;
 
 fn run(args: &[&str]) -> (i32, Vec<JsonValue>) {
     let args: Vec<String> = args.iter().map(ToString::to_string).collect();
     let mut out = Vec::new();
-    let code = webdriver::run(&args, &mut out).unwrap_or(1);
+    let result = webdriver::run(&args, &mut out);
     let text = String::from_utf8(out).unwrap();
+    // A run that stops on a failed step returns Err after printing it; one
+    // that printed nothing failed before any step (say, the launch).
+    let code = match result {
+        Ok(code) => code,
+        Err(e) if !text.is_empty() => {
+            eprintln!("run stopped: {e}");
+            1
+        }
+        Err(e) => panic!("run failed before any step: {e}"),
+    };
     let lines = text
         .lines()
         .map(|l| json::parse(l).unwrap_or_else(|e| panic!("not JSON: {l}: {e}")))
@@ -30,8 +39,7 @@ fn field<'a>(v: &'a JsonValue, key: &str) -> &'a JsonValue {
 
 #[test]
 fn every_step_is_one_json_object() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (code, lines) = run(&[
@@ -83,7 +91,7 @@ fn every_step_is_one_json_object() {
 
 #[test]
 fn a_run_that_stops_still_reports_the_failed_step() {
-    if find_browser(None).is_err() {
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (code, lines) = run(&[

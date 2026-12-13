@@ -2,7 +2,7 @@
 //! Skips when none is installed.
 
 use local_common::json::JsonValue;
-use webdriver::browser::{find_browser, BrowserInstance};
+use webdriver::browser::BrowserInstance;
 use webdriver::dsl::{Edge, Entrance};
 
 const PAGE: &str = "data:text/html,\
@@ -18,8 +18,7 @@ fn num(v: &JsonValue) -> f64 {
 
 #[test]
 fn scroll_zoom_and_a_scene_wipe() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
@@ -75,8 +74,7 @@ fn scroll_zoom_and_a_scene_wipe() {
 /// frame once zoomed, instead of being scaled off the right edge.
 #[test]
 fn zoom_keeps_a_side_panel_target_in_frame() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();

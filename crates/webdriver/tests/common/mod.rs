@@ -1,11 +1,10 @@
 //! Helpers shared by the integration tests that drive a real headless browser.
 
-use webdriver::browser::{find_browser, BrowserInstance};
+use webdriver::browser::BrowserInstance;
 use webdriver::cdp::CdpSession;
 
 pub(crate) fn launch() -> Option<(BrowserInstance, CdpSession)> {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return None;
     }
     Some(BrowserInstance::launch(None, true, None, &[]).unwrap())

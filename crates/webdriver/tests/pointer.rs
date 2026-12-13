@@ -4,7 +4,7 @@
 #![expect(clippy::unwrap_used, reason = "integration test helpers")]
 
 use local_common::json::JsonValue;
-use webdriver::browser::{find_browser, BrowserInstance};
+use webdriver::browser::BrowserInstance;
 use webdriver::cdp::PointerAt;
 
 const PAGE: &str = "data:text/html,\
@@ -39,8 +39,7 @@ fn kind(ev: &[JsonValue]) -> &str {
 
 #[test]
 fn drag_is_a_trusted_press_move_and_release() {
-    if find_browser(None).is_err() {
-        eprintln!("skipped: no Chromium-family browser found");
+    if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
