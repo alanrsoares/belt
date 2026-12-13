@@ -153,10 +153,41 @@ impl TaskGraph {
         }
 
         if order.len() != self.nodes.len() {
-            return Err("cyclical task dependency detected in workspace".to_string());
+            return Err(format!(
+                "cyclical task dependency detected in workspace: {}",
+                self.cycle_names(&in_degrees).join(", ")
+            ));
         }
 
         Ok(order)
+    }
+
+    /// Names of the tasks Kahn's algorithm left unordered, minus the ones
+    /// that only wait on a cycle, so the error names the cycle itself.
+    fn cycle_names(&self, in_degrees: &[usize]) -> Vec<String> {
+        let mut stuck: HashSet<usize> = (0..self.nodes.len())
+            .filter(|&i| in_degrees[i] > 0)
+            .collect();
+        // A task with no stuck dependent cannot close a loop; peel until fixed.
+        loop {
+            let tails: Vec<usize> = stuck
+                .iter()
+                .copied()
+                .filter(|&i| self.nodes[i].dependents.iter().all(|d| !stuck.contains(d)))
+                .collect();
+            if tails.is_empty() {
+                break;
+            }
+            for i in tails {
+                stuck.remove(&i);
+            }
+        }
+        let mut names: Vec<String> = stuck
+            .into_iter()
+            .map(|i| self.nodes[i].spec.name.clone())
+            .collect();
+        names.sort();
+        names
     }
 
     /// Return tasks with in-degree 0 that can start immediately.
@@ -174,6 +205,38 @@ impl TaskGraph {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn cycle_error_names_only_the_tasks_in_the_cycle() {
+        let node = |id: usize, name: &str, deps: &[usize], dependents: &[usize]| TaskNode {
+            id,
+            spec: TaskSpec {
+                name: name.into(),
+                pkg_name: None,
+                script_name: name.into(),
+                runner_bin: "bun".into(),
+                args: vec![],
+                cwd: PathBuf::from("/root"),
+                color_idx: 0,
+                depends_on: None,
+                estimated_cost: 0,
+            },
+            depends_on: deps.iter().copied().collect(),
+            dependents: dependents.iter().copied().collect(),
+            rank: 0,
+        };
+        // a -> b -> a is the cycle; c waits on it; d is free.
+        let graph = TaskGraph {
+            nodes: vec![
+                node(0, "a", &[1], &[1, 2]),
+                node(1, "b", &[0], &[0]),
+                node(2, "c", &[0], &[]),
+                node(3, "d", &[], &[]),
+            ],
+        };
+        let err = graph.topological_order().unwrap_err();
+        assert!(err.ends_with(": a, b"), "{err}");
+    }
 
     #[test]
     fn topological_dependency_resolution() {
