@@ -179,6 +179,11 @@ pub struct CdpSession {
     net: NetLog,
     /// `mock` answers with the body bytes each sends; the last match wins.
     mocks: Vec<(Mock, Vec<u8>)>,
+    /// `--deny-private`: pause every request and refuse private targets.
+    deny_private: bool,
+    /// `(frame id, reason)` of the last document request `--deny-private`
+    /// refused, so the `goto` that sent it fails with the reason.
+    blocked_document: Option<(String, String)>,
 }
 
 /// Viewport and emulation to put back before each take.
@@ -345,6 +350,8 @@ impl CdpSession {
             hit_note: None,
             net: NetLog::default(),
             mocks: Vec::new(),
+            deny_private: false,
+            blocked_document: None,
         }
     }
 
@@ -1450,8 +1457,14 @@ impl CdpSession {
 
     fn navigate_raw(&mut self, url: &str, timeout_ms: u64) -> Result<(), String> {
         let storage = self.arm_storage()?;
+        self.blocked_document = None;
         let navigated = self.call("Page.navigate", json::obj([("url", url.into())]));
-        if let Err(e) = navigated {
+        let blocked = self.blocked_document.take().filter(|(frame, _)| {
+            navigated
+                .as_ref()
+                .is_ok_and(|r| r.get("frameId").and_then(JsonValue::as_str) == Some(frame.as_str()))
+        });
+        if let Err(e) = navigated.and_then(|r| blocked.map_or(Ok(r), |(_, why)| Err(why))) {
             self.disarm_storage(storage);
             return Err(e);
         }
@@ -2518,17 +2531,27 @@ impl CdpSession {
         self.apply_mocks()
     }
 
+    /// Refuse requests, redirects included, to hosts that resolve to a
+    /// private, loopback or link-local address, in this tab and later ones.
+    pub fn deny_private(&mut self) -> Result<(), String> {
+        self.deny_private = true;
+        self.apply_mocks()
+    }
+
     /// Tell Chrome which URLs to pause for us. Each call replaces the last.
     fn apply_mocks(&mut self) -> Result<(), String> {
-        if self.mocks.is_empty() {
+        if self.mocks.is_empty() && !self.deny_private {
             self.call("Fetch.disable", JsonValue::Object(HashMap::new()))?;
             return Ok(());
         }
-        let patterns = self
-            .mocks
-            .iter()
-            .map(|(m, _)| json::obj([("urlPattern", m.pattern.clone().into())]))
-            .collect();
+        let patterns = if self.deny_private {
+            vec![json::obj([("urlPattern", "*".into())])]
+        } else {
+            self.mocks
+                .iter()
+                .map(|(m, _)| json::obj([("urlPattern", m.pattern.clone().into())]))
+                .collect()
+        };
         self.call(
             "Fetch.enable",
             json::obj([("patterns", JsonValue::Array(patterns))]),
@@ -2536,8 +2559,9 @@ impl CdpSession {
         Ok(())
     }
 
-    /// A paused request: answer it from the newest matching mock. Chrome
-    /// pauses only URLs a mock asked for, so a miss just continues.
+    /// A paused request: refuse it under `--deny-private` if it targets a
+    /// private address, else answer it from the newest matching mock. A
+    /// miss just continues.
     fn answer_paused(&mut self, params: Option<&JsonValue>) -> Result<(), String> {
         let Some(p) = params else { return Ok(()) };
         let id = p
@@ -2550,6 +2574,28 @@ impl CdpSession {
             .and_then(|r| r.get("url"))
             .and_then(JsonValue::as_str)
             .unwrap_or_default();
+        // Chrome pauses each redirect hop as its own request, so a redirect
+        // to an internal address is caught here too.
+        if let Some((host, ip)) = self
+            .deny_private
+            .then(|| network::private_address(url))
+            .flatten()
+        {
+            if p.get("resourceType").and_then(JsonValue::as_str) == Some("Document") {
+                let frame = p.get("frameId").and_then(JsonValue::as_str);
+                self.blocked_document = Some((
+                    frame.unwrap_or_default().to_string(),
+                    format!("blocked: {host} resolves to {ip}"),
+                ));
+            }
+            return self.send_nowait(
+                "Fetch.failRequest",
+                json::obj([
+                    ("requestId", id.into()),
+                    ("errorReason", "BlockedByClient".into()),
+                ]),
+            );
+        }
         let hit = self
             .mocks
             .iter()
@@ -2687,7 +2733,7 @@ impl CdpSession {
         if !self.headers.is_empty() {
             self.apply_headers()?;
         }
-        if !self.mocks.is_empty() {
+        if !self.mocks.is_empty() || self.deny_private {
             self.apply_mocks()?;
         }
         // A popup is listed with its URL before its document leaves

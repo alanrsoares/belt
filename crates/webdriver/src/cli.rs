@@ -48,6 +48,11 @@ pub struct CliOptions {
     pub json: bool,
     /// `--cdp`: drive the browser at this `DevTools` URL instead of launching one.
     pub cdp: Option<String>,
+    /// `--deny-private`: refuse requests to private, loopback and
+    /// link-local addresses.
+    pub deny_private: bool,
+    /// `--idle-timeout`: in `--repl`, exit once no command came for this long.
+    pub idle_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -85,6 +90,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
     let mut custom_browser = None;
     let mut browser_args: Vec<String> = Vec::new();
     let mut webgl = false;
+    let mut deny_private = false;
+    let mut idle_timeout_ms = None;
     let mut default_timeout_ms = 30_000;
     let mut headless = true;
     let mut quiet = false;
@@ -157,6 +164,19 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
             }
             "--webgl" => {
                 webgl = true;
+            }
+            "--deny-private" => {
+                deny_private = true;
+            }
+            "--idle-timeout" => {
+                let value = cursor
+                    .require_value("--idle-timeout", inline)
+                    .map_err(|_| "--idle-timeout requires a duration (e.g. 5m)".to_string())?;
+                idle_timeout_ms = Some(
+                    dsl::parse_duration_ms(&value)
+                        .map_err(|e| format!("--idle-timeout: {e}"))?
+                        .max(1),
+                );
             }
             "-s" | "--session" => {
                 let name = cursor
@@ -310,6 +330,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
     if steps.is_empty() && !read_stdin {
         return Ok(Action::Help);
     }
+    if idle_timeout_ms.is_some() && !read_stdin {
+        return Err("--idle-timeout needs --repl".to_string());
+    }
 
     if cdp.is_some() {
         // These need a browser belt starts itself.
@@ -354,6 +377,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
         plan,
         json,
         cdp,
+        deny_private,
+        idle_timeout_ms,
     })))
 }
 
@@ -487,6 +512,10 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         --repl, -               Stream commands from stdin, one per line
         --keep-going            Continue after a failed step (default: stop)
         --end-marker TEXT       In --repl, print TEXT on its own line after each command
+        --idle-timeout <dur>    In --repl, close the browser and exit 0 when no command
+                                arrives for this long (30s, 5m)
+        --deny-private          Refuse requests, redirects included, to hosts that resolve to a
+                                loopback, private, link-local or cloud-metadata address
         --dry-run               Skip record steps and speech, to check a script fast;
                                 with --prune-sessions, list what would be deleted
         --retake <take>         With 'record <path> takes': record this take again although

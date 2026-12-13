@@ -19,7 +19,7 @@ use local_common::format_size;
 use local_common::json::{self, JsonValue};
 use local_common::term::{color_enabled_for, file_uri, format_duration, Colour};
 use std::fs;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
@@ -328,6 +328,12 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
             return Err(format!("saved viewport {w}x{h}: {e}"));
         }
     }
+    if opts.deny_private {
+        if let Err(e) = session.deny_private() {
+            shutdown(&mut instance, &mut session, opts);
+            return Err(format!("--deny-private: {e}"));
+        }
+    }
     for source in &opts.init_scripts {
         if let Err(e) = session.add_init_script(source) {
             shutdown(&mut instance, &mut session, opts);
@@ -370,8 +376,7 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
     // Streaming mode keeps the browser alive and executes one command per line,
     // so an interactive drive pays the ~1s launch cost once instead of per call.
     if opts.stream_stdin {
-        let stdin = std::io::stdin();
-        for line in stdin.lock().lines() {
+        for line in stdin_lines(opts.idle_timeout_ms) {
             let line = line.map_err(|e| format!("failed to read stdin: {e}"))?;
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
@@ -431,6 +436,24 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
     failures += finish_recording(&mut session, opts, out, &c);
     shutdown(&mut instance, &mut session, opts);
     Ok(finish(failures, opts, overall_start, out, &c))
+}
+
+/// Lines from stdin. With an idle timeout they come through a reader thread,
+/// and the iterator ends when none arrives in time, as at end of input.
+fn stdin_lines(idle_ms: Option<u64>) -> Box<dyn Iterator<Item = std::io::Result<String>>> {
+    let Some(ms) = idle_ms else {
+        return Box::new(std::io::stdin().lines());
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let idle = std::time::Duration::from_millis(ms);
+    Box::new(std::iter::from_fn(move || rx.recv_timeout(idle).ok()))
 }
 
 fn execute_steps(
@@ -1640,6 +1663,8 @@ mod tests {
             custom_browser: None,
             browser_args: Vec::new(),
             webgl: false,
+            deny_private: false,
+            idle_timeout_ms: None,
             default_timeout_ms: 5_000,
             headless: true,
             quiet: false,

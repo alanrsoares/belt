@@ -4,6 +4,7 @@
 use local_common::base64;
 use local_common::json::JsonValue;
 use std::collections::HashMap;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::path::Path;
 
 /// Requests kept per run. Past this the log stops growing, so a page that
@@ -502,6 +503,69 @@ fn obj(pairs: Vec<(&str, JsonValue)>) -> JsonValue {
     JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
+/// For `--deny-private`: the host of an http(s) or ws(s) `url` and the
+/// first private address it resolves to, if any. A host that does not
+/// resolve passes: the browser cannot reach it either.
+pub fn private_address(url: &str) -> Option<(String, IpAddr)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let default_port = match scheme.to_ascii_lowercase().as_str() {
+        "http" | "ws" => 80,
+        "https" | "wss" => 443,
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = match host_port.strip_prefix('[') {
+        // `[v6]:port`
+        Some(v6) => {
+            let (host, after) = v6.split_once(']')?;
+            (host, after.strip_prefix(':'))
+        }
+        None => match host_port.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (host_port, None),
+        },
+    };
+    let port = port.and_then(|p| p.parse().ok()).unwrap_or(default_port);
+    let addrs: Vec<IpAddr> = match host.parse::<IpAddr>() {
+        Ok(ip) => vec![ip],
+        Err(_) => (host, port)
+            .to_socket_addrs()
+            .map_or_default(|a| a.map(|s| s.ip()).collect()),
+    };
+    addrs
+        .into_iter()
+        .find(|ip| is_private(*ip))
+        .map(|ip| (host.to_string(), ip))
+}
+
+/// Loopback, RFC 1918, link-local (cloud metadata), CGNAT, unspecified,
+/// and their IPv6 counterparts, IPv4-mapped included.
+fn is_private(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b))
+        }
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_private(IpAddr::V4(v4)),
+            None => {
+                let first = v6.segments()[0];
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || (first & 0xfe00) == 0xfc00 // unique local
+                    || (first & 0xffc0) == 0xfe80 // link-local
+            }
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,6 +655,45 @@ mod tests {
             har.get("startedDateTime").and_then(JsonValue::as_str),
             Some("2023-11-14T22:13:20.000Z")
         );
+    }
+
+    #[test]
+    fn private_address_finds_internal_targets() {
+        let hit = |u: &str| private_address(u).map(|(h, ip)| format!("{h} {ip}"));
+        assert_eq!(
+            hit("http://127.0.0.1:8080/x").as_deref(),
+            Some("127.0.0.1 127.0.0.1")
+        );
+        assert_eq!(
+            hit("http://169.254.169.254/latest/meta-data").as_deref(),
+            Some("169.254.169.254 169.254.169.254")
+        );
+        assert_eq!(
+            hit("https://u:p@10.1.2.3/").as_deref(),
+            Some("10.1.2.3 10.1.2.3")
+        );
+        assert_eq!(hit("http://[::1]:3000/").as_deref(), Some("::1 ::1"));
+        assert_eq!(
+            hit("http://[::ffff:192.168.0.1]/").as_deref(),
+            Some("::ffff:192.168.0.1 ::ffff:192.168.0.1")
+        );
+        assert!(hit("http://localhost/").is_some_and(|h| h.starts_with("localhost ")));
+        for public in [
+            "https://8.8.8.8/",
+            "http://[2606:4700::1111]/",
+            "http://172.32.0.1/",
+            "data:text/html,hi",
+            "about:blank",
+            "http://no-such-host.invalid/",
+        ] {
+            assert_eq!(hit(public), None, "{public}");
+        }
+        for private in ["100.64.0.1", "172.31.255.255", "0.0.0.0", "192.168.1.1"] {
+            assert!(hit(&format!("http://{private}/")).is_some(), "{private}");
+        }
+        for private in ["fd00:ec2::254", "fe80::1"] {
+            assert!(hit(&format!("http://[{private}]/")).is_some(), "{private}");
+        }
     }
 
     #[test]
