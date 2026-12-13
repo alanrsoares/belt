@@ -16,15 +16,19 @@ pub(crate) fn serve(body: &'static str) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     std::thread::spawn(move || {
+        // One thread per connection: Chrome on Windows preconnects sockets
+        // it may never use, and a blocking read on one stalls the rest.
         for mut sock in listener.incoming().flatten() {
-            let _ = sock.read(&mut [0u8; 2048]);
-            let _ = sock.write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            );
+            std::thread::spawn(move || {
+                let _ = sock.read(&mut [0u8; 2048]);
+                let _ = sock.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            });
         }
     });
     url
