@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/alanrsoares/belt/compare/pr-v0.3.0...pr-v0.4.0) (2026-12-13)
+
+
+### Features
+
+* **webdriver:** exact role names and hit note ([#91](https://github.com/alanrsoares/belt/issues/91)) ([4dfbe52](https://github.com/alanrsoares/belt/commit/4dfbe52880e889ec7f7ddf25cfd4a9008bb7468f))
+
 ## [0.3.0](https://github.com/alanrsoares/belt/compare/pr-v0.2.1...pr-v0.3.0) (2026-12-08)
 
 
