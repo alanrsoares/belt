@@ -15,11 +15,12 @@ const MAX_HEADER_LEN: u64 = 8192;
 /// RFC 6455 section 1.3: appended to the key before hashing.
 const ACCEPT_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
+/// A client over `S`: a `TcpStream` in use, an in-memory stream in tests.
 #[derive(Debug)]
-pub struct WebSocketClient {
+pub struct WebSocketClient<S = TcpStream> {
     /// Reads are buffered so a frame header costs no syscall; writes go
     /// straight to the inner stream.
-    reader: BufReader<TcpStream>,
+    reader: BufReader<S>,
     /// The `DevTools` port and page path, so a session can find other tabs.
     pub(crate) port: u16,
     pub(crate) path: String,
@@ -112,6 +113,18 @@ impl WebSocketClient {
             return Err("websocket handshake: wrong or missing Sec-WebSocket-Accept".to_string());
         }
         Ok(())
+    }
+}
+
+impl<S: Read + Write> WebSocketClient<S> {
+    /// A client over a stream that has already done the handshake.
+    #[cfg(test)]
+    fn over(stream: S) -> Self {
+        Self {
+            reader: BufReader::new(stream),
+            port: 0,
+            path: String::new(),
+        }
     }
 
     fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
@@ -512,6 +525,66 @@ mod tests {
                 err.contains(want),
                 "{bytes:02X?}: want {want:?}, got: {err}"
             );
+        }
+    }
+
+    /// Server bytes in, client bytes discarded.
+    #[derive(Debug)]
+    struct Replay(std::io::Cursor<Vec<u8>>);
+
+    impl Read for Replay {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl Write for Replay {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Stable-toolchain fuzzing of the frame reader: mutate valid frame
+    /// streams and check that reading them never panics and always ends.
+    #[test]
+    fn mutated_frames_never_panic() {
+        let seeds: [&[u8]; 6] = [
+            &[0x81, 5, b'h', b'e', b'l', b'l', b'o'],
+            &[0x01, 2, b'h', b'e', 0x89, 1, b'p', 0x80, 1, b'y'],
+            &[0x88, 4, 0x03, 0xE8, b'o', b'k'],
+            &[0x81, 126, 0, 3, b'a', b'b', b'c', 0x8A, 0],
+            &[0x81, 127, 0, 0, 0, 0, 0, 0, 0, 2, 0xC3, 0xA9],
+            &[0x81, 127, 0, 0, 0, 0, 0x0F, 0xFF, 0xFF, 0xFF],
+        ];
+        // xorshift64*: a fixed seed keeps a failure reproducible.
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move |n: usize| {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            usize::try_from(state.wrapping_mul(0x2545_F491_4F6C_DD1D) % (n as u64 + 1)).unwrap()
+        };
+
+        for i in 0..20_000 {
+            let mut input = seeds[i % seeds.len()].to_vec();
+            for _ in 0..=next(3) {
+                let at = next(input.len());
+                match next(3) {
+                    0 if at < input.len() => input[at] = u8::try_from(next(255)).unwrap(),
+                    1 => input.insert(at, u8::try_from(next(255)).unwrap()),
+                    _ => input.truncate(at),
+                }
+            }
+            let mut client = WebSocketClient::over(Replay(std::io::Cursor::new(input)));
+            // Every successful read consumes at least one frame header.
+            for _ in 0..64 {
+                if client.read_text().is_err() {
+                    break;
+                }
+            }
         }
     }
 }
