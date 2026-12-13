@@ -1872,46 +1872,38 @@ impl CdpSession {
         let Some(object_id) = candidate else {
             return Ok(Err(format!("no element matched '{spec}'")));
         };
-        self.note_hit(spec, &object_id);
-        if !need_visible {
+        self.hit_note = None;
+        let want = role_locator_name(spec);
+        if !need_visible && want.is_none() {
             return Ok(Ok(object_id));
         }
-        let visible = self.call_on(
+        // One round trip for both checks: this runs on every retry.
+        let probe = self.call_on(
             &object_id,
             r"function() {
-                if (window.__wd) return window.__wd.visible(this);
-                if (!this || !this.getClientRects().length) return false;
+                const wd = window.__wd;
+                if (wd) return [wd.visible(this), wd.label(this, true)];
+                if (!this || !this.getClientRects().length) return [false, ''];
                 const s = getComputedStyle(this);
-                return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0;
+                return [s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0, ''];
             }",
         );
-        if matches!(visible, Ok(JsonValue::Bool(true))) {
+        let (visible, label) = match &probe {
+            Ok(JsonValue::Array(v)) => (
+                matches!(v.first(), Some(JsonValue::Bool(true))),
+                v.get(1).and_then(JsonValue::as_str).unwrap_or(""),
+            ),
+            _ => (false, ""),
+        };
+        if visible || !need_visible {
+            if let Some((role, want)) = want {
+                self.hit_note = hit_note(&role, &want, label);
+            }
             return Ok(Ok(object_id));
         }
         self.release(&object_id);
         // A probe that failed says nothing about visibility.
-        visible.map(|_| Err(format!("'{spec}' matched but is not visible")))
-    }
-
-    /// After a successful lookup: if a `role=` locator's name part did not
-    /// name the element it landed on exactly, remember the hit's name so the
-    /// step can print it — a wrong target is then visible at a glance.
-    fn note_hit(&mut self, spec: &str, object_id: &str) {
-        self.hit_note = None;
-        let Some((role, want)) = role_locator_name(spec) else {
-            return;
-        };
-        let Ok(JsonValue::String(hit_name)) = self.call_on(
-            object_id,
-            "function() {\n  if (window.__wd) return window.__wd.name(this);\n  return '';\n}",
-        ) else {
-            return;
-        };
-        let hit_name = hit_name.trim();
-        if hit_name.is_empty() || hit_name == want {
-            return;
-        }
-        self.hit_note = Some(format!("{role} \"{hit_name}\""));
+        probe.map(|_| Err(format!("'{spec}' matched but is not visible")))
     }
 
     /// Take the hit note computed by the last successful locator lookup.
@@ -3410,13 +3402,65 @@ fn throw_if_exception(resp: &JsonValue) -> Result<(), String> {
     Ok(())
 }
 
-/// Up to three nodes ranked by how many of the locator's words (3+ chars,
-/// any case) their name shares as whole words, then by the locator's role. Words come
-/// first: the wrong role with the right name is the usual miss (a
-/// `combobox` taken for a `button`). Only the last `>>` part counts.
+/// Splits a locator on ` >> ` the way the page's `__wd.split` does: outside
+/// CSS brackets, parentheses and quotes, and with `text=`/`role=` values
+/// taken as plain text. A Rust-side reading must land on the same part the
+/// page resolves.
+fn locator_parts(spec: &str) -> Vec<&str> {
+    let b = spec.as_bytes();
+    let plain_at = |i: usize| {
+        let s = spec[i..].trim_start();
+        s.starts_with("text=") || s.starts_with("role=")
+    };
+    let mut parts = Vec::new();
+    let (mut from, mut depth, mut quote, mut plain) = (0, 0usize, None, plain_at(0));
+    let mut i = 0;
+    while i < b.len() {
+        let ch = b[i];
+        if !plain {
+            if let Some(q) = quote {
+                if ch == b'\\' {
+                    i += 1;
+                } else if ch == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            match ch {
+                b'"' | b'\'' => {
+                    quote = Some(ch);
+                    i += 1;
+                    continue;
+                }
+                b'[' | b'(' => depth += 1,
+                b']' | b')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        let sep = depth == 0
+            && i + 4 <= b.len()
+            && b[i].is_ascii_whitespace()
+            && &b[i + 1..i + 3] == b">>"
+            && b[i + 3].is_ascii_whitespace();
+        if sep {
+            parts.push(&spec[from..i]);
+            from = i + 4;
+            i = from;
+            depth = 0;
+            quote = None;
+            plain = plain_at(from);
+            continue;
+        }
+        i += 1;
+    }
+    parts.push(&spec[from..]);
+    parts
+}
+
 /// The last part of a chained locator, and its role if it is `role=`.
 fn locator_tail(spec: &str) -> (&str, Option<String>) {
-    let last = spec.rsplit(">>").next().unwrap_or(spec).trim();
+    let last = locator_parts(spec).pop().unwrap_or(spec).trim();
     let role = last.strip_prefix("role=").map(|r| {
         r.split_once(':')
             .map_or(r, |(r, _)| r)
@@ -3428,28 +3472,33 @@ fn locator_tail(spec: &str) -> (&str, Option<String>) {
 
 /// The queried role and name for a `role=` locator, for the hit note:
 /// `None` when the locator is not a `role=` form or queries no name. The
-/// name strips the exact-match `=` and surrounding quotes.
+/// name is normalised as the page does: exact-match `=` and surrounding
+/// quotes stripped, whitespace collapsed, lowercased.
 fn role_locator_name(spec: &str) -> Option<(String, String)> {
-    let last = spec.rsplit(">>").next().unwrap_or(spec).trim();
-    let rest = last.strip_prefix("role=")?;
-    let (role, name) = match rest.find(':') {
-        Some(i) => (&rest[..i], Some(rest[i + 1..].trim())),
-        None => (rest, None),
-    };
-    let name = name?;
-    // Match the JS side, which lowercases both the queried name and the
-    // element's accessible name before comparing.
-    let want = name.strip_prefix('=').unwrap_or(name).trim().to_lowercase();
-    let quoted = want.len() >= 2
-        && matches!(want.as_bytes().first(), Some(b'"' | b'\''))
-        && want.as_bytes().first() == want.as_bytes().last();
-    let want = if quoted {
-        want[1..want.len() - 1].to_string()
-    } else {
-        want
-    };
-    Some((role.trim().to_lowercase(), want))
+    let (last, role) = locator_tail(spec);
+    let (_, name) = last.strip_prefix("role=")?.split_once(':')?;
+    let name = name.trim();
+    let name = name.strip_prefix('=').unwrap_or(name).trim();
+    let name = ['"', '\'']
+        .iter()
+        .find_map(|&q| name.strip_prefix(q)?.strip_suffix(q))
+        .unwrap_or(name);
+    let want = name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    // An empty query names nothing: there is nothing to differ from.
+    (!want.is_empty()).then(|| (role.unwrap_or_default(), want))
 }
+
+/// `<role> "<Label>"` when the element's display label differs from the
+/// queried name; the label keeps its case and never holds a field's value.
+fn hit_note(role: &str, want: &str, label: &str) -> Option<String> {
+    (!label.is_empty() && label.to_lowercase() != want).then(|| format!("{role} \"{label}\""))
+}
+
+/// Up to five snapshot nodes with the locator's role, in reading order.
 fn same_role<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
     let (_, Some(role)) = locator_tail(spec) else {
         return Vec::new();
@@ -3457,6 +3506,10 @@ fn same_role<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode>
     nodes.iter().filter(|n| n.role == role).take(5).collect()
 }
 
+/// Up to three nodes ranked by how many of the locator's words (3+ chars,
+/// any case) their name shares as whole words, then by the locator's role.
+/// Words come first: the wrong role with the right name is the usual miss
+/// (a `combobox` taken for a `button`). Only the last `>>` part counts.
 fn suggest<'a>(spec: &str, nodes: &'a [SnapshotNode]) -> Vec<&'a SnapshotNode> {
     let (last, role) = locator_tail(spec);
     let text = last
@@ -3568,7 +3621,58 @@ fn truncate_middle(s: &str, limit: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::sample_wait;
+    use super::{hit_note, locator_parts, role_locator_name, sample_wait};
+
+    #[test]
+    fn locator_parts_split_like_the_page() {
+        assert_eq!(
+            locator_parts("role=dialog >> role=button:Go"),
+            ["role=dialog", "role=button:Go"]
+        );
+        // `>>` without surrounding whitespace is part of a name.
+        assert_eq!(locator_parts("role=button:A>>B"), ["role=button:A>>B"]);
+        // Inside CSS quotes or brackets it is not a separator.
+        assert_eq!(
+            locator_parts(r#"sel=[aria-label="A >> B"]"#),
+            [r#"sel=[aria-label="A >> B"]"#]
+        );
+        // An apostrophe in a plain `text=` value is not a quote.
+        assert_eq!(
+            locator_parts("text=Don't >> role=button"),
+            ["text=Don't", "role=button"]
+        );
+    }
+
+    #[test]
+    fn role_locator_name_normalises_like_the_page() {
+        let n = |s| role_locator_name(s);
+        assert_eq!(
+            n("role=Button:Publish"),
+            Some(("button".into(), "publish".into()))
+        );
+        assert_eq!(
+            n(r#"role=button:="Save   changes""#),
+            Some(("button".into(), "save changes".into()))
+        );
+        assert_eq!(
+            n("role=x >> role=button:A>>B"),
+            Some(("button".into(), "a>>b".into()))
+        );
+        assert_eq!(n("role=button"), None);
+        // An empty name queries nothing, so no note can print a field's value.
+        assert_eq!(n("role=textbox:"), None);
+        assert_eq!(n("text=Publish"), None);
+    }
+
+    #[test]
+    fn hit_note_keeps_case_and_skips_equal_names() {
+        assert_eq!(
+            hit_note("button", "publish", "Show what Publishing holds").as_deref(),
+            Some("button \"Show what Publishing holds\"")
+        );
+        assert_eq!(hit_note("button", "publish", "Publish"), None);
+        assert_eq!(hit_note("textbox", "pass", ""), None);
+    }
 
     #[test]
     fn sample_waits_sum_to_the_requested_duration() {

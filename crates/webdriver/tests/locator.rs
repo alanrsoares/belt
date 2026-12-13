@@ -183,3 +183,67 @@ fn fieldset_and_table_take_implicit_roles_and_names() {
     assert_eq!(id(&mut cdp, "role=region:Pricing"), "\"named\"");
     assert_eq!(id(&mut cdp, "role=textbox:Number"), "\"cc\"");
 }
+
+/// Review fixes on #91: visibility before the exact pick, authored region
+/// names only, case-insensitive explicit roles, aria-label over legend, a
+/// fieldset's own legend only, and collapsed query whitespace.
+const EDGES: &str = "data:text/html,\
+<div hidden><button id='hidden'>Publish</button></div>\
+<button id='shown'>Publish now</button>\
+<section id='bare'><p>Intro text</p></section>\
+<div id='tab' role='Tab'>Home</div>\
+<fieldset id='pay' aria-label='Payment'><legend>Billing details</legend></fieldset>\
+<fieldset id='outer'><fieldset id='inner'><legend>Address</legend></fieldset></fieldset>\
+<button id='save'>Save changes</button>";
+
+#[test]
+fn role_locators_match_chromes_tree_on_edge_cases() {
+    if find_browser(None).is_err() {
+        eprintln!("skipped: no Chromium-family browser found");
+        return;
+    }
+    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
+    cdp.navigate(EDGES, 10_000).unwrap();
+
+    let id = |cdp: &mut _, spec: &str, visible: bool| {
+        let js = format!("window.__wd.find({spec:?}, {visible})?.id ?? 'none'");
+        webdriver::cdp::CdpSession::evaluate(cdp, &webdriver::locator::with_prelude(&js))
+            .unwrap()
+            .to_json_string()
+    };
+    // A hidden exact match yields to a visible substring match...
+    assert_eq!(id(&mut cdp, "role=button:Publish", true), "\"shown\"");
+    // ...but `:=` stays strict, and the hidden match still comes back.
+    assert_eq!(id(&mut cdp, "role=button:=Publish", true), "\"hidden\"");
+    assert_eq!(id(&mut cdp, "role=region", false), "\"none\"");
+    assert_eq!(id(&mut cdp, "role=tab:Home", false), "\"tab\"");
+    assert_eq!(id(&mut cdp, "role=group:Payment", false), "\"pay\"");
+    assert_eq!(id(&mut cdp, "role=group:Address", false), "\"inner\"");
+    assert_eq!(
+        id(&mut cdp, r#"role=button:="Save   changes""#, false),
+        "\"save\""
+    );
+}
+
+/// The hit note keeps the element's case, and never prints a field's value.
+const NOTES: &str = "data:text/html,\
+<button>Show what Publishing holds</button>\
+<input type='password' value='hunter2'>";
+
+#[test]
+fn hit_notes_keep_case_and_hide_values() {
+    if find_browser(None).is_err() {
+        eprintln!("skipped: no Chromium-family browser found");
+        return;
+    }
+    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
+    cdp.navigate(NOTES, 10_000).unwrap();
+
+    cdp.wait_for("role=button:Publish", 2_000).unwrap();
+    assert_eq!(
+        cdp.take_hit_note().as_deref(),
+        Some("button \"Show what Publishing holds\"")
+    );
+    cdp.wait_for("role=textbox:hunter", 2_000).unwrap();
+    assert_eq!(cdp.take_hit_note(), None);
+}

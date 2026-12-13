@@ -19,33 +19,52 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
     const s = getComputedStyle(el);
     return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0;
   },
-  // Chrome's order: labels, then content, then `title` (a tooltip) and
-  // `placeholder`. Labels come before `value`, so a filled field still
-  // matches its label.
-  name(el) {
+  // Chrome's order: labelledby, aria-label, then native labels (<label>,
+  // a fieldset's own <legend>, a table's own <caption>, `alt`), content,
+  // then `title` (a tooltip) and `placeholder`. Labels come before `value`,
+  // so a filled field still matches its label. `display` keeps the case and
+  // drops a field's value, so a printed name never leaks typed text (a
+  // password); matching goes through `name()`.
+  label(el, display) {
     const text = (e) => ((e && e.textContent) || '').trim();
     const join = (els) => els.map(text).filter(Boolean).join(' ');
     const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-    // A fieldset is named by its first <legend>, and a table by its
-    // <caption>; both sit before generic labels in the name order.
-    const legend = el.tagName === 'FIELDSET' && el.querySelector('legend');
-    const caption = el.tagName === 'TABLE' && el.querySelector('caption');
-    // A field's text is its options or initial value, never its name.
-    const field = /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
-    const pressable = el.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(el.type);
+    const tag = el.tagName;
+    const own = tag === 'FIELDSET' ? ':scope > legend' : tag === 'TABLE' ? ':scope > caption' : null;
+    // A field's text is its options or initial value, never its name; a
+    // group or table is never named by its content either.
+    const field = own !== null || /^(INPUT|SELECT|TEXTAREA)$/.test(tag);
+    const pressable = tag === 'INPUT' && /^(submit|button|reset)$/i.test(el.type);
     const v = join(ids.map((id) => document.getElementById(id))) ||
-      (legend ? text(legend) : '') || (caption ? text(caption) : '') ||
       el.getAttribute('aria-label') ||
       join(Array.from(el.labels || [])) ||
+      (own ? text(el.querySelector(own)) : '') ||
       el.getAttribute('alt') ||
       (field ? '' : text(el)) ||
       (pressable ? el.value : '') ||
-      el.getAttribute('title') || el.getAttribute('placeholder') || el.value || '';
+      el.getAttribute('title') || el.getAttribute('placeholder') ||
+      (display ? '' : el.value) || '';
     // Accessible names collapse formatting whitespace, line breaks included.
-    return String(v).replace(/\s+/g, ' ').trim().toLowerCase();
+    return String(v).replace(/\s+/g, ' ').trim();
+  },
+  name(el) {
+    return window.__wd.label(el, false).toLowerCase();
+  },
+  // Built once: `role()` runs for every element on each probe.
+  roles: {
+    button: 'button', select: 'combobox', textarea: 'textbox', img: 'img',
+    h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading',
+    h6: 'heading', nav: 'navigation', table: 'table', ul: 'list', ol: 'list',
+    li: 'listitem', form: 'form', dialog: 'dialog', main: 'main',
+    header: 'banner', footer: 'contentinfo', summary: 'button',
+    fieldset: 'group', legend: 'none',
+    hr: 'separator', progress: 'progressbar', meter: 'meter',
+    output: 'status', article: 'article', aside: 'complementary',
+    option: 'option'
   },
   role(el) {
-    const explicit = el.getAttribute('role');
+    // An explicit role is a token list; the first token wins, any case.
+    const explicit = (el.getAttribute('role') || '').trim().toLowerCase().split(/\s+/)[0];
     if (explicit) return explicit;
     const tag = el.tagName.toLowerCase();
     if (tag === 'a') return el.hasAttribute('href') ? 'link' : null;
@@ -56,19 +75,14 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
       if (t === 'search') return 'searchbox';
       return 'textbox';
     }
-    // A <section> is a region only when it has a name; a bare one is generic.
-    const region = tag === 'section' && window.__wd.name(el) !== '';
-    return {
-      button: 'button', select: 'combobox', textarea: 'textbox', img: 'img',
-      h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading',
-      h6: 'heading', nav: 'navigation', table: 'table', ul: 'list', ol: 'list',
-      li: 'listitem', form: 'form', dialog: 'dialog', main: 'main',
-      header: 'banner', footer: 'contentinfo', summary: 'button',
-      fieldset: 'group', legend: 'none',
-      hr: 'separator', progress: 'progressbar', meter: 'meter',
-      output: 'status', article: 'article', aside: 'complementary',
-      option: 'option', section: region ? 'region' : null
-    }[tag] || null;
+    // A <section> is a region only when authored with a name; its content
+    // does not count, so a bare one stays generic.
+    if (tag === 'section') {
+      const named = ['aria-label', 'aria-labelledby', 'title']
+        .some((a) => (el.getAttribute(a) || '').trim());
+      return named ? 'region' : null;
+    }
+    return window.__wd.roles[tag] || null;
   },
   // `data-wd-overlay` marks the recording cursor and captions, never targets.
   // `a >> b` finds `a`, then `b` among its descendants, so two same-named
@@ -81,8 +95,9 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
     const shown = visible && window.__wd.findAll(spec, true).find(window.__wd.visible);
     return shown || window.__wd.findAll(spec, false)[0] || null;
   },
-  // `visible` drops hidden `text=` matches of the last part before the
-  // innermost pick, so a hidden inner copy never shadows a visible button.
+  // `visible` drops hidden `text=` and `role=` matches of the last part
+  // before the innermost or exact-name pick, so a hidden copy never shadows
+  // a visible one.
   findAll(spec, visible) {
     const parts = window.__wd.split(spec);
     return parts.reduce(
@@ -140,30 +155,33 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
       // `role=button`, `role=button:Publish`, `role=button:="Publish"`:
       // the first `:` separates the role, an optional `=` on the name
       // demands a full-name match. Quotes around the name are delimiters.
-      const unquote = (s) => {
-        const q = s.slice(0, 1);
-        return s.length >= 2 && q !== '' && (q === '"' || q === "'") && s.slice(-1) === q
-          ? s.slice(1, -1) : s;
-      };
       const rest = spec.slice(5);
       const sep = rest.indexOf(':');
       const role = (sep < 0 ? rest : rest.slice(0, sep)).trim().toLowerCase();
-      let namePart = sep < 0 ? null : rest.slice(sep + 1).trim();
-      const exact = namePart !== null && namePart.slice(0, 1) === '=';
-      if (exact) namePart = namePart.slice(1).trim();
-      if (namePart !== null) namePart = unquote(namePart);
-      const want = namePart === null ? null : namePart.toLowerCase();
-      const matches = filter((e) => window.__wd.role(e) === role &&
-        (want === null || window.__wd.name(e).includes(want)));
-      // An exact name (case-insensitive, whitespace collapsed by name())
-      // wins over a substring, so `:Publish` hits the button named
-      // "Publish", not one merely containing it; `:="..."` refuses the
-      // substring fallback.
+      let want = sep < 0 ? null : rest.slice(sep + 1).trim();
+      const exact = want !== null && want.startsWith('=');
       if (want !== null) {
-        const precise = matches.filter((e) => window.__wd.name(e) === want);
-        if (precise.length || exact) return precise;
+        if (exact) want = want.slice(1).trim();
+        const quoted = want.match(/^(["'])([\s\S]*)\1$/);
+        // Normalised like name(): lowercase, whitespace collapsed.
+        want = (quoted ? quoted[2] : want).replace(/\s+/g, ' ').trim().toLowerCase();
       }
-      return matches;
+      // Each name is computed once: it walks text and labels.
+      let hits = filter((e) => window.__wd.role(e) === role)
+        .map((e) => [e, want === null ? '' : window.__wd.name(e)])
+        .filter(([, n]) => want === null || n.includes(want));
+      // Visibility before the exact-name pick, so a hidden "Publish" never
+      // hides a visible "Publish now". With nothing visible, `find` asks
+      // again without `visible` and gets the hidden match for its message.
+      if (visible) hits = hits.filter(([e]) => window.__wd.visible(e));
+      // An exact name wins over a substring, so `:Publish` hits the button
+      // named "Publish", not one merely containing it; `:="..."` refuses
+      // the substring fallback.
+      if (want !== null) {
+        const precise = hits.filter(([, n]) => n === want);
+        if (precise.length || exact) hits = precise;
+      }
+      return hits.map(([e]) => e);
     }
     return Array.from(root.querySelectorAll(spec.startsWith('sel=') ? spec.slice(4) : spec));
   },
