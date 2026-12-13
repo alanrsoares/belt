@@ -67,8 +67,10 @@ jobs:
         with:
           ref: ${{ env.TAG }}
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.cross }}
+      # rust-toolchain.toml pins the compiler cargo actually runs, so the
+      # target must be added to that toolchain, not to `stable` above.
+      - if: ${{ matrix.cross }}
+        run: rustup target add "${{ matrix.cross }}"
       - run: cargo build --release --locked -p "${{ needs.plan.outputs.crate }}"
       - if: ${{ matrix.cross }}
         run: cargo build --release --locked -p "${{ needs.plan.outputs.crate }}" --target "${{ matrix.cross }}"
@@ -99,6 +101,9 @@ jobs:
 
   release:
     needs: [plan, build]
+    # Publish whatever built even when one matrix job failed, so a broken
+    # target does not leave the release without assets. The run still ends red.
+    if: ${{ !cancelled() && needs.plan.outputs.bin != '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
