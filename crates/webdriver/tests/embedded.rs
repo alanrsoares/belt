@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use webdriver::browser::{test_browser_available, BrowserInstance};
 
 /// A server on 127.0.0.1 that answers every request with `reply` and counts
-/// the requests it got.
+/// the requests it got. A connection that sends nothing (Chrome on Windows
+/// preconnects sockets) is not a request.
 fn serve(reply: String) -> (u16, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -21,7 +22,9 @@ fn serve(reply: String) -> (u16, Arc<AtomicUsize>) {
     let counted = Arc::clone(&hits);
     std::thread::spawn(move || {
         for mut sock in listener.incoming().flatten() {
-            let _ = sock.read(&mut [0u8; 4096]);
+            if sock.read(&mut [0u8; 4096]).unwrap_or(0) == 0 {
+                continue;
+            }
             counted.fetch_add(1, Ordering::SeqCst);
             let _ = sock.write_all(reply.as_bytes());
         }

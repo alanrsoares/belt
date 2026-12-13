@@ -76,7 +76,7 @@ impl Tts {
             )),
             "espeak" | "espeak-ng" => Ok(with_voice(words("espeak-ng --stdin -w {out}"), "-v")),
             "yappr" => Ok(Tts::ElevenLabs {
-                url: env_or("YAPPR_URL", YAPPR_URL),
+                url: env_or("ELEVENLABS_URL", YAPPR_URL),
                 voice: voice.unwrap_or_else(|| YAPPR_VOICE.to_string()),
                 // yappr ignores the model; it runs whatever engine it loaded.
                 model: ELEVENLABS_MODEL.to_string(),
@@ -581,7 +581,7 @@ mod tests {
         assert_eq!(&say[..3], ["say", "-v", "Samantha"]);
         assert!(matches!(
             Tts::parse("yappr:af_sky").unwrap(),
-            Tts::ElevenLabs { url, voice, .. } if voice == "af_sky" && url == env_or("YAPPR_URL", YAPPR_URL)
+            Tts::ElevenLabs { url, voice, .. } if voice == "af_sky" && url == env_or("ELEVENLABS_URL", YAPPR_URL)
         ));
         assert_eq!(
             Tts::parse("piper --output_file {out}").unwrap(),

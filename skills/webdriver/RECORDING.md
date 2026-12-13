@@ -52,6 +52,17 @@ Detail for `record`, takes, captions, scenes and narration. `SKILL.md` lists eac
 
 `scene <title> [cut|fade|dissolve|wipe|slide|card] [left|right|up|down] [--over 500ms]` arms an entrance; the title is the chapter. The next `goto` or `reload` plays it and cuts the load out of the video. Any other step plays it on this page, where wipe, slide and dissolve dip through black. The first scene fades up from black. Defaults: `fade`; `wipe`/`slide` go `left`. `card` holds the title, then fades in.
 
+## Options
+
+- `--dry-run` — Skip `record` and speech to check a walkthrough in seconds.
+- `--retake <take>` — Re-record a cached take: number, scene title, or `all`. Repeatable.
+- `--retakes <n>` — Retries for a failed take (default `1`).
+- `--plan` — Print per take whether it would be cached or recorded, then exit 0.
+- `--frames <dir>` — PNG at each caption; with `--dry-run`, a contact sheet.
+- `--narrate` — Speak captions while recording (`say` on macOS, else `espeak-ng`).
+- `--tts <backend>` — Narrate with `say`, `espeak`, [`yappr`](https://github.com/alanrsoares/yappr), `elevenlabs` (each `:voice`), or a command with `{out}` and `{text}`.
+- `--tts-refresh` — Remake cached speech.
+
 ## Checking before recording
 
 - `--dry-run` skips `record` and speech; scenes, zooms and captions still play. Fix every `err` here first.
@@ -65,8 +76,8 @@ Detail for `record`, takes, captions, scenes and narration. `SKILL.md` lists eac
 - Cache: `~/.local/share/belt/webdriver/tts/`, by backend and text, most recent up to 64 MB; clips the run uses are never pruned. `--tts-refresh` remakes them for changes the key cannot see (yappr's engine, a server-side voice setting).
 - A caption made later (`--repl`) is cut out of the video while its speech is made.
 - Backends take `:voice`: `say:Samantha`, `yappr:af_sky`, `elevenlabs:<voice_id>`. Any other value is a command, run without a shell, with `{out}` for the WAV to write and `{text}` for the text (else text on stdin).
-- `yappr`: `elevenlabs` aimed at `$YAPPR_URL` (default `http://localhost:8000`), voice `af_aoede` by default. Start it with `bun run serve` in yappr.
 - `elevenlabs`: `POST $ELEVENLABS_URL/v1/text-to-speech/<voice_id>?output_format=pcm_24000` (default `https://api.elevenlabs.io`), `$ELEVENLABS_API_KEY` as `xi-api-key` when set (sent to `curl` on stdin), `$ELEVENLABS_MODEL` (default `eleven_multilingual_v2`). Any server with the same API works. 2 requests at once (`$ELEVENLABS_CONCURRENCY` for more); `429`/`5xx` retry with backoff, honouring `Retry-After`. One failed clip does not stop the others caching.
+- `yappr` ([alanrsoares/yappr](https://github.com/alanrsoares/yappr)): a local alternative to ElevenLabs or any compatible service, with no API key needed. It is `elevenlabs` with `$ELEVENLABS_URL` defaulting to `http://localhost:8000`, voice `af_aoede` by default; `$YAPPR_URL` is no longer read. By default, requests stay on the machine. A remote `$ELEVENLABS_URL` receives the caption text, and `$ELEVENLABS_API_KEY` when set. Start it with `bun run serve` in yappr.
 
 ```sh
 # demo.wd

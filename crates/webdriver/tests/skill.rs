@@ -1,5 +1,6 @@
-//! Keeps `skills/webdriver/SKILL.md` in step with `webdriver --help`: every
-//! verb and long flag must appear in both, so neither can drift.
+//! Keeps `skills/webdriver/` in step with `webdriver --help`: every verb and
+//! long flag must appear in both, so neither can drift. Verbs live in
+//! `SKILL.md`; flags may live in `SKILL.md` or `RECORDING.md`.
 
 #![expect(clippy::expect_used, reason = "integration test helpers")]
 
@@ -7,6 +8,7 @@ use local_common::term::Colour;
 use std::collections::BTreeSet;
 
 const SKILL: &str = include_str!("../../../skills/webdriver/SKILL.md");
+const RECORDING: &str = include_str!("../../../skills/webdriver/RECORDING.md");
 
 fn help() -> String {
     let mut buf = Vec::new();
@@ -53,9 +55,9 @@ fn help_flags(help: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// First code span of each `- ` bullet under a `## heading`.
-fn skill_items(heading: &str) -> Vec<&'static str> {
-    section(SKILL, heading, |l| l.starts_with("## "))
+/// First code span of each `- ` bullet under a `## heading` in `doc`.
+fn skill_items(doc: &'static str, heading: &str) -> Vec<&'static str> {
+    section(doc, heading, |l| l.starts_with("## "))
         .into_iter()
         .filter_map(|l| l.strip_prefix("- `"))
         .filter_map(|l| l.split('`').next())
@@ -64,7 +66,7 @@ fn skill_items(heading: &str) -> Vec<&'static str> {
 
 #[test]
 fn skill_verbs_match_help() {
-    let skill: BTreeSet<_> = skill_items("## Verbs")
+    let skill: BTreeSet<_> = skill_items(SKILL, "## Verbs")
         .iter()
         .map(|s| s.split_whitespace().next().unwrap_or_default().to_string())
         .collect();
@@ -73,8 +75,9 @@ fn skill_verbs_match_help() {
 
 #[test]
 fn skill_flags_match_help() {
-    let skill: BTreeSet<_> = skill_items("## Options")
+    let skill: BTreeSet<_> = [SKILL, RECORDING]
         .into_iter()
+        .flat_map(|doc| skill_items(doc, "## Options"))
         .flat_map(long_flags)
         .collect();
     assert_eq!(

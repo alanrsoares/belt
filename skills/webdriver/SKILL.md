@@ -32,15 +32,15 @@ One line per step: `ok`, `ok <payload>`, `warn <detail>`, or `err <message>`. Ex
 | Locator | Matches |
 | :--- | :--- |
 | `text=Some label` | Innermost element containing the text |
-| `role=button:Save` | ARIA role and accessible name, as in Chrome's tree (`placeholder` names an unlabelled field). Buttons, links, headings, tabs, options, rows and cells are named by their text; containers (dialog, region, group, article, list) only by `aria-label`, `aria-labelledby` or their own legend/caption/figcaption. An exact name wins over a substring: `:Publish` hits the button named “Publish”, not one merely containing it, unless that one is hidden |
+| `role=button:Save` | ARIA role and accessible name, as in Chrome's tree (`placeholder` names an unlabelled field). Buttons, links, headings, tabs, options, rows and cells are named by their text; fields (including a select) by their label; containers (dialog, region, article, list) only by `aria-label`, `aria-labelledby` or their legend/caption. An exact name wins over a visible substring match |
 | `role=button:="Save"` | Exact accessible name, case-insensitive and whitespace-collapsed; no substring fallback |
 | `sel=<css>` or bare CSS | CSS selector |
 | `ref=e7` | Handle from the last `snapshot` or `find` in the same command, `--repl` or `--session`. A new call has no refs: use `role=` or `text=` |
 | `a >> b` | `b` inside `a`: `role=alertdialog >> role=button:Delete`. Chains; not for `ref=` |
 
-Actions retry until the element is present and visible, up to `--timeout`, so skip `wait-for` before `click`. `click`, `fill`, `type`, `check` and `select` also wait until it is enabled (not `disabled`, not `aria-disabled="true"`, not in a disabled `fieldset`), and fail `… matched but is disabled` if it never is. Of several matches, the first visible wins (`upload` takes the first, hidden or not). Input is real browser events, so React `onChange` fires. When a `role=` locator lands on an element whose name differs from the one queried, the step prints it — `ok button "Show what Publishing holds"` — so a wrong target is visible at once.
+Actions retry until the element is present and visible, up to `--timeout`, so skip `wait-for` before `click`. `click`, `fill`, `type`, `check` and `select` also wait until it is enabled (`disabled`, `aria-disabled="true"` and disabled `fieldset` count), and fail `… matched but is disabled` if it never is. Of several matches, the first visible wins (`upload` takes the first, hidden or not). Input is real browser events. When a `role=` match has a different name from the query, the step prints it (`ok button "Show what Publishing holds"`), so check it.
 
-A miss explains itself: nodes sharing a word (`did you mean e12 button "Save changes"`), else nodes of the same role (`same role: …`), with refs usable at once. A blank tab says no page loaded; a hidden match names the viewport.
+A miss suggests nodes sharing a word, else nodes of the same role, with refs usable at once: `did you mean e12 button "Save changes"`.
 
 ## Verbs
 
@@ -107,7 +107,7 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `requests [filter]` — Requests since launch (or URL containing filter): status (`ERR` on failure), method, URL, type, size, time, `mocked`.
 - `har <path>` — Request log as HAR 1.2, no bodies.
 - `mock <url-pattern> [--status <n>] [--body <text> | --file <path>] [--type <mime>]` — Answer matching requests (default 200, empty) in this and later tabs. Pattern spans the whole URL: `*` any run, `?` one char (`*/api/users*`). Type from `--type`, file extension, or JSON-looking body. CORS open. `--abort` fails the request; `mock clear` removes all. Newest match wins.
-- `include <file> [name=value ...]` — `--file` only, own line. Splice in another script (shared login). Path is relative to the including file. Pairs fill it by `--var` rules; no pairs means literal. Cycles fail with the chain. Errors nest: `line 2: login.wd: line 3: …`.
+- `include <file> [name=value ...]` — `--file` only, own line. Splice in another script (shared login), path relative to the including file. Pairs fill it by `--var` rules; no pairs means literal. Cycles fail.
 - `close` — End the run (for `--repl`).
 
 ## Options
@@ -120,7 +120,7 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `--older-than <duration>` — With `--prune-sessions`: `30d`, `12h`, `90m`.
 - `-b, --browser <path>` — Browser binary.
 - `--browser-arg <flag>` — Extra browser flag, repeatable. Root runs already add `--no-sandbox --disable-dev-shm-usage`.
-- `--webgl` — Drop the built-in `--disable-gpu` (no `--browser-arg` can). Software rendering also needs `--browser-arg=--use-angle=swiftshader --browser-arg=--enable-unsafe-swiftshader`. A dead GPU process makes `getContext("webgl")` null for minutes; its `gl_factory`/`Exiting GPU process` lines print as `warn` and stay in `console --errors`.
+- `--webgl` — Drop the built-in `--disable-gpu` (no `--browser-arg` can). Software rendering also needs `--browser-arg=--use-angle=swiftshader --browser-arg=--enable-unsafe-swiftshader`.
 - `--cdp <url>` — Attach to a running Chromium (a browserless container, a pre-warmed browser) at `ws://host:port[/path][?token=…]` or `http://…` instead of launching one. The `?query` goes on every DevTools request. Opens its own tab and closes it at exit; a `/devtools/page/<id>` URL drives that tab and leaves it open. The browser keeps running. No TLS: put `wss://` behind a local proxy. Not with `--headed`, `--browser`, `--browser-arg`, `--webgl`, `--session`, `--user-data-dir` or `record`.
 - `-t, --timeout <duration>` — Default step timeout (`30s`).
 - `-f, --file <path>` — Read steps from a script file.
@@ -128,23 +128,18 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `--repl, -` — Commands from stdin, one per line.
 - `--keep-going` — Continue after a failed step.
 - `--end-marker <text>` — In `--repl`, print the text after each command.
-- `--dry-run` — Skip `record` and speech to check a walkthrough in seconds. With `--prune-sessions`, list what would go.
-- `--retake <take>` — Re-record a cached take: number, scene title, or `all`. Repeatable.
-- `--retakes <n>` — Retries for a failed take (default `1`).
-- `--plan` — Print per take whether it would be cached or recorded, then exit 0.
-- `--frames <dir>` — PNG at each caption; with `--dry-run`, a contact sheet.
-- `--deny-private` — Refuse requests to hosts that resolve to a loopback, RFC 1918, link-local (cloud metadata), CGNAT or IPv6 private address. Each redirect hop is checked again. A refused `goto` fails with `blocked: <host> resolves to <ip>`; refused subresources show as `ERR` in `requests`. Covers the driven tab and tabs taken with `tab`. It does not cover workers, or popups before `tab`. belt resolves the host separately from the browser, so a DNS answer that changes between the two lookups gets through.
+- `--dry-run` — With `--prune-sessions`, list what would go. For walkthroughs, see [`RECORDING.md`](RECORDING.md).
+- `--deny-private` — Refuse requests to hosts that resolve to a private, loopback, link-local (cloud metadata) or CGNAT address, at each redirect hop. A refused `goto` fails `blocked: <host> resolves to <ip>`; subresources show `ERR` in `requests`. Not covered: workers, popups before `tab`, and a DNS answer that changes between belt's lookup and the browser's.
 - `--idle-timeout <duration>` — With `--repl`: no command for that long closes the browser and exits 0, so a crashed parent leaves no Chromium behind.
 - `--init-script <file>` — JavaScript in every new document before the page's own, repeatable. The DOM is not built yet: wrap DOM work in `addEventListener("DOMContentLoaded", …)`.
-- `--narrate` — Speak captions while recording (`say` on macOS, else `espeak-ng`).
-- `--tts <backend>` — Narrate with `say`, `espeak`, `yappr`, `elevenlabs` (each `:voice`), or a command with `{out}` and `{text}`.
-- `--tts-refresh` — Remake cached speech.
 - `--headed` — Show the browser window.
 - `--json` — One JSON object per step (see Output). Works with `-q`, `--repl` and `--end-marker`.
 - `-q, --quiet` — Only steps with a payload.
 - `-v, --verbose` — Step numbers and timings.
 - `-h, --help` — Help.
 - `-V, --version` — Version.
+
+Recording flags (`--narrate`, `--tts`, `--tts-refresh`, `--frames`, `--plan`, `--retake`, `--retakes`) are in [`RECORDING.md`](RECORDING.md).
 
 ## Recipes
 
