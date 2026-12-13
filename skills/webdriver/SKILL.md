@@ -70,6 +70,7 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `title` — Page title.
 - `find <query>` — Interactive nodes whose name contains the text or whose role matches; refs work with `click`.
 - `text [css]` — Visible text of `main`/`body` or a match. Cheaper than `html`.
+- `markdown [loc]` — Readable content as Markdown under `Title:` and `URL:` lines: headings, paragraphs, absolute links, lists, code, quotes, image alts, simple tables. Skips nav, header, footer, aside, forms and hidden elements. Same root and cap as `text`; cheaper than `html` and keeps more structure than `text`.
 - `dialog accept [text]|dismiss` — Answer later JS dialogs (default accept). Persists.
 - `a11y` — Basic findings (alt, labels, names, ids, lang). Not a WCAG audit.
 - `console [--errors|--full|--clear]` — Buffered console errors, repeats collapsed.

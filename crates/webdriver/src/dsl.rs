@@ -114,6 +114,10 @@ pub enum Step {
     Text {
         selector: Option<String>,
     },
+    /// The readable content as Markdown, with the title and URL.
+    Markdown {
+        selector: Option<String>,
+    },
     Snapshot {
         all: bool,
     },
@@ -293,6 +297,7 @@ impl Step {
             Step::Dialog { .. } => "dialog",
             Step::Find { .. } => "find",
             Step::Text { .. } => "text",
+            Step::Markdown { .. } => "markdown",
             Step::Console { .. } => "console",
             Step::Screenshot { .. } => "screenshot",
             Step::Pdf { .. } => "pdf",
@@ -1346,7 +1351,7 @@ fn parse_marked(
                 idx += 1;
                 steps.push(Step::Find { query });
             }
-            "text" => {
+            "text" | "markdown" => {
                 idx += 1;
                 let selector = if idx < tokens.len() && !verb_at(idx) && !url_at(idx) {
                     idx += 1;
@@ -1354,7 +1359,11 @@ fn parse_marked(
                 } else {
                     None
                 };
-                steps.push(Step::Text { selector });
+                steps.push(if tok == "text" {
+                    Step::Text { selector }
+                } else {
+                    Step::Markdown { selector }
+                });
             }
             "console" => {
                 idx += 1;
@@ -1700,6 +1709,7 @@ const VERBS: &[&str] = &[
     "a11y",
     "dialog",
     "text",
+    "markdown",
     "find",
     "console",
     "snapshot",
