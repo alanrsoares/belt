@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.15.0...webdriver-v0.16.0) (2026-12-13)
+
+
+### Features
+
+* **webdriver:** exact role names and hit note ([#91](https://github.com/alanrsoares/belt/issues/91)) ([4dfbe52](https://github.com/alanrsoares/belt/commit/4dfbe52880e889ec7f7ddf25cfd4a9008bb7468f))
+* **webdriver:** json output and session pruning ([#93](https://github.com/alanrsoares/belt/issues/93)) ([c83c8c3](https://github.com/alanrsoares/belt/commit/c83c8c3ef63806db0caf27fbd769b9dd53ee7f31)), closes [#77](https://github.com/alanrsoares/belt/issues/77) [#85](https://github.com/alanrsoares/belt/issues/85) [#86](https://github.com/alanrsoares/belt/issues/86)
+
 ## [0.15.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.14.0...webdriver-v0.15.0) (2026-12-11)
 
 

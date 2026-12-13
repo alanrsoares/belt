@@ -9,6 +9,7 @@ pub mod network;
 pub mod record;
 mod takes;
 pub mod tts;
+mod ws;
 
 use browser::BrowserInstance;
 use cdp::{CdpSession, ConsoleEntry};
@@ -535,6 +536,9 @@ fn run_step(
             | Step::Reload { .. }
             | Step::Scene { .. }
             | Step::Storage(_)
+            | Step::Cookie(_)
+            | Step::Header(_)
+            | Step::InitScript { .. }
             | Step::Mock(_)
             | Step::Setup(_)
     ) {
@@ -927,6 +931,24 @@ fn run_step(
         }
         Step::Storage(op) => {
             session.queue_storage(op);
+            Outcome::with("applies at the next goto or reload")
+        }
+        Step::Cookie(op) => {
+            let url = session.cookie(op)?;
+            if url.is_empty() {
+                Outcome::ok()
+            } else {
+                Outcome::with(url)
+            }
+        }
+        Step::Header(op) => {
+            session.header(op)?;
+            Outcome::ok()
+        }
+        Step::InitScript { path } => {
+            let source = fs::read_to_string(path)
+                .map_err(|e| format!("failed to read init script '{path}': {e}"))?;
+            session.add_verb_init_script(source)?;
             Outcome::with("applies at the next goto or reload")
         }
         Step::Emulate(emulation) => {
@@ -1583,12 +1605,7 @@ mod tests {
 
         let server = thread::spawn(move || {
             let (mut sock, _) = listener.accept().unwrap();
-            let mut req = [0u8; 512];
-            let _ = sock.read(&mut req);
-            sock.write_all(
-                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
-            )
-            .unwrap();
+            ws::accept_handshake(&mut sock);
 
             // Read a whole masked client frame. A request over 125 bytes has a
             // 16-bit length; leaving it unread resets the socket on Windows and macOS.

@@ -16,6 +16,26 @@ pub enum StorageOp {
     },
 }
 
+/// A `cookie` step.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CookieOp {
+    /// For `url`, or the current page's when `None`.
+    Set {
+        name: String,
+        value: String,
+        url: Option<String>,
+    },
+    /// Every cookie in the browser.
+    Clear,
+}
+
+/// A `header` step.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HeaderOp {
+    Set { name: String, value: String },
+    Clear,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     Goto(String),
@@ -229,6 +249,15 @@ pub enum Step {
     /// `localStorage` change for the next `goto` or `reload`, before the
     /// page's own scripts run.
     Storage(StorageOp),
+    /// Set or clear cookies now, in the browser's cookie jar.
+    Cookie(CookieOp),
+    /// Extra request headers for every later request, in this and later tabs.
+    Header(HeaderOp),
+    /// Run the JavaScript in `path` in every new document from the next
+    /// `goto` or `reload` on, as `--init-script` does.
+    InitScript {
+        path: String,
+    },
     /// List the open tabs.
     Tabs,
     /// Drive tab number `pick`, or the first whose URL or title contains it.
@@ -305,6 +334,9 @@ impl Step {
             Step::Check { .. } => "uncheck",
             Step::Emulate(_) => "emulate",
             Step::Storage(_) => "storage",
+            Step::Cookie(_) => "cookie",
+            Step::Header(_) => "header",
+            Step::InitScript { .. } => "init-script",
             Step::Tabs => "tabs",
             Step::Tab { .. } => "tab",
             Step::Requests { .. } => "requests",
@@ -1487,6 +1519,57 @@ fn parse_marked(
                 };
                 steps.push(Step::Storage(op));
             }
+            "cookie" => {
+                idx += 1;
+                let op = match tokens.get(idx).map(String::as_str) {
+                    Some("set") => {
+                        let (Some(name), Some(value)) =
+                            (tokens.get(idx + 1).cloned(), tokens.get(idx + 2).cloned())
+                        else {
+                            return Err("'cookie set' requires <name> <value> [url]".to_string());
+                        };
+                        let url = tokens.get(idx + 3).filter(|u| is_url(u)).cloned();
+                        idx += 3 + usize::from(url.is_some());
+                        CookieOp::Set { name, value, url }
+                    }
+                    Some("clear") => {
+                        idx += 1;
+                        CookieOp::Clear
+                    }
+                    _ => return Err("cookie requires set <name> <value> [url] or clear".into()),
+                };
+                steps.push(Step::Cookie(op));
+            }
+            "header" => {
+                idx += 1;
+                let op = match tokens.get(idx).map(String::as_str) {
+                    Some("set") => {
+                        let (Some(name), Some(value)) =
+                            (tokens.get(idx + 1).cloned(), tokens.get(idx + 2).cloned())
+                        else {
+                            return Err("'header set' requires <name> <value>".to_string());
+                        };
+                        idx += 3;
+                        HeaderOp::Set { name, value }
+                    }
+                    Some("clear") => {
+                        idx += 1;
+                        HeaderOp::Clear
+                    }
+                    _ => return Err("header requires set <name> <value> or clear".into()),
+                };
+                steps.push(Step::Header(op));
+            }
+            "init-script" => {
+                idx += 1;
+                let path = tokens
+                    .get(idx)
+                    .filter(|_| !verb_at(idx))
+                    .cloned()
+                    .ok_or("'init-script' requires a JavaScript file")?;
+                idx += 1;
+                steps.push(Step::InitScript { path });
+            }
             "tabs" => {
                 idx += 1;
                 steps.push(Step::Tabs);
@@ -1722,6 +1805,9 @@ const VERBS: &[&str] = &[
     "emulate",
     "setup",
     "storage",
+    "cookie",
+    "header",
+    "init-script",
     "tabs",
     "tab",
     "requests",
@@ -2275,6 +2361,42 @@ mod tests {
     fn a11y_is_a_verb() {
         let steps = parse_script("a11y\nurl", 1000).unwrap();
         assert_eq!(steps, vec![Step::A11y, Step::Url]);
+    }
+
+    #[test]
+    fn cookie_header_and_init_script_parse() {
+        assert_eq!(
+            parse_script(
+                "cookie set sid abc\ncookie set sid abc https://a.test/\ncookie clear\n\
+                 header set X-Test 1\nheader clear\ninit-script hook.js",
+                1000
+            )
+            .unwrap(),
+            [
+                Step::Cookie(CookieOp::Set {
+                    name: "sid".into(),
+                    value: "abc".into(),
+                    url: None,
+                }),
+                Step::Cookie(CookieOp::Set {
+                    name: "sid".into(),
+                    value: "abc".into(),
+                    url: Some("https://a.test/".into()),
+                }),
+                Step::Cookie(CookieOp::Clear),
+                Step::Header(HeaderOp::Set {
+                    name: "X-Test".into(),
+                    value: "1".into(),
+                }),
+                Step::Header(HeaderOp::Clear),
+                Step::InitScript {
+                    path: "hook.js".into(),
+                },
+            ]
+        );
+        assert!(parse_script("cookie set sid", 1000).is_err());
+        assert!(parse_script("header set X-Test", 1000).is_err());
+        assert!(parse_script("init-script", 1000).is_err());
     }
 
     #[test]
