@@ -23,9 +23,24 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub struct BrowserInstance {
-    child: Child,
-    user_data_dir: PathBuf,
-    is_persistent: bool,
+    kind: Kind,
+}
+
+/// A browser belt launched and owns, or one it attached to with `--cdp`.
+#[derive(Debug)]
+enum Kind {
+    Local {
+        child: Child,
+        user_data_dir: PathBuf,
+        is_persistent: bool,
+    },
+    /// Never closed or killed: only the tab belt opened is closed.
+    Remote {
+        host: String,
+        port: u16,
+        query: String,
+        opened_tab: Option<String>,
+    },
 }
 
 /// Flags belt always passes. `--webgl` omits `--disable-gpu`.
@@ -238,9 +253,11 @@ impl BrowserInstance {
         match setup {
             Ok(session) => Ok((
                 Self {
-                    child,
-                    user_data_dir: data_dir,
-                    is_persistent,
+                    kind: Kind::Local {
+                        child,
+                        user_data_dir: data_dir,
+                        is_persistent,
+                    },
                 },
                 session,
             )),
@@ -256,25 +273,91 @@ impl BrowserInstance {
 }
 
 impl BrowserInstance {
+    /// Drive a running browser at a `DevTools` endpoint (`--cdp`): a
+    /// `ws://` or `http://` URL. A `/devtools/page/…` path drives that page;
+    /// any other opens a new tab. The URL's `?query` (a token) is kept on
+    /// every `DevTools` request.
+    pub fn attach(url: &str) -> Result<(Self, CdpSession), String> {
+        let (host, port, path, query) = parse_cdp_url(url)?;
+        let (page, opened_tab) = if path.starts_with("/devtools/page/") {
+            (path, None)
+        } else {
+            // Newer Chrome wants PUT, older GET.
+            let new = format!("/json/new{query}");
+            let target = http_request(&host, port, "PUT", &new)
+                .ok()
+                .and_then(|b| json::parse(&b).ok())
+                .filter(|t| page_path(t).is_some())
+                .or_else(|| {
+                    let b = http_request(&host, port, "GET", &new).ok()?;
+                    json::parse(&b).ok()
+                })
+                .ok_or_else(|| format!("--cdp: could not open a tab at {host}:{port}"))?;
+            let page = page_path(&target)
+                .ok_or_else(|| format!("--cdp: {host}:{port} did not return a page target"))?;
+            let id = target
+                .get("id")
+                .and_then(JsonValue::as_str)
+                .map(str::to_string);
+            (page, id)
+        };
+        let mut instance = Self {
+            kind: Kind::Remote {
+                host: host.clone(),
+                port,
+                query: query.clone(),
+                opened_tab,
+            },
+        };
+        let connected = WebSocketClient::connect(&host, port, &format!("{page}{query}"))
+            .map_err(|e| format!("--cdp: {e}"))
+            .and_then(|ws| {
+                let mut session = CdpSession::new(ws);
+                session.enable_domains().map(|()| session)
+            });
+        match connected {
+            Ok(session) => Ok((instance, session)),
+            Err(e) => {
+                instance.release();
+                Err(e)
+            }
+        }
+    }
+
+    /// Close the tab `attach` opened, if any.
+    fn release(&mut self) {
+        if let Kind::Remote {
+            host,
+            port,
+            query,
+            opened_tab: tab @ Some(_),
+        } = &mut self.kind
+        {
+            if let Some(id) = tab.take() {
+                let _ = http_request(host, *port, "GET", &format!("/json/close/{id}{query}"));
+            }
+        }
+    }
+
     /// Shut the browser down cleanly so a persistent profile survives.
     ///
     /// Chrome writes cookies and localStorage to disk on exit; killing it
     /// outright loses everything the run just authenticated. Ephemeral profiles
-    /// are thrown away anyway, so they skip the wait.
+    /// are thrown away anyway, so they skip the wait. An attached browser is
+    /// left running; only the tab belt opened is closed.
     pub fn shutdown(&mut self, session: &mut CdpSession) {
-        if !self.is_persistent {
-            return;
-        }
-
-        let _ = session.close_browser();
-        let deadline = Instant::now() + Duration::from_secs(5);
-
-        loop {
-            match self.child.try_wait() {
-                Ok(None) if Instant::now() < deadline => {
+        match &mut self.kind {
+            Kind::Remote { .. } => self.release(),
+            Kind::Local {
+                is_persistent: false,
+                ..
+            } => {}
+            Kind::Local { child, .. } => {
+                let _ = session.close_browser();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
                     thread::sleep(Duration::from_millis(25));
                 }
-                _ => return,
             }
         }
     }
@@ -282,11 +365,56 @@ impl BrowserInstance {
 
 impl Drop for BrowserInstance {
     fn drop(&mut self) {
-        local_common::process::terminate(&mut self.child);
-        if !self.is_persistent {
-            let _ = fs::remove_dir_all(&self.user_data_dir);
+        if let Kind::Local {
+            child,
+            user_data_dir,
+            is_persistent,
+        } = &mut self.kind
+        {
+            local_common::process::terminate(child);
+            if !*is_persistent {
+                let _ = fs::remove_dir_all(user_data_dir);
+            }
         }
     }
+}
+
+/// `(host, port, path, ?query)` of a `--cdp` URL. `wss://` is refused:
+/// belt has no TLS.
+fn parse_cdp_url(url: &str) -> Result<(String, u16, String, String), String> {
+    let rest = url
+        .strip_prefix("ws://")
+        .or_else(|| url.strip_prefix("http://"))
+        .ok_or_else(|| {
+            if url.starts_with("wss://") || url.starts_with("https://") {
+                format!("--cdp: '{url}' needs TLS, which belt does not speak; use ws://, through a local TLS proxy if need be")
+            } else {
+                format!("--cdp: '{url}' is not a ws:// or http:// DevTools URL")
+            }
+        })?;
+    let (authority, tail) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let (path, query) = tail.split_at(tail.find('?').unwrap_or(tail.len()));
+    let (host, port) = match authority.strip_prefix('[') {
+        // `[v6]` or `[v6]:port`
+        Some(v6) => v6
+            .split_once(']')
+            .map(|(h, p)| (h, p.strip_prefix(':')))
+            .ok_or_else(|| format!("--cdp: bad IPv6 host in '{url}'"))?,
+        None => match authority.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        },
+    };
+    let port = match port {
+        Some(p) => p
+            .parse()
+            .map_err(|_| format!("--cdp: bad port in '{url}'"))?,
+        None => 80,
+    };
+    if host.is_empty() {
+        return Err(format!("--cdp: no host in '{url}'"));
+    }
+    Ok((host.to_string(), port, path.to_string(), query.to_string()))
 }
 
 /// Whether this process is root, which is the signature of a CI container.
@@ -457,16 +585,21 @@ fn dir_size(path: &Path) -> u64 {
     total
 }
 
-pub(crate) fn http_request(port: u16, method: &str, path: &str) -> Result<String, String> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port))
-        .map_err(|e| format!("failed to connect to 127.0.0.1:{port}: {e}"))?;
+pub(crate) fn http_request(
+    host: &str,
+    port: u16,
+    method: &str,
+    path: &str,
+) -> Result<String, String> {
+    let mut stream = TcpStream::connect((host, port))
+        .map_err(|e| format!("failed to connect to {host}:{port}: {e}"))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(|e| e.to_string())?;
 
     let req = format!(
         "{method} {path} HTTP/1.1\r\n\
-         Host: 127.0.0.1:{port}\r\n\
+         Host: {host}:{port}\r\n\
          Content-Length: 0\r\n\
          Connection: close\r\n\
          \r\n"
@@ -533,7 +666,7 @@ fn open_page(port: u16) -> Result<String, String> {
             return Ok(path);
         }
         if start.elapsed() >= reuse_for {
-            if let Some(path) = http_request(port, "PUT", "/json/new")
+            if let Some(path) = http_request("127.0.0.1", port, "PUT", "/json/new")
                 .ok()
                 .and_then(|body| json::parse(&body).ok())
                 .and_then(|val| page_path(&val))
@@ -560,7 +693,7 @@ fn page_path(target: &JsonValue) -> Option<String> {
 
 /// The first page Chrome lists, or with `blank` its startup `about:blank`.
 fn listed_page(port: u16, blank: bool) -> Option<String> {
-    let body = http_request(port, "GET", "/json/list").ok()?;
+    let body = http_request("127.0.0.1", port, "GET", "/json/list").ok()?;
     let list = json::parse(&body).ok()?;
     list.as_array()?.iter().find_map(|t| {
         let page = t.get("type").and_then(JsonValue::as_str) == Some("page");
@@ -736,6 +869,33 @@ mod launch_flags {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_cdp_url_splits_host_port_path_and_query() {
+        let p = |u: &str| parse_cdp_url(u);
+        assert_eq!(
+            p("ws://10.0.0.5:9222/devtools/browser/abc?token=x").unwrap(),
+            (
+                "10.0.0.5".into(),
+                9222,
+                "/devtools/browser/abc".into(),
+                "?token=x".into()
+            )
+        );
+        assert_eq!(
+            p("ws://chrome:3000?token=t").unwrap(),
+            ("chrome".into(), 3000, String::new(), "?token=t".into())
+        );
+        assert_eq!(
+            p("http://[::1]:9222/devtools/page/1").unwrap(),
+            ("::1".into(), 9222, "/devtools/page/1".into(), String::new())
+        );
+        assert_eq!(p("ws://[::1]/").unwrap().1, 80);
+        assert!(p("wss://host/").unwrap_err().contains("needs TLS"));
+        assert!(p("ws://host:nope/").unwrap_err().contains("bad port"));
+        assert!(p("localhost:9222").is_err());
+        assert!(p("ws://:9222/").is_err());
+    }
     use std::os::unix::fs::{symlink, PermissionsExt};
 
     #[test]

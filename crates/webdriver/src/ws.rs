@@ -21,7 +21,9 @@ pub struct WebSocketClient<S = TcpStream> {
     /// Reads are buffered so a frame header costs no syscall; writes go
     /// straight to the inner stream.
     reader: BufReader<S>,
-    /// The `DevTools` port and page path, so a session can find other tabs.
+    /// The `DevTools` host, port and page path (with any `?query`), so a
+    /// session can find other tabs.
+    pub(crate) host: String,
     pub(crate) port: u16,
     pub(crate) path: String,
 }
@@ -42,6 +44,7 @@ impl WebSocketClient {
 
         let mut client = Self {
             reader: BufReader::with_capacity(64 * 1024, stream),
+            host: host.to_string(),
             port,
             path: path.to_string(),
         };
@@ -116,12 +119,21 @@ impl WebSocketClient {
     }
 }
 
+impl<S> WebSocketClient<S> {
+    /// The `?query` of the page path, e.g. a browserless `?token=…`, which
+    /// every other `DevTools` path on this endpoint needs too.
+    pub(crate) fn query(&self) -> &str {
+        self.path.find('?').map_or("", |i| &self.path[i..])
+    }
+}
+
 impl<S: Read + Write> WebSocketClient<S> {
     /// A client over a stream that has already done the handshake.
     #[cfg(test)]
     fn over(stream: S) -> Self {
         Self {
             reader: BufReader::new(stream),
+            host: String::new(),
             port: 0,
             path: String::new(),
         }

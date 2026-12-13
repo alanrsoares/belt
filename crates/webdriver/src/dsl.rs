@@ -250,6 +250,15 @@ pub enum Step {
 }
 
 impl Step {
+    /// A `record` step, nested or not: it needs a browser belt launched.
+    pub fn is_record(&self) -> bool {
+        match self {
+            Step::Record { .. } | Step::RecordTakes { .. } => true,
+            Step::Setup(inner) => inner.is_record(),
+            _ => false,
+        }
+    }
+
     /// The verb that wrote this step.
     pub fn verb(&self) -> &'static str {
         match self {
@@ -1746,6 +1755,7 @@ pub(crate) const RUN_FLAGS: &[&str] = &[
     "--prune-sessions",
     "--older-than",
     "--json",
+    "--cdp",
     "-b",
     "--browser",
     "--browser-arg",

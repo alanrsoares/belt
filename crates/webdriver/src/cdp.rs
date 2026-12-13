@@ -2484,7 +2484,8 @@ impl CdpSession {
     /// Page tabs as `(id, title, url, ws path)`, in Chrome's order: the most
     /// recently opened or focused first.
     fn page_targets(&self) -> Result<Vec<(String, String, String, String)>, String> {
-        let body = crate::browser::http_request(self.ws.port, "GET", "/json/list")?;
+        let list = format!("/json/list{}", self.ws.query());
+        let body = crate::browser::http_request(&self.ws.host, self.ws.port, "GET", &list)?;
         let list = json::parse(&body)?;
         let field = |t: &JsonValue, k: &str| {
             t.get(k)
@@ -2507,12 +2508,17 @@ impl CdpSession {
 
     /// One line per tab, `*` on the one this run drives.
     pub fn tabs(&self) -> Result<String, String> {
+        let own = self
+            .ws
+            .path
+            .strip_suffix(self.ws.query())
+            .unwrap_or_default();
         Ok(self
             .page_targets()?
             .iter()
             .enumerate()
             .map(|(i, (_, title, url, path))| {
-                let mark = if *path == self.ws.path { '*' } else { ' ' };
+                let mark = if path == own { '*' } else { ' ' };
                 format!("{mark} {} {title} — {url}", i + 1)
             })
             .collect::<Vec<_>>()
@@ -2554,13 +2560,20 @@ impl CdpSession {
             }
             std::thread::sleep(Duration::from_millis(100));
         };
-        if path == self.ws.path {
+        let query = self.ws.query().to_string();
+        if self.ws.path.strip_suffix(query.as_str()) == Some(path.as_str()) {
             return Ok(url);
         }
         // Bring it to the front: a hidden tab paints nothing.
-        let _ = crate::browser::http_request(self.ws.port, "GET", &format!("/json/activate/{id}"));
+        let (host, port) = (self.ws.host.clone(), self.ws.port);
+        let _ = crate::browser::http_request(
+            &host,
+            port,
+            "GET",
+            &format!("/json/activate/{id}{query}"),
+        );
         let base = self.baseline();
-        self.ws = WebSocketClient::connect("127.0.0.1", self.ws.port, &path)?;
+        self.ws = WebSocketClient::connect(&host, port, &format!("{path}{query}"))?;
         // Everything below belonged to the old tab's document.
         self.contexts.clear();
         self.target_frame = None;
