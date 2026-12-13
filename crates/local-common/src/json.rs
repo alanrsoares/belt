@@ -3,6 +3,10 @@
 use std::collections::HashMap;
 
 /// A JSON value representation.
+///
+/// Every number is an `f64`, so integers above 2^53 lose precision. Objects
+/// are a `HashMap`, so key order is lost and [`JsonValue::to_json_string`]
+/// writes keys sorted. Duplicate keys keep the last value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JsonValue {
     Null,
@@ -372,6 +376,19 @@ fn parse_string(bytes: &[u8], idx: &mut usize) -> Result<String, String> {
         String::new()
     };
     while *idx < bytes.len() {
+        // Copy the run up to the next quote, escape or control byte in one go.
+        // Those are all ASCII, so the run ends on a char boundary of the input.
+        let run = bytes[*idx..]
+            .iter()
+            .position(|&b| b == b'"' || b == b'\\' || b < 0x20)
+            .unwrap_or(bytes.len() - *idx);
+        if run > 0 {
+            let chunk = std::str::from_utf8(&bytes[*idx..*idx + run])
+                .map_err(|_| format!("invalid UTF-8 in string at index {idx}"))?;
+            out.push_str(chunk);
+            *idx += run;
+            continue;
+        }
         let byte = bytes[*idx];
         *idx += 1;
         match byte {
@@ -420,26 +437,13 @@ fn parse_string(bytes: &[u8], idx: &mut usize) -> Result<String, String> {
                     }
                 }
             }
-            // A byte of a multi-byte UTF-8 character. The input is a `&str`,
-            // so the whole sequence is well-formed: copy it verbatim.
-            b @ 0x80..=0xFF => {
-                let start = *idx - 1;
-                let end = (start + utf8_len(b)).min(bytes.len());
-                match std::str::from_utf8(&bytes[start..end]) {
-                    Ok(s) => {
-                        out.push_str(s);
-                        *idx = end;
-                    }
-                    Err(_) => return Err(format!("invalid UTF-8 in string at index {start}")),
-                }
-            }
-            ctrl @ 0x00..=0x1F => {
+            // Runs stop only at a quote, escape or control byte.
+            ctrl => {
                 return Err(format!(
                     "unescaped control character 0x{ctrl:02X} in string at index {}",
                     *idx - 1
                 ))
             }
-            plain => out.push(plain as char),
         }
     }
     Err("unterminated string literal".to_string())

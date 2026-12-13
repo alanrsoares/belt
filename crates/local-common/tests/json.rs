@@ -4,12 +4,12 @@
 
 #![expect(clippy::expect_used, reason = "integration test helpers")]
 
-use local_common::json::{parse, MAX_DEPTH};
+use local_common::json::{parse, JsonValue, MAX_DEPTH};
 use std::path::Path;
 
 /// `(file name, parse result)` for every vendored case. Input that is not
 /// UTF-8 cannot reach `parse(&str)`, so it counts as rejected.
-fn cases() -> Vec<(String, Option<local_common::json::JsonValue>)> {
+fn cases() -> Vec<(String, Option<JsonValue>)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/jsontestsuite");
     let mut out: Vec<_> = std::fs::read_dir(&dir)
         .expect("read jsontestsuite dir")
@@ -59,4 +59,60 @@ fn nesting_stops_at_the_limit_without_overflowing_the_stack() {
     // The two cases left out of the vendored suite.
     assert!(parse(&"[".repeat(100_000)).is_err());
     assert!(parse(&"[{\"\":".repeat(50_000)).is_err());
+}
+
+/// xorshift64*: a fixed seed keeps failures reproducible without a dependency.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn string(&mut self) -> String {
+        (0..self.below(12))
+            .filter_map(|_| match self.below(4) {
+                0 => char::from_u32(u32::try_from(self.below(0x80)).ok()?),
+                1 => Some(['"', '\\', '\n', '\u{0}', '\u{1f}', '/'][self.below(6) as usize]),
+                _ => char::from_u32(u32::try_from(self.below(0x11_0000)).ok()?),
+            })
+            .collect()
+    }
+
+    fn value(&mut self, depth: u32) -> JsonValue {
+        let kinds = if depth == 0 { 4 } else { 6 };
+        match self.below(kinds) {
+            0 => JsonValue::Null,
+            1 => JsonValue::Bool(self.below(2) == 1),
+            2 => {
+                let n = f64::from_bits(self.next());
+                JsonValue::Number(if n.is_finite() { n } else { 0.5 })
+            }
+            3 => JsonValue::String(self.string()),
+            4 => JsonValue::Array((0..self.below(5)).map(|_| self.value(depth - 1)).collect()),
+            _ => JsonValue::Object(
+                (0..self.below(5))
+                    .map(|_| (self.string(), self.value(depth - 1)))
+                    .collect(),
+            ),
+        }
+    }
+}
+
+#[test]
+fn random_values_round_trip() {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    for _ in 0..2_000 {
+        let value = rng.value(4);
+        let text = value.to_json_string();
+        let back = parse(&text).unwrap_or_else(|e| panic!("{text} fails: {e}"));
+        assert_eq!(back, value, "{text}");
+    }
 }
