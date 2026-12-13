@@ -171,7 +171,12 @@ fn cdp_drives_a_running_browser_and_leaves_it_running() {
     );
 
     // The browser still answers, and the tab belt opened is gone.
-    assert!(!cdp.tabs().unwrap().contains("Attached"));
+    // Chrome drops a closed tab from its list a moment after `/json/close`.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while cdp.tabs().unwrap().contains("Attached") {
+        assert!(std::time::Instant::now() < deadline, "belt left its tab open");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     assert_eq!(eval(&mut cdp, "1 + 1"), "2");
     drop(_owner);
     let _ = std::fs::remove_dir_all(&dir);
