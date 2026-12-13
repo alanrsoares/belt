@@ -3,6 +3,10 @@
 use std::collections::HashMap;
 
 /// A JSON value representation.
+///
+/// Every number is an `f64`, so integers above 2^53 lose precision. Objects
+/// are a `HashMap`, so key order is lost and [`JsonValue::to_json_string`]
+/// writes keys sorted. Duplicate keys keep the last value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JsonValue {
     Null,
@@ -35,13 +39,17 @@ impl JsonValue {
         }
     }
 
+    /// The number as an `i64`, only when it is a whole number in range: a
+    /// fraction or an out-of-range value is `None`, never truncated.
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "drops the fraction; `as` saturates out-of-range numbers"
+        reason = "checked whole and in range first"
     )]
     pub fn as_i64(&self) -> Option<i64> {
+        // 2^63 is exact in f64; i64::MAX is not.
+        const LIMIT: f64 = 9_223_372_036_854_775_808.0;
         match self {
-            Self::Number(n) => Some(*n as i64),
+            Self::Number(n) if n.fract() == 0.0 && (-LIMIT..LIMIT).contains(n) => Some(*n as i64),
             _ => None,
         }
     }
@@ -72,12 +80,12 @@ impl JsonValue {
             Self::Null => "null".to_string(),
             Self::Bool(b) => b.to_string(),
             Self::Number(n) => {
-                if !n.is_finite() {
-                    "null".to_string()
-                } else if n.fract() == 0.0 {
-                    format!("{n:.0}")
-                } else {
+                // `Display` is the shortest text that reads back to the same
+                // f64, and never uses exponent form, so it is always valid JSON.
+                if n.is_finite() {
                     format!("{n}")
+                } else {
+                    "null".to_string()
                 }
             }
             Self::String(s) => format!("\"{}\"", escape_str(s)),
@@ -248,12 +256,17 @@ pub fn extract_field(json: &str, key: &str) -> Option<String> {
     }
 }
 
-/// Parse a JSON string into a [`JsonValue`].
+/// Deepest nesting of arrays and objects [`parse`] accepts. The parser
+/// recurses once per level, so this bounds stack use on hostile input.
+pub const MAX_DEPTH: usize = 512;
+
+/// Parse a JSON string into a [`JsonValue`], strictly per RFC 8259. A lone
+/// UTF-16 surrogate escape decodes to U+FFFD.
 pub fn parse(input: &str) -> Result<JsonValue, String> {
     let bytes = input.as_bytes();
     let mut idx = 0;
     skip_whitespace(bytes, &mut idx);
-    let val = parse_value(bytes, &mut idx)?;
+    let val = parse_value(bytes, &mut idx, 0)?;
     skip_whitespace(bytes, &mut idx);
     if idx < bytes.len() {
         return Err(format!("trailing data after JSON root at byte index {idx}"));
@@ -291,7 +304,7 @@ fn skip_whitespace(bytes: &[u8], idx: &mut usize) {
     }
 }
 
-fn parse_value(bytes: &[u8], idx: &mut usize) -> Result<JsonValue, String> {
+fn parse_value(bytes: &[u8], idx: &mut usize, depth: usize) -> Result<JsonValue, String> {
     skip_whitespace(bytes, idx);
     if *idx >= bytes.len() {
         return Err("unexpected end of json input".to_string());
@@ -301,8 +314,11 @@ fn parse_value(bytes: &[u8], idx: &mut usize) -> Result<JsonValue, String> {
         b'n' => parse_null(bytes, idx),
         b't' | b'f' => parse_bool(bytes, idx),
         b'"' => parse_string(bytes, idx).map(JsonValue::String),
-        b'[' => parse_array(bytes, idx).map(JsonValue::Array),
-        b'{' => parse_object(bytes, idx).map(JsonValue::Object),
+        b'[' | b'{' if depth >= MAX_DEPTH => Err(format!(
+            "json nested deeper than {MAX_DEPTH} levels at index {idx}"
+        )),
+        b'[' => parse_array(bytes, idx, depth + 1).map(JsonValue::Array),
+        b'{' => parse_object(bytes, idx, depth + 1).map(JsonValue::Object),
         b'-' | b'0'..=b'9' => parse_number(bytes, idx).map(JsonValue::Number),
         _ => Err(format!(
             "unexpected character '{}' at index {idx}",
@@ -360,6 +376,19 @@ fn parse_string(bytes: &[u8], idx: &mut usize) -> Result<String, String> {
         String::new()
     };
     while *idx < bytes.len() {
+        // Copy the run up to the next quote, escape or control byte in one go.
+        // Those are all ASCII, so the run ends on a char boundary of the input.
+        let run = bytes[*idx..]
+            .iter()
+            .position(|&b| b == b'"' || b == b'\\' || b < 0x20)
+            .unwrap_or(bytes.len() - *idx);
+        if run > 0 {
+            let chunk = std::str::from_utf8(&bytes[*idx..*idx + run])
+                .map_err(|_| format!("invalid UTF-8 in string at index {idx}"))?;
+            out.push_str(chunk);
+            *idx += run;
+            continue;
+        }
         let byte = bytes[*idx];
         *idx += 1;
         match byte {
@@ -380,89 +409,104 @@ fn parse_string(bytes: &[u8], idx: &mut usize) -> Result<String, String> {
                     b'r' => out.push('\r'),
                     b't' => out.push('\t'),
                     b'u' => {
-                        if *idx + 4 > bytes.len() {
-                            return Err("truncated unicode escape".to_string());
-                        }
-                        let hex_str = std::str::from_utf8(&bytes[*idx..*idx + 4])
-                            .map_err(|e| format!("invalid hex in unicode escape: {e}"))?;
-                        *idx += 4;
-                        let mut code = u32::from_str_radix(hex_str, 16).map_err(|e| {
-                            format!("invalid hex in unicode escape '\\u{hex_str}': {e}")
+                        let mut code = hex4(bytes, *idx).ok_or_else(|| {
+                            format!("invalid unicode escape at index {}", *idx - 2)
                         })?;
+                        *idx += 4;
 
                         // Non-BMP characters arrive as a UTF-16 surrogate pair
                         // (\uD800..\uDBFF followed by \uDC00..\uDFFF). Peek ahead
                         // without consuming unrelated escapes if unpaired.
                         if (0xD800..0xDC00).contains(&code)
                             && bytes.get(*idx..*idx + 2).is_some_and(|p| p == b"\\u")
-                            && *idx + 6 <= bytes.len()
                         {
-                            if let Ok(low_hex) = std::str::from_utf8(&bytes[*idx + 2..*idx + 6]) {
-                                if let Ok(low) = u32::from_str_radix(low_hex, 16) {
-                                    if (0xDC00..0xE000).contains(&low) {
-                                        *idx += 6;
-                                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-                                    }
-                                }
+                            if let Some(low @ 0xDC00..0xE000) = hex4(bytes, *idx + 2) {
+                                *idx += 6;
+                                code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
                             }
                         }
 
                         out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
                     }
-                    other => out.push(other as char),
-                }
-            }
-            // A byte of a multi-byte UTF-8 character. The input is a `&str`,
-            // so the whole sequence is well-formed: copy it verbatim.
-            b @ 0x80..=0xFF => {
-                let start = *idx - 1;
-                let end = (start + utf8_len(b)).min(bytes.len());
-                match std::str::from_utf8(&bytes[start..end]) {
-                    Ok(s) => {
-                        out.push_str(s);
-                        *idx = end;
+                    _ => {
+                        return Err(format!(
+                            "invalid escape '\\{}' at index {}",
+                            char_at(bytes, *idx - 1),
+                            *idx - 2
+                        ))
                     }
-                    Err(_) => return Err(format!("invalid UTF-8 in string at index {start}")),
                 }
             }
-            plain => out.push(plain as char),
+            // Runs stop only at a quote, escape or control byte.
+            ctrl => {
+                return Err(format!(
+                    "unescaped control character 0x{ctrl:02X} in string at index {}",
+                    *idx - 1
+                ))
+            }
         }
     }
     Err("unterminated string literal".to_string())
 }
 
+/// The four hex digits at `at` as a code unit. `from_str_radix` alone would
+/// also take a leading `+`, which JSON does not allow.
+fn hex4(bytes: &[u8], at: usize) -> Option<u32> {
+    let digits = bytes.get(at..at + 4)?;
+    if !digits.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+}
+
+/// `-? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?`, as RFC 8259.
 fn parse_number(bytes: &[u8], idx: &mut usize) -> Result<f64, String> {
     let start = *idx;
-    if bytes[*idx] == b'-' {
-        *idx += 1;
-    }
-    while *idx < bytes.len() && bytes[*idx].is_ascii_digit() {
-        *idx += 1;
-    }
-    if *idx < bytes.len() && bytes[*idx] == b'.' {
-        *idx += 1;
-        while *idx < bytes.len() && bytes[*idx].is_ascii_digit() {
+    let digits = |idx: &mut usize| {
+        let from = *idx;
+        while bytes.get(*idx).is_some_and(u8::is_ascii_digit) {
             *idx += 1;
         }
-    }
-    if *idx < bytes.len() && (bytes[*idx] == b'e' || bytes[*idx] == b'E') {
+        *idx - from
+    };
+    let bad = |at: usize| format!("invalid number at index {at}");
+
+    if bytes.get(*idx) == Some(&b'-') {
         *idx += 1;
-        if *idx < bytes.len() && (bytes[*idx] == b'+' || bytes[*idx] == b'-') {
+    }
+    let int_start = *idx;
+    match digits(idx) {
+        0 => return Err(bad(start)),
+        n if n > 1 && bytes[int_start] == b'0' => return Err(bad(start)),
+        _ => {}
+    }
+    if bytes.get(*idx) == Some(&b'.') {
+        *idx += 1;
+        if digits(idx) == 0 {
+            return Err(bad(start));
+        }
+    }
+    if matches!(bytes.get(*idx), Some(b'e' | b'E')) {
+        *idx += 1;
+        if matches!(bytes.get(*idx), Some(b'+' | b'-')) {
             *idx += 1;
         }
-        while *idx < bytes.len() && bytes[*idx].is_ascii_digit() {
-            *idx += 1;
+        if digits(idx) == 0 {
+            return Err(bad(start));
         }
     }
 
     // The span is ASCII by construction, so the slice is always valid UTF-8.
     let num_str = std::str::from_utf8(&bytes[start..*idx]).unwrap_or_default();
-    num_str
-        .parse::<f64>()
-        .map_err(|e| format!("invalid number '{num_str}': {e}"))
+    match num_str.parse::<f64>() {
+        // Overflow reads as infinity, which JSON cannot write back.
+        Ok(n) if n.is_finite() => Ok(n),
+        Ok(_) => Err(format!("number '{num_str}' out of range")),
+        Err(e) => Err(format!("invalid number '{num_str}': {e}")),
+    }
 }
 
-fn parse_array(bytes: &[u8], idx: &mut usize) -> Result<Vec<JsonValue>, String> {
+fn parse_array(bytes: &[u8], idx: &mut usize, depth: usize) -> Result<Vec<JsonValue>, String> {
     if *idx >= bytes.len() || bytes[*idx] != b'[' {
         return Err(format!("expected '[' at index {idx}"));
     }
@@ -477,7 +521,7 @@ fn parse_array(bytes: &[u8], idx: &mut usize) -> Result<Vec<JsonValue>, String> 
 
     loop {
         skip_whitespace(bytes, idx);
-        let val = parse_value(bytes, idx)?;
+        let val = parse_value(bytes, idx, depth)?;
         items.push(val);
         skip_whitespace(bytes, idx);
 
@@ -486,14 +530,7 @@ fn parse_array(bytes: &[u8], idx: &mut usize) -> Result<Vec<JsonValue>, String> 
         }
 
         match bytes[*idx] {
-            b',' => {
-                *idx += 1;
-                skip_whitespace(bytes, idx);
-                if *idx < bytes.len() && bytes[*idx] == b']' {
-                    *idx += 1;
-                    return Ok(items);
-                }
-            }
+            b',' => *idx += 1,
             b']' => {
                 *idx += 1;
                 return Ok(items);
@@ -508,7 +545,11 @@ fn parse_array(bytes: &[u8], idx: &mut usize) -> Result<Vec<JsonValue>, String> 
     }
 }
 
-fn parse_object(bytes: &[u8], idx: &mut usize) -> Result<HashMap<String, JsonValue>, String> {
+fn parse_object(
+    bytes: &[u8],
+    idx: &mut usize,
+    depth: usize,
+) -> Result<HashMap<String, JsonValue>, String> {
     if *idx >= bytes.len() || bytes[*idx] != b'{' {
         return Err(format!("expected '{{' at index {idx}"));
     }
@@ -535,7 +576,7 @@ fn parse_object(bytes: &[u8], idx: &mut usize) -> Result<HashMap<String, JsonVal
         }
         *idx += 1;
 
-        let val = parse_value(bytes, idx)?;
+        let val = parse_value(bytes, idx, depth)?;
         map.insert(key, val);
         skip_whitespace(bytes, idx);
 
@@ -544,14 +585,7 @@ fn parse_object(bytes: &[u8], idx: &mut usize) -> Result<HashMap<String, JsonVal
         }
 
         match bytes[*idx] {
-            b',' => {
-                *idx += 1;
-                skip_whitespace(bytes, idx);
-                if *idx < bytes.len() && bytes[*idx] == b'}' {
-                    *idx += 1;
-                    return Ok(map);
-                }
-            }
+            b',' => *idx += 1,
             b'}' => {
                 *idx += 1;
                 return Ok(map);
@@ -664,6 +698,47 @@ mod tests {
         );
         assert_eq!(extract_field(json, "quote"), Some("a \"b\" c".to_string()));
         assert_eq!(extract_field(json, "missing"), None);
+    }
+
+    #[test]
+    fn as_i64_takes_only_whole_numbers_in_range() {
+        let n = |x: f64| JsonValue::Number(x).as_i64();
+        assert_eq!(n(42.0), Some(42));
+        assert_eq!(n(-9_007_199_254_740_993.0), Some(-9_007_199_254_740_992));
+        assert_eq!(n(1.5), None);
+        assert_eq!(n(9.3e18), None);
+        assert_eq!(n(-9_223_372_036_854_775_808.0), Some(i64::MIN));
+    }
+
+    #[test]
+    fn numbers_serialise_as_valid_json() {
+        for (n, text) in [
+            (1e21, "1000000000000000000000"),
+            (1e-7, "0.0000001"),
+            (2.0, "2"),
+        ] {
+            assert_eq!(JsonValue::Number(n).to_json_string(), text);
+        }
+        assert_eq!(JsonValue::Number(f64::NAN).to_json_string(), "null");
+    }
+
+    #[test]
+    fn rejects_what_rfc_8259_forbids() {
+        for bad in [
+            "[1,]",
+            r#"{"a":1,}"#,
+            "01",
+            "-",
+            "1.",
+            "-.5",
+            "1e",
+            "\"\\x\"",
+            "\"\\u+123\"",
+            "\"a\tb\"",
+            "1e999",
+        ] {
+            assert!(parse(bad).is_err(), "accepted {bad:?}");
+        }
     }
 
     #[test]

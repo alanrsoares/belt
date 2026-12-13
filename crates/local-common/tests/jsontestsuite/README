@@ -1,0 +1,2 @@
+Test cases from https://github.com/nst/JSONTestSuite (test_parsing/), MIT licensed: see LICENSE.
+Two deep-nesting cases (100k+ bytes) are left out; tests/json.rs generates them.
