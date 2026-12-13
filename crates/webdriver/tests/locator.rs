@@ -247,3 +247,54 @@ fn hit_notes_keep_case_and_hide_values() {
     cdp.wait_for("role=textbox:hunter", 2_000).unwrap();
     assert_eq!(cdp.take_hit_note(), None);
 }
+
+/// Names come from content only for roles that allow it, contextual roles
+/// follow their surroundings, and table, input and list roles are implicit.
+const ROLES: &str = "data:text/html,\
+<div role='dialog' id='dlg'><h2>Delete file?</h2><button id='ok'>OK</button></div>\
+<div role='dialog' id='named' aria-labelledby='t'><h2 id='t'>Rename</h2></div>\
+<form id='bare'><input id='q' list='opts'><datalist id='opts'></datalist></form>\
+<form id='search' aria-label='Search'></form>\
+<header id='page'>Site</header><article><header id='card'>Card</header></article>\
+<table><thead><tr><th id='col'>Plan</th></tr></thead>\
+<tbody><tr id='row'><th id='rh'>Pro</th><td id='cell'>$9</td></tr></tbody></table>\
+<input id='vol' type='range' aria-label='Volume'><input id='qty' type='number' aria-label='Qty'>\
+<select id='many' multiple aria-label='Tags'><option>a</option></select>\
+<img id='deco' alt='' src='x.png'><figure id='fig'><figcaption>Chart</figcaption></figure>";
+
+#[test]
+fn implicit_roles_and_content_names_follow_chrome() {
+    if find_browser(None).is_err() {
+        eprintln!("skipped: no Chromium-family browser found");
+        return;
+    }
+    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
+    cdp.navigate(ROLES, 10_000).unwrap();
+
+    let id = |cdp: &mut _, spec: &str| {
+        let js = format!("window.__wd.find({spec:?})?.id ?? 'none'");
+        webdriver::cdp::CdpSession::evaluate(cdp, &webdriver::locator::with_prelude(&js))
+            .unwrap()
+            .to_json_string()
+    };
+    let cases = [
+        // A dialog is not named by its content, only by aria-labelledby.
+        ("role=dialog:Delete", "none"),
+        ("role=dialog:Rename", "named"),
+        ("role=form", "search"),
+        ("role=combobox", "q"),
+        ("role=banner", "page"),
+        ("role=columnheader:Plan", "col"),
+        ("role=rowheader:Pro", "rh"),
+        ("role=cell:$9", "cell"),
+        ("role=row:Pro", "row"),
+        ("role=slider:Volume", "vol"),
+        ("role=spinbutton:Qty", "qty"),
+        ("role=listbox:Tags", "many"),
+        ("role=img", "none"),
+        ("role=figure:Chart", "fig"),
+    ];
+    for (spec, want) in cases {
+        assert_eq!(id(&mut cdp, spec), format!("\"{want}\""), "{spec}");
+    }
+}

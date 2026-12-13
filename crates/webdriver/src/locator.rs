@@ -20,27 +20,29 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
     return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0;
   },
   // Chrome's order: labelledby, aria-label, then native labels (<label>,
-  // a fieldset's own <legend>, a table's own <caption>, `alt`), content,
-  // then `title` (a tooltip) and `placeholder`. Labels come before `value`,
-  // so a filled field still matches its label. `display` keeps the case and
-  // drops a field's value, so a printed name never leaks typed text (a
-  // password); matching goes through `name()`.
+  // a fieldset's own <legend>, a table's own <caption>, a figure's own
+  // <figcaption>, `alt`), content, then `title` (a tooltip) and
+  // `placeholder`. Labels come before `value`, so a filled field still
+  // matches its label. `display` keeps the case and drops a field's value,
+  // so a printed name never leaks typed text (a password); matching goes
+  // through `name()`.
   label(el, display) {
+    const wd = window.__wd;
     const text = (e) => ((e && e.textContent) || '').trim();
     const join = (els) => els.map(text).filter(Boolean).join(' ');
     const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
     const tag = el.tagName;
-    const own = tag === 'FIELDSET' ? ':scope > legend' : tag === 'TABLE' ? ':scope > caption' : null;
-    // A field's text is its options or initial value, never its name; a
-    // group or table is never named by its content either.
-    const field = own !== null || /^(INPUT|SELECT|TEXTAREA)$/.test(tag);
+    const own = wd.captions[tag];
     const pressable = tag === 'INPUT' && /^(submit|button|reset)$/i.test(el.type);
     const v = join(ids.map((id) => document.getElementById(id))) ||
       el.getAttribute('aria-label') ||
       join(Array.from(el.labels || [])) ||
       (own ? text(el.querySelector(own)) : '') ||
       el.getAttribute('alt') ||
-      (field ? '' : text(el)) ||
+      // Only some roles take their name from content, as in Chrome: a
+      // dialog, list or group is never named by everything inside it, and a
+      // field's text is its options or initial value.
+      (wd.fromContent.has(wd.role(el)) ? text(el) : '') ||
       (pressable ? el.value : '') ||
       el.getAttribute('title') || el.getAttribute('placeholder') ||
       (display ? '' : el.value) || '';
@@ -50,39 +52,76 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
   name(el) {
     return window.__wd.label(el, false).toLowerCase();
   },
+  // The child element that names its parent, by the parent's tag.
+  captions: {
+    FIELDSET: ':scope > legend', TABLE: ':scope > caption', FIGURE: ':scope > figcaption'
+  },
+  // Roles named from their content (ARIA's "name from: contents").
+  fromContent: new Set([
+    'button', 'cell', 'checkbox', 'columnheader', 'gridcell', 'heading', 'link',
+    'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'row',
+    'rowheader', 'switch', 'tab', 'tooltip', 'treeitem'
+  ]),
   // Built once: `role()` runs for every element on each probe.
   roles: {
-    button: 'button', select: 'combobox', textarea: 'textbox', img: 'img',
+    button: 'button', textarea: 'textbox', img: 'img',
     h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading',
     h6: 'heading', nav: 'navigation', table: 'table', ul: 'list', ol: 'list',
-    li: 'listitem', form: 'form', dialog: 'dialog', main: 'main',
-    header: 'banner', footer: 'contentinfo', summary: 'button',
-    fieldset: 'group', legend: 'none',
+    menu: 'list', li: 'listitem', dialog: 'dialog', main: 'main',
+    summary: 'button', fieldset: 'group', legend: 'none', details: 'group',
+    optgroup: 'group', address: 'group', hgroup: 'group',
     hr: 'separator', progress: 'progressbar', meter: 'meter',
     output: 'status', article: 'article', aside: 'complementary',
-    option: 'option'
+    option: 'option', datalist: 'listbox', tr: 'row', thead: 'rowgroup',
+    tbody: 'rowgroup', tfoot: 'rowgroup', figure: 'figure', dd: 'definition',
+    dt: 'term', search: 'search', p: 'paragraph', blockquote: 'blockquote'
+  },
+  inputs: {
+    submit: 'button', button: 'button', reset: 'button', image: 'button',
+    checkbox: 'checkbox', radio: 'radio', search: 'searchbox',
+    range: 'slider', number: 'spinbutton', hidden: null
   },
   role(el) {
     // An explicit role is a token list; the first token wins, any case.
     const explicit = (el.getAttribute('role') || '').trim().toLowerCase().split(/\s+/)[0];
     if (explicit) return explicit;
+    const wd = window.__wd;
     const tag = el.tagName.toLowerCase();
-    if (tag === 'a') return el.hasAttribute('href') ? 'link' : null;
-    if (tag === 'input') {
-      const t = (el.type || 'text').toLowerCase();
-      if (t === 'submit' || t === 'button' || t === 'reset') return 'button';
-      if (t === 'checkbox' || t === 'radio') return t;
-      if (t === 'search') return 'searchbox';
-      return 'textbox';
+    // An authored name (never content) makes a <section> a region and a
+    // <form> a form; bare ones are generic.
+    const named = () => ['aria-label', 'aria-labelledby', 'title']
+      .some((a) => (el.getAttribute(a) || '').trim());
+    switch (tag) {
+      case 'a': case 'area': return el.hasAttribute('href') ? 'link' : null;
+      case 'input': {
+        const t = (el.type || 'text').toLowerCase();
+        if (t in wd.inputs) return wd.inputs[t];
+        // A text-like field with a suggestion list is a combobox.
+        return el.hasAttribute('list') ? 'combobox' : 'textbox';
+      }
+      case 'select': return el.multiple || el.size > 1 ? 'listbox' : 'combobox';
+      case 'img': return el.getAttribute('alt') === '' ? 'none' : 'img';
+      case 'section': return named() ? 'region' : null;
+      case 'form': return named() ? 'form' : null;
+      // Page-wide only outside sectioning content.
+      case 'header': case 'footer':
+        if (el.parentElement && el.parentElement.closest('article, aside, main, nav, section')) return null;
+        return tag === 'header' ? 'banner' : 'contentinfo';
+      case 'td': {
+        const grid = el.closest('table');
+        return grid && /^(grid|treegrid)$/i.test(grid.getAttribute('role') || '') ? 'gridcell' : 'cell';
+      }
+      case 'th': {
+        const scope = (el.getAttribute('scope') || '').toLowerCase();
+        if (scope === 'row' || scope === 'rowgroup') return 'rowheader';
+        if (scope === 'col' || scope === 'colgroup' || el.closest('thead')) return 'columnheader';
+        // A header leading a row of data cells heads that row.
+        const row = el.parentElement;
+        const lead = row && row.firstElementChild === el && row.querySelector(':scope > td');
+        return lead ? 'rowheader' : 'columnheader';
+      }
+      default: return wd.roles[tag] || null;
     }
-    // A <section> is a region only when authored with a name; its content
-    // does not count, so a bare one stays generic.
-    if (tag === 'section') {
-      const named = ['aria-label', 'aria-labelledby', 'title']
-        .some((a) => (el.getAttribute(a) || '').trim());
-      return named ? 'region' : null;
-    }
-    return window.__wd.roles[tag] || null;
   },
   // `data-wd-overlay` marks the recording cursor and captions, never targets.
   // `a >> b` finds `a`, then `b` among its descendants, so two same-named
@@ -146,10 +185,23 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
     const filter = (f) => Array.prototype.filter.call(all(), f);
     if (spec.startsWith('text=')) {
       const want = spec.slice(5).trim().toLowerCase();
-      const hits = filter((e) => (e.textContent || '').trim().toLowerCase().includes(want) &&
-        (!visible || window.__wd.visible(e)));
+      // Top-down with pruning: a child's text is part of its parent's, so a
+      // subtree whose top lacks the text is skipped whole. Hits come out in
+      // document order.
+      const hits = [];
+      const walk = (el) => {
+        for (const c of el.children) {
+          if (c.hasAttribute('data-wd-overlay')) continue;
+          if ((c.textContent || '').toLowerCase().includes(want)) {
+            if (!visible || window.__wd.visible(c)) hits.push(c);
+            walk(c);
+          }
+        }
+      };
+      walk(root === document ? document.body : root);
       // Innermost match wins, so a wrapper div never shadows its own button.
-      return hits.filter((e) => !hits.some((o) => o !== e && e.contains(o)));
+      // In document order, a hit holding another holds the very next one.
+      return hits.filter((e, i) => !(hits[i + 1] && e.contains(hits[i + 1])));
     }
     if (spec.startsWith('role=')) {
       // `role=button`, `role=button:Publish`, `role=button:="Publish"`:
