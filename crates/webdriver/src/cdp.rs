@@ -1468,29 +1468,30 @@ impl CdpSession {
             self.disarm_storage(storage);
             return Err(e);
         }
-        self.land(storage, timeout_ms);
+        let landed = self.land(storage, timeout_ms);
         // The new document has no camera transform.
         self.camera = 1.0;
         self.zoom_origin = None;
+        landed?;
         self.restore_overlays()
     }
 
-    /// Poll `document.readyState` until the document is usable. Returns whether
-    /// it got there; callers proceed regardless, matching prior behaviour.
-    fn await_ready(&mut self, timeout_ms: u64) -> bool {
+    /// Poll `document.readyState` until the document is usable, else fail,
+    /// so the next step does not run against a page that has not parsed.
+    fn await_ready(&mut self, timeout_ms: u64) -> Result<(), String> {
         let start = Instant::now();
         let timeout = Duration::from_millis(timeout_ms);
 
         while start.elapsed() < timeout {
             if let Ok(val) = self.evaluate("document.readyState") {
                 if matches!(val.as_str(), Some("interactive" | "complete")) {
-                    return true;
+                    return Ok(());
                 }
             }
             let _ = self.idle(50);
         }
 
-        false
+        Err(format!("page still loading after {timeout_ms}ms"))
     }
 
     pub fn set_viewport(&mut self, width: u32, height: u32) -> Result<(), String> {
@@ -2058,9 +2059,10 @@ impl CdpSession {
             self.disarm_storage(storage);
             return Err(e);
         }
-        self.land(storage, timeout_ms);
+        let landed = self.land(storage, timeout_ms);
         self.camera = 1.0;
         self.zoom_origin = None;
+        landed?;
         self.restore_overlays()
     }
 
@@ -2461,7 +2463,7 @@ impl CdpSession {
     /// Wait for the document a navigation loads, then drop its storage seed.
     /// `readyState` alone can answer from the old document of a reload, so
     /// a seed waits until the new document says it ran it.
-    fn land(&mut self, seed: Option<Seed>, timeout_ms: u64) {
+    fn land(&mut self, seed: Option<Seed>, timeout_ms: u64) -> Result<(), String> {
         if let Some(seed) = &seed {
             self.pending_storage.clear();
             let start = Instant::now();
@@ -2473,8 +2475,9 @@ impl CdpSession {
                 let _ = self.idle(50);
             }
         }
-        self.await_ready(timeout_ms);
+        let ready = self.await_ready(timeout_ms);
         self.disarm_storage(seed);
+        ready
     }
 
     /// The changes apply once: a later navigation keeps what the page wrote.
@@ -2744,7 +2747,7 @@ impl CdpSession {
             }
         }
         let left = end.saturating_duration_since(Instant::now()).as_millis();
-        self.await_ready(u64::try_from(left).unwrap_or(timeout_ms));
+        self.await_ready(u64::try_from(left).unwrap_or(timeout_ms))?;
         self.current_url()
     }
 

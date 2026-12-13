@@ -1,5 +1,5 @@
-//! `mock`, the request log, `har`, `tab` and `--cdp` against a real headless
-//! browser.
+//! `mock`, the request log, `har`, `tab`, `--cdp` and page-load timeouts
+//! against a real headless browser.
 //! Skips when none is installed.
 
 #![expect(clippy::unwrap_used, reason = "integration test helpers")]
@@ -125,6 +125,40 @@ fn tab_follows_a_popup_and_back() {
 
     let miss = cdp.switch_tab("nowhere", 200, &[]).unwrap_err();
     assert!(miss.contains("no tab matches 'nowhere'"), "{miss}");
+}
+
+/// `http://127.0.0.1:<port>/`, sending the start of a page and then holding
+/// the connection open, so the document never leaves `readyState=loading`.
+fn serve_stalled() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut sock in listener.incoming().flatten() {
+            let _ = sock.read(&mut [0u8; 2048]);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 100000\r\n\r\n<p>partial",
+            );
+            // Keep the socket open past any test timeout.
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                drop(sock);
+            });
+        }
+    });
+    url
+}
+
+#[test]
+fn goto_fails_when_the_page_never_finishes_loading() {
+    let Some((_b, mut cdp)) = launch() else {
+        return;
+    };
+    let err = cdp.navigate(&serve_stalled(), 1_000).unwrap_err();
+    assert_eq!(err, "page still loading after 1000ms");
+    // The session still drives the next page.
+    cdp.navigate(&serve("<title>Next</title>"), 10_000).unwrap();
+    assert_eq!(cdp.title().unwrap(), "Next");
 }
 
 /// `http://127.0.0.1:<port>/`, answering every request with its own request
