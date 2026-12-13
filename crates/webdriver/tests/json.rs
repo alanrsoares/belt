@@ -13,8 +13,18 @@ use local_common::json::{self, JsonValue};
 fn run(args: &[&str]) -> (i32, Vec<JsonValue>) {
     let args: Vec<String> = args.iter().map(ToString::to_string).collect();
     let mut out = Vec::new();
-    let code = webdriver::run(&args, &mut out).unwrap_or(1);
+    let result = webdriver::run(&args, &mut out);
     let text = String::from_utf8(out).unwrap();
+    // A run that stops on a failed step returns Err after printing it; one
+    // that printed nothing failed before any step (say, the launch).
+    let code = match result {
+        Ok(code) => code,
+        Err(e) if !text.is_empty() => {
+            eprintln!("run stopped: {e}");
+            1
+        }
+        Err(e) => panic!("run failed before any step: {e}"),
+    };
     let lines = text
         .lines()
         .map(|l| json::parse(l).unwrap_or_else(|e| panic!("not JSON: {l}: {e}")))
