@@ -6,6 +6,7 @@
 name = "pr"
 version = "0.3.0"
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 
