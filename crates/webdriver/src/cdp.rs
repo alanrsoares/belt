@@ -1,6 +1,6 @@
 //! Zero-dependency Chrome `DevTools` Protocol (CDP) WebSocket client.
 
-use crate::dsl::{reading_ms, Edge, Emulation, Entrance, StorageOp};
+use crate::dsl::{reading_ms, CookieOp, Edge, Emulation, Entrance, HeaderOp, StorageOp};
 use crate::locator;
 use crate::network::{self, Mock, MockAction, NetLog};
 use crate::record::{now_secs, Finished, Recorder, Take};
@@ -159,6 +159,10 @@ pub struct CdpSession {
     scenes_shown: u32,
     /// `storage` changes, as JavaScript, for the next `goto` or `reload`.
     pending_storage: Vec<String>,
+    /// `header set` values, sent with every request in this and later tabs.
+    headers: Vec<(String, String)>,
+    /// Sources from the `init-script` verb, added again in each later tab.
+    init_scripts: Vec<String>,
     /// The next travelling scene opens a take on a black screen: it skips
     /// its fade to black, which the join draws as a bridge.
     take_open: bool,
@@ -330,6 +334,8 @@ impl CdpSession {
             camera: 1.0,
             zoom_origin: None,
             pending_storage: Vec::new(),
+            headers: Vec::new(),
+            init_scripts: Vec::new(),
             scene: None,
             scenes_shown: 0,
             media: Vec::new(),
@@ -1390,11 +1396,12 @@ impl CdpSession {
                 return Err(format!("timeout waiting for CDP response to '{method}'"));
             }
 
-            // Bound the wait by what is left of the deadline, so one silent
-            // read cannot outlast it.
-            self.ws
-                .set_read_timeout(timeout.saturating_sub(start.elapsed()))?;
-            let msg = self.ws.read_text()?;
+            // Wait for a message no longer than the deadline. One that has
+            // started may finish a little past it: cutting it off would
+            // leave the stream out of step for every later call.
+            let msg = self
+                .ws
+                .read_text_within(timeout.saturating_sub(start.elapsed()))?;
             let val = json::parse(&msg)?;
             self.record_event(&val);
             match val.get("method").and_then(|m| m.as_str()) {
@@ -1496,6 +1503,24 @@ impl CdpSession {
     /// Visible text of `selector`, else of `main`/`article`/body, blank runs
     /// collapsed and capped. Far cheaper than `get_html` for reading a page.
     pub fn page_text(&mut self, selector: Option<&str>) -> Result<String, String> {
+        self.read_root(
+            selector,
+            "e.innerText.replace(/[ \\t]+\\n/g,'\\n').replace(/\\n{3,}/g,'\\n\\n').trim()",
+        )
+    }
+
+    /// The readable content of `selector`, else of `main`/`article`/body, as
+    /// Markdown under the page's title and URL, capped like `page_text`.
+    pub fn page_markdown(&mut self, selector: Option<&str>) -> Result<String, String> {
+        let body = self.read_root(selector, &format!("({})(e)", include_str!("markdown.js")))?;
+        let title = self.title()?;
+        let url = self.current_url()?;
+        Ok(format!("Title: {title}\nURL: {url}\n\n{body}"))
+    }
+
+    /// Run `read`, an expression over the element `e`, on `selector`'s
+    /// element (else `main`/`article`/body) and cap its string result.
+    fn read_root(&mut self, selector: Option<&str>, read: &str) -> Result<String, String> {
         let pick = match selector {
             Some(sel) => format!(
                 "window.__wd.find({})",
@@ -1505,7 +1530,7 @@ impl CdpSession {
                 .to_string(),
         };
         let js = locator::with_prelude(&format!(
-            "(()=>{{const e={pick};if(!e)return null;const t=e.innerText.replace(/[ \\t]+\\n/g,'\\n').replace(/\\n{{3,}}/g,'\\n\\n').trim();return t.length>{TEXT_LIMIT}?t.slice(0,{TEXT_LIMIT})+'\\n[truncated '+(t.length-{TEXT_LIMIT})+' chars]':t}})()"
+            "(()=>{{const e={pick};if(!e)return null;const t={read};return t.length>{TEXT_LIMIT}?t.slice(0,{TEXT_LIMIT})+'\\n[truncated '+(t.length-{TEXT_LIMIT})+' chars]':t}})()"
         ));
         match self.evaluate(&js)?.as_str() {
             Some(t) => Ok(t.to_string()),
@@ -2334,6 +2359,70 @@ impl CdpSession {
         });
     }
 
+    /// Set or clear cookies. A cookie without a URL is for the current page;
+    /// returns the URL it was set for.
+    pub fn cookie(&mut self, op: &CookieOp) -> Result<String, String> {
+        let CookieOp::Set { name, value, url } = op else {
+            self.call("Network.clearBrowserCookies", json::obj([]))?;
+            return Ok(String::new());
+        };
+        let url = match url {
+            Some(url) => url.clone(),
+            None => self.current_url()?,
+        };
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(format!(
+                "'cookie set' needs an http(s) URL: give one, or goto a page first (now on {url})"
+            ));
+        }
+        let set = self.call(
+            "Network.setCookie",
+            json::obj([
+                ("name", name.as_str().into()),
+                ("value", value.as_str().into()),
+                ("url", url.as_str().into()),
+            ]),
+        )?;
+        // Chrome answers `success: false` for a cookie it will not store.
+        if set.get("success").and_then(JsonValue::as_bool) == Some(false) {
+            return Err(format!("the browser refused cookie '{name}' for {url}"));
+        }
+        Ok(url)
+    }
+
+    /// Change the extra headers sent with every later request.
+    pub fn header(&mut self, op: &HeaderOp) -> Result<(), String> {
+        match op {
+            HeaderOp::Set { name, value } => {
+                self.headers.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+                self.headers.push((name.clone(), value.clone()));
+            }
+            HeaderOp::Clear => self.headers.clear(),
+        }
+        self.apply_headers()
+    }
+
+    fn apply_headers(&mut self) -> Result<(), String> {
+        let headers = self
+            .headers
+            .iter()
+            .map(|(n, v)| (n.clone(), JsonValue::from(v.as_str())))
+            .collect();
+        self.call(
+            "Network.setExtraHTTPHeaders",
+            json::obj([("headers", JsonValue::Object(headers))]),
+        )?;
+        Ok(())
+    }
+
+    /// Add an `init-script` source: it runs in every new document from the
+    /// next navigation on, in this tab and later ones.
+    pub fn add_verb_init_script(&mut self, source: String) -> Result<(), String> {
+        self.add_init_script(&source)?;
+        self.init_scripts.push(source);
+        Ok(())
+    }
+
     /// Install the queued storage changes for the document about to load,
     /// top frame only, before its scripts. The queue stays until the
     /// navigation is sent, so a failed one keeps it for the next.
@@ -2592,8 +2681,11 @@ impl CdpSession {
         self.emulations.clear();
         self.enable_domains()?;
         self.restore(&base)?;
-        for source in init_scripts {
+        for source in init_scripts.iter().chain(&self.init_scripts.clone()) {
             self.add_init_script(source)?;
+        }
+        if !self.headers.is_empty() {
+            self.apply_headers()?;
         }
         if !self.mocks.is_empty() {
             self.apply_mocks()?;

@@ -422,6 +422,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} / {}                   Print current URL / page title
     {} <query>                  Interactive nodes whose name contains the text, or whose role matches; refs work with click
     {} [loc]                    Visible text of main/body or a locator match (cheaper than html)
+    markdown [loc]                 Readable content of main/body or a match as Markdown, with title and URL
     {} accept [text]|dismiss    Answer later JS dialogs (default: accept); stays set
     {}                          Basic a11y findings (alt, labels, names, ids, lang); not a WCAG audit
     {} [--errors|--full|--clear]  Buffered console errors, repeats collapsed
@@ -447,6 +448,9 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     select <loc> <option>          Choose a native <select> option by label or value
     check / uncheck <loc>          Click a checkbox, radio or switch (or its label) into that state
     storage set <k> <v>|clear [p]  Change localStorage before the page's scripts at the next goto/reload
+    cookie set <n> <v> [url]|clear Set a cookie for url (default: this page), or clear every cookie
+    header set <n> <v>|clear       Send an extra request header with every later request, in every tab
+    init-script <file>             Run the JavaScript in every new document from the next goto/reload
     emulate <what> <value>         color-scheme, reduced-motion, user-agent, geolocation <lat> <lon>, touch
     tabs                           List open tabs, newest first; * marks the one this run drives
     tab <n|text> [t]               Drive tab n, or the first whose URL or title has text (waits for a popup)
