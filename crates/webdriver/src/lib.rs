@@ -15,6 +15,7 @@ use cdp::{CdpSession, ConsoleEntry};
 use cli::{Action, CliOptions};
 use dsl::{ConsoleMode, Point, Step};
 use local_common::format_size;
+use local_common::json::{self, JsonValue};
 use local_common::term::{color_enabled_for, file_uri, format_duration, Colour};
 use std::fs;
 use std::io::{BufRead, Write};
@@ -56,19 +57,26 @@ pub fn run(args: &[String], out: &mut impl Write) -> Result<i32, String> {
             if sessions.is_empty() {
                 let _ = writeln!(out, "No persistent sessions found.");
             } else {
-                let _ = writeln!(out, "{}", c.bold("Saved Persistent Sessions:"));
-                for (name, size) in sessions {
-                    let _ = writeln!(
-                        out,
-                        "  • {} {} {}",
-                        c.cyan(&name),
-                        c.gray("—"),
-                        format_size(size)
-                    );
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    c.bold("Saved Persistent Sessions (last used first):")
+                );
+                let width = sessions
+                    .iter()
+                    .map(|s| s.name.chars().count())
+                    .max()
+                    .unwrap_or(0);
+                for s in &sessions {
+                    let _ = writeln!(out, "  {}", session_line(s, width, &c));
                 }
             }
             Ok(0)
         }
+        Action::PruneSessions {
+            older_than_ms,
+            dry_run,
+        } => prune_sessions(older_than_ms, dry_run, out, &c),
         Action::ClearSession(name) => {
             let path = browser::clear_session(&name)?;
             let _ = writeln!(
@@ -90,11 +98,105 @@ fn colour() -> Colour {
     Colour::new(color_enabled_for(&std::io::stdout(), false))
 }
 
+/// `name  637 MB  2026-12-10  localhost:3000`, the name padded to `width`.
+fn session_line(s: &browser::SessionInfo, width: usize, c: &Colour) -> String {
+    let pad = " ".repeat(width.saturating_sub(s.name.chars().count()));
+    let mut line = format!(
+        "{}{pad}  {:>9}  {}",
+        c.cyan(&s.name),
+        format_size(s.size),
+        s.last_used.map_or_else(|| "-".to_string(), day)
+    );
+    if let Some(o) = &s.origin {
+        let host = o.split_once("://").map_or(o.as_str(), |(_, h)| h);
+        line.push_str(&format!("  {host}"));
+    }
+    if s.in_use {
+        line.push_str(&format!("  {}", c.yellow("(in use)")));
+    }
+    line
+}
+
+/// `2026-12-10`, in UTC.
+fn day(t: std::time::SystemTime) -> String {
+    let secs = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    network::iso8601(secs)[..10].to_string()
+}
+
+/// Delete (or with `dry_run`, list) sessions unused for `older_than_ms`.
+/// A profile a browser holds stays: deleting it would break that run.
+fn prune_sessions(
+    older_than_ms: u64,
+    dry_run: bool,
+    out: &mut impl Write,
+    c: &Colour,
+) -> Result<i32, String> {
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_millis(older_than_ms))
+        .unwrap_or(std::time::UNIX_EPOCH);
+    let stale = browser::stale_sessions(cutoff)?;
+    let width = stale
+        .iter()
+        .map(|s| s.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let (mut count, mut freed, mut failed) = (0, 0, false);
+    for s in &stale {
+        let line = session_line(s, width, c);
+        if s.in_use {
+            let _ = writeln!(
+                out,
+                "{} {line} skipped: a browser holds it",
+                c.yellow("warn")
+            );
+            continue;
+        }
+        if dry_run {
+            let _ = writeln!(out, "would remove {line}");
+        } else if let Err(e) = fs::remove_dir_all(&s.path) {
+            failed = true;
+            let _ = writeln!(out, "{} {line}: {e}", c.red("err"));
+            continue;
+        } else {
+            let _ = writeln!(out, "removed {line}");
+        }
+        count += 1;
+        freed += s.size;
+    }
+    let verb = if dry_run { "would free" } else { "freed" };
+    let _ = writeln!(
+        out,
+        "{count} session{} {verb} {}",
+        if count == 1 { "" } else { "s" },
+        format_size(freed)
+    );
+    Ok(i32::from(failed))
+}
+
+/// Close the browser, first noting in a `--session` profile when it was used
+/// and the origin it ended on, for `--list-sessions` and `--prune-sessions`.
+fn shutdown(instance: &mut BrowserInstance, session: &mut CdpSession, opts: &CliOptions) {
+    if let (Some(name), None) = (&opts.session_name, &opts.user_data_dir) {
+        if let Ok(dir) = browser::resolve_session_path(name) {
+            let landed = session.current_url().ok();
+            browser::mark_session_used(&dir, landed.as_deref().and_then(origin).as_deref());
+        }
+    }
+    instance.shutdown(session);
+}
+
 /// What a step produced. `detail` is the payload an agent actually wants; the
 /// status word exists so failures are greppable without parsing prose.
 struct Outcome {
     status: Status,
     detail: Option<String>,
+    /// Lines printed before the status line: snapshot nodes, page text, HTML.
+    body: Vec<String>,
+    /// The payload for `--json`, where it is richer than `detail` or `body`
+    /// (an `eval` result unquoted, snapshot nodes as objects).
+    value: Option<JsonValue>,
 }
 
 enum Status {
@@ -107,31 +209,59 @@ impl Outcome {
         Self {
             status: Status::Ok,
             detail: None,
+            body: Vec::new(),
+            value: None,
         }
     }
 
     fn with(detail: impl Into<String>) -> Self {
         Self {
-            status: Status::Ok,
             detail: Some(detail.into()),
+            ..Self::ok()
         }
     }
 
     fn warn(detail: impl Into<String>) -> Self {
         Self {
             status: Status::Warn,
-            detail: Some(detail.into()),
+            ..Self::with(detail)
         }
+    }
+
+    fn body(mut self, lines: Vec<String>) -> Self {
+        self.body = lines;
+        self
+    }
+
+    fn value(mut self, value: JsonValue) -> Self {
+        self.value = Some(value);
+        self
+    }
+
+    /// Nothing to say beyond `ok`: `--quiet` drops it.
+    fn is_bare(&self) -> bool {
+        matches!(self.status, Status::Ok)
+            && self.detail.is_none()
+            && self.body.is_empty()
+            && self.value.is_none()
     }
 }
 
 pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
-    let c = colour();
+    // JSON is for a parser: no escape sequences, no hyperlinks.
+    let c = if opts.json {
+        Colour::new(false)
+    } else {
+        colour()
+    };
     let overall_start = Instant::now();
 
     // Checked before launch: a bad --retake or a takes script in --repl
     // should not cost a browser start.
     let plan = takes::plan(&opts.steps)?;
+    if opts.json && (plan.is_some() || opts.plan) {
+        return Err("--json does not cover 'record … takes' or --plan".to_string());
+    }
     if opts.plan {
         // Before speech is warmed: a preview makes none.
         let Some(p) = &plan else {
@@ -168,7 +298,7 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
         None
     };
 
-    if opts.verbose {
+    if opts.verbose && !opts.json {
         let profile = match (&opts.session_name, &opts.user_data_dir) {
             (Some(name), _) => format!("session:{name}"),
             (None, Some(_)) => "custom-profile".to_string(),
@@ -189,13 +319,13 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
     // responsive apps into their narrow layout between runs.
     if let Some((w, h)) = session_viewport(opts) {
         if let Err(e) = session.set_viewport(w, h) {
-            instance.shutdown(&mut session);
+            shutdown(&mut instance, &mut session, opts);
             return Err(format!("saved viewport {w}x{h}: {e}"));
         }
     }
     for source in &opts.init_scripts {
         if let Err(e) = session.add_init_script(source) {
-            instance.shutdown(&mut session);
+            shutdown(&mut instance, &mut session, opts);
             return Err(format!("--init-script: {e}"));
         }
     }
@@ -205,7 +335,7 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
 
     if let Some(plan) = &plan {
         let ran = takes::run(&mut session, plan, opts, &mut step_num, out, &c);
-        instance.shutdown(&mut session);
+        shutdown(&mut instance, &mut session, opts);
         failures += ran?;
         return Ok(finish(failures, opts, overall_start, out, &c));
     }
@@ -221,13 +351,13 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
     ) {
         Ok(Flow::Continue) => {}
         Ok(Flow::Stop) => {
-            failures += finish_recording(&mut session, out, &c);
-            instance.shutdown(&mut session);
+            failures += finish_recording(&mut session, opts, out, &c);
+            shutdown(&mut instance, &mut session, opts);
             return Ok(finish(failures, opts, overall_start, out, &c));
         }
         Err(e) => {
-            let _ = finish_recording(&mut session, out, &c);
-            instance.shutdown(&mut session);
+            let _ = finish_recording(&mut session, opts, out, &c);
+            shutdown(&mut instance, &mut session, opts);
             return Err(e);
         }
     }
@@ -249,7 +379,7 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
                 Ok(steps) => steps,
                 Err(e) => {
                     failures += 1;
-                    let _ = writeln!(out, "{} {e}", c.red("err"));
+                    report_err(out, &c, opts, None, &e);
                     if let Some(m) = &opts.end_marker {
                         let _ = writeln!(out, "{m}");
                     }
@@ -264,8 +394,9 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
             let mut stop = false;
             for step in &parsed {
                 step_num += 1;
+                let started = Instant::now();
                 let flow = run_step(&mut session, step, step_num, opts, out, &c);
-                warn_gpu(&mut session, out, &c);
+                warn_gpu(&mut session, opts, out, &c);
                 match flow {
                     Ok(Flow::Continue) => {}
                     Ok(Flow::Stop) => {
@@ -274,7 +405,7 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
                     }
                     Err(e) => {
                         failures += 1;
-                        let _ = writeln!(out, "{} {e}", c.red("err"));
+                        report_err(out, &c, opts, Some((step_num, step, started)), &e);
                         if !opts.keep_going {
                             stop = true;
                             break;
@@ -292,8 +423,8 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
         }
     }
 
-    failures += finish_recording(&mut session, out, &c);
-    instance.shutdown(&mut session);
+    failures += finish_recording(&mut session, opts, out, &c);
+    shutdown(&mut instance, &mut session, opts);
     Ok(finish(failures, opts, overall_start, out, &c))
 }
 
@@ -308,16 +439,22 @@ fn execute_steps(
 ) -> Result<Flow, String> {
     for step in steps {
         *step_num += 1;
+        let started = Instant::now();
         let flow = run_step(session, step, *step_num, opts, out, c);
-        warn_gpu(session, out, c);
+        warn_gpu(session, opts, out, c);
         match flow {
             Ok(Flow::Continue) => {}
             Ok(Flow::Stop) => return Ok(Flow::Stop),
             Err(e) => {
                 if opts.keep_going {
                     *failures += 1;
-                    let _ = writeln!(out, "{} {e}", c.red("err"));
+                    report_err(out, c, opts, Some((*step_num, step, started)), &e);
                 } else {
+                    // The run stops and main prints the error on stderr; a
+                    // JSON reader still gets the failed step on stdout.
+                    if opts.json {
+                        report_err(out, c, opts, Some((*step_num, step, started)), &e);
+                    }
                     return Err(e);
                 }
             }
@@ -341,7 +478,7 @@ fn finish(
     out: &mut impl Write,
     c: &Colour,
 ) -> i32 {
-    if opts.verbose {
+    if opts.verbose && !opts.json {
         let _ = writeln!(
             out,
             "{}",
@@ -404,7 +541,7 @@ fn run_step(
                 return Err(format!("navigation to '{url}' failed (no response)"));
             }
             match redirect_note(url, &landed) {
-                Some(note) => Outcome::warn(format!("{landed}\n{note}")),
+                Some(note) => Outcome::warn(format!("{landed}\n{note}")).value(landed.into()),
                 None => Outcome::with(landed),
             }
         }
@@ -622,15 +759,16 @@ fn run_step(
             session.type_text(selector, &text, *clear, opts.default_timeout_ms)?;
             ok_with_hit(session)
         }
-        Step::Eval { expr } => Outcome::with(cap(&session.evaluate_step(expr)?.to_json_string())),
+        Step::Eval { expr } => {
+            let v = session.evaluate_step(expr)?;
+            Outcome::with(cap(&v.to_json_string())).value(v)
+        }
         Step::Snapshot { all } => {
             // One extra node tells a full page from one that just fits.
             let mut nodes = session.snapshot(*all, SNAPSHOT_NODE_LIMIT + 1)?;
             let cut = nodes.len() > SNAPSHOT_NODE_LIMIT;
             nodes.truncate(SNAPSHOT_NODE_LIMIT);
-            for node in &nodes {
-                let _ = writeln!(out, "{} {} \"{}\"", node.reference, node.role, node.name);
-            }
+            let listed = node_list(nodes.iter());
             if cut {
                 Outcome::warn(format!(
                     "first {SNAPSHOT_NODE_LIMIT} nodes shown; use find <text> for the rest"
@@ -642,6 +780,8 @@ fn run_step(
                     if nodes.len() == 1 { "" } else { "s" }
                 ))
             }
+            .body(listed.0)
+            .value(listed.1)
         }
         Step::Find { query } => {
             // The whole tree is numbered, so a match keeps a ref `click` accepts.
@@ -653,9 +793,7 @@ fn run_step(
                     n.name.to_lowercase().contains(&needle) || n.role.to_lowercase() == needle
                 })
                 .collect();
-            for node in hits.iter().take(FIND_LIMIT) {
-                let _ = writeln!(out, "{} {} \"{}\"", node.reference, node.role, node.name);
-            }
+            let listed = node_list(hits.iter().take(FIND_LIMIT).copied());
             if hits.len() > FIND_LIMIT {
                 Outcome::warn(format!(
                     "{} matches, first {FIND_LIMIT} shown; narrow the query",
@@ -668,13 +806,14 @@ fn run_step(
                     if hits.len() == 1 { "" } else { "es" }
                 ))
             }
+            .body(listed.0)
+            .value(listed.1)
         }
         Step::Frame { target } => Outcome::with(session.target_frame(target.as_deref())?),
         Step::Url => Outcome::with(session.current_url()?),
         Step::Title => Outcome::with(session.title()?),
         Step::Text { selector } => {
-            let _ = writeln!(out, "{}", session.page_text(selector.as_deref())?);
-            Outcome::ok()
+            Outcome::ok().body(vec![session.page_text(selector.as_deref())?])
         }
         Step::Dialog { accept, text } => {
             session.set_dialog_policy(*accept, text.clone());
@@ -698,10 +837,11 @@ fn run_step(
             if let ConsoleMode::Clear = mode {
                 session.clear_console();
             }
-            for line in &rendered.lines {
-                let _ = writeln!(out, "{line}");
-            }
+            let value =
+                JsonValue::Array(rendered.lines.iter().map(|l| l.as_str().into()).collect());
             Outcome::with(rendered.summary)
+                .body(rendered.lines)
+                .value(value)
         }
         Step::Screenshot {
             path,
@@ -718,6 +858,7 @@ fn run_step(
             } else {
                 Outcome::with(format!("{where_} ({size})"))
             }
+            .value(saved_file(c, path, bytes.len()))
         }
         Step::Pdf { path } => {
             let bytes = session.print_to_pdf()?;
@@ -727,6 +868,7 @@ fn run_step(
                 linked(c, path),
                 format_size(bytes.len() as u64)
             ))
+            .value(saved_file(c, path, bytes.len()))
         }
         Step::ExpectText {
             selector,
@@ -768,18 +910,14 @@ fn run_step(
             session.emulate(emulation)?;
             Outcome::ok()
         }
-        Step::Tabs => {
-            let _ = writeln!(out, "{}", session.tabs()?);
-            Outcome::ok()
-        }
+        Step::Tabs => Outcome::ok().body(vec![session.tabs()?]),
         Step::Tab { pick, timeout_ms } => {
             Outcome::with(session.switch_tab(pick, *timeout_ms, &opts.init_scripts)?)
         }
         Step::Requests { filter } => {
             // Events since the last command are still unread on the socket.
             session.drain_events()?;
-            let _ = writeln!(out, "{}", session.net_log().render(filter.as_deref()));
-            Outcome::ok()
+            Outcome::ok().body(vec![session.net_log().render(filter.as_deref())])
         }
         Step::Har { path } => {
             session.drain_events()?;
@@ -807,44 +945,147 @@ fn run_step(
                     .map_err(|e| format!("failed to write HTML to '{p}': {e}"))?;
                 Outcome::with(linked(c, p))
             }
-            None => {
-                let _ = writeln!(out, "{}", session.get_html()?);
-                Outcome::ok()
-            }
+            None => Outcome::ok().body(vec![session.get_html()?]),
         },
     };
 
-    // In quiet mode only payload-bearing steps speak; bare acknowledgements are
-    // pure noise once a caller trusts the non-zero exit code.
-    let silent = opts.quiet && matches!(outcome.status, Status::Ok) && outcome.detail.is_none();
-    if !silent {
-        let word = status_word(&outcome.status, c);
-        let prefix = if opts.verbose {
-            format!("[{step_num}] {} ", step.verb())
-        } else {
-            String::new()
-        };
-        let suffix = if opts.verbose {
-            c.gray(format!(" ({})", format_duration(started.elapsed())))
-        } else {
-            String::new()
-        };
-        match outcome.detail {
-            Some(d) => {
-                let _ = writeln!(out, "{prefix}{word} {d}{suffix}");
-            }
-            None => {
-                let _ = writeln!(out, "{prefix}{word}{suffix}");
-            }
-        }
-    }
+    report(out, c, opts, Some((step_num, step, started)), &outcome);
 
     // Shown even with --quiet: the page changed without the agent asking.
     for note in session.take_dialogs() {
-        let _ = writeln!(out, "{} dialog {note}", c.yellow("note"));
+        if opts.json {
+            let _ = writeln!(
+                out,
+                "{}",
+                json_line(&[("event", "dialog".into()), ("value", note.into())])
+            );
+        } else {
+            let _ = writeln!(out, "{} dialog {note}", c.yellow("note"));
+        }
     }
 
     Ok(Flow::Continue)
+}
+
+/// Which step a line reports: its number, the step, and when it started.
+type StepRef<'a> = Option<(usize, &'a Step, Instant)>;
+
+/// Print a step's outcome: body lines then `ok|warn [detail]`, or with
+/// `--json` one object. In quiet mode only payload-bearing steps speak; bare
+/// acknowledgements are pure noise once a caller trusts the exit code.
+fn report(out: &mut impl Write, c: &Colour, opts: &CliOptions, at: StepRef<'_>, o: &Outcome) {
+    if opts.json {
+        if opts.quiet && o.is_bare() {
+            return;
+        }
+        let warn = matches!(o.status, Status::Warn);
+        let value = o
+            .value
+            .clone()
+            .or_else(|| (!o.body.is_empty()).then(|| o.body.join("\n").into()))
+            .or_else(|| o.detail.clone().filter(|_| !warn).map(Into::into));
+        let mut fields = step_fields(at);
+        fields.push(("ok", true.into()));
+        if warn {
+            fields.push(("warn", o.detail.clone().unwrap_or_default().into()));
+        }
+        if let Some(v) = value {
+            fields.push(("value", v));
+        }
+        push_ms(&mut fields, at);
+        let _ = writeln!(out, "{}", json_line(&fields));
+        return;
+    }
+    for line in &o.body {
+        let _ = writeln!(out, "{line}");
+    }
+    // The body already is the payload: `text` under -q prints only the text.
+    if opts.quiet && matches!(o.status, Status::Ok) && o.detail.is_none() {
+        return;
+    }
+    let word = status_word(&o.status, c);
+    let (prefix, suffix) = match at {
+        Some((n, step, started)) if opts.verbose => (
+            format!("[{n}] {} ", step.verb()),
+            c.gray(format!(" ({})", format_duration(started.elapsed()))),
+        ),
+        _ => (String::new(), String::new()),
+    };
+    match &o.detail {
+        Some(d) => {
+            let _ = writeln!(out, "{prefix}{word} {d}{suffix}");
+        }
+        None => {
+            let _ = writeln!(out, "{prefix}{word}{suffix}");
+        }
+    }
+}
+
+/// Print a failed step (or a `--repl` line that did not parse).
+fn report_err(out: &mut impl Write, c: &Colour, opts: &CliOptions, at: StepRef<'_>, e: &str) {
+    if opts.json {
+        let mut fields = step_fields(at);
+        fields.push(("ok", false.into()));
+        fields.push(("error", e.into()));
+        push_ms(&mut fields, at);
+        let _ = writeln!(out, "{}", json_line(&fields));
+    } else {
+        let _ = writeln!(out, "{} {e}", c.red("err"));
+    }
+}
+
+fn step_fields(at: StepRef<'_>) -> Vec<(&'static str, JsonValue)> {
+    match at {
+        #[expect(clippy::cast_precision_loss, reason = "a step count is small")]
+        Some((n, step, _)) => vec![
+            ("step", JsonValue::Number(n as f64)),
+            ("verb", step.verb().into()),
+        ],
+        None => Vec::new(),
+    }
+}
+
+fn push_ms(fields: &mut Vec<(&'static str, JsonValue)>, at: StepRef<'_>) {
+    if let Some((_, _, started)) = at {
+        #[expect(clippy::cast_precision_loss, reason = "milliseconds of one step")]
+        let ms = started.elapsed().as_millis() as f64;
+        fields.push(("ms", JsonValue::Number(ms)));
+    }
+}
+
+/// One JSON object on one line, keys in the given order (`JsonValue` sorts
+/// them, and `step`, `verb`, `ok` read best first).
+fn json_line(fields: &[(&str, JsonValue)]) -> String {
+    let inner: Vec<String> = fields
+        .iter()
+        .map(|(k, v)| format!("\"{}\":{}", json::escape_str(k), v.to_json_string()))
+        .collect();
+    format!("{{{}}}", inner.join(","))
+}
+
+/// Snapshot nodes as `eN role "name"` lines, and as objects for `--json`.
+fn node_list<'a>(nodes: impl Iterator<Item = &'a cdp::SnapshotNode>) -> (Vec<String>, JsonValue) {
+    let (lines, objects) = nodes
+        .map(|n| {
+            (
+                format!("{} {} \"{}\"", n.reference, n.role, n.name),
+                json::obj([
+                    ("ref", n.reference.as_str().into()),
+                    ("role", n.role.as_str().into()),
+                    ("name", n.name.as_str().into()),
+                ]),
+            )
+        })
+        .unzip();
+    (lines, JsonValue::Array(objects))
+}
+
+/// `{"path": <absolute>, "bytes": n}` for a file a step wrote.
+fn saved_file(c: &Colour, path: &str, bytes: usize) -> JsonValue {
+    #[expect(clippy::cast_precision_loss, reason = "a file size well under 2^53")]
+    let bytes = bytes as f64;
+    // Colour is off under --json, so `linked` is the bare path.
+    json::obj([("path", linked(c, path).into()), ("bytes", bytes.into())])
 }
 
 /// Every caption text, including one behind `if`/`unless`.
@@ -909,10 +1150,11 @@ fn recording_outcome(done: &record::Finished, c: &Colour) -> Outcome {
     for note in &done.notes {
         detail.push_str(&format!("; {note}"));
     }
+    let value = JsonValue::from(linked(c, &done.path));
     if done.encoded && done.notes.is_empty() {
-        Outcome::with(detail)
+        Outcome::with(detail).value(value)
     } else {
-        Outcome::warn(detail)
+        Outcome::warn(detail).value(value)
     }
 }
 
@@ -935,32 +1177,73 @@ fn ok_with_hit(session: &mut CdpSession) -> Outcome {
 /// A script that ends mid-recording still gets its video. Returns the
 /// failures to add, so a failed encode fails the run's exit code.
 /// Print GPU-process failures Chrome wrote since the last step.
-fn warn_gpu(session: &mut CdpSession, out: &mut impl Write, c: &Colour) {
+fn warn_gpu(session: &mut CdpSession, opts: &CliOptions, out: &mut impl Write, c: &Colour) {
     for line in session.take_gpu_notes() {
-        let _ = writeln!(out, "{} {line}", c.yellow("warn"));
+        if opts.json {
+            let _ = writeln!(
+                out,
+                "{}",
+                json_line(&[("event", "gpu".into()), ("warn", line.into())])
+            );
+        } else {
+            let _ = writeln!(out, "{} {line}", c.yellow("warn"));
+        }
     }
 }
 
-fn finish_recording(session: &mut CdpSession, out: &mut impl Write, c: &Colour) -> usize {
-    warn_gpu(session, out, c);
+fn finish_recording(
+    session: &mut CdpSession,
+    opts: &CliOptions,
+    out: &mut impl Write,
+    c: &Colour,
+) -> usize {
+    warn_gpu(session, opts, out, c);
+    // Not tied to one step: with --json these carry `verb` but no `step`.
+    let ended = |out: &mut dyn Write, verb: &str, result: Result<&Outcome, &str>| {
+        if opts.json {
+            let mut fields = vec![("verb", verb.into())];
+            match result {
+                Ok(o) => {
+                    fields.push(("ok", true.into()));
+                    if matches!(o.status, Status::Warn) {
+                        fields.push(("warn", o.detail.clone().unwrap_or_default().into()));
+                    }
+                    if let Some(v) = &o.value {
+                        fields.push(("value", v.clone()));
+                    }
+                }
+                Err(e) => {
+                    fields.push(("ok", false.into()));
+                    fields.push(("error", e.into()));
+                }
+            }
+            let _ = writeln!(out, "{}", json_line(&fields));
+        } else {
+            let _ = match result {
+                Ok(o) => writeln!(
+                    out,
+                    "{} {verb} {}",
+                    status_word(&o.status, c),
+                    o.detail.as_deref().unwrap_or_default()
+                ),
+                Err(e) => writeln!(out, "{} {verb} {e}", c.red("err")),
+            };
+        }
+    };
     let scene_failed = session
         .play_scene_here()
-        .map_err(|e| {
-            let _ = writeln!(out, "{} scene {e}", c.red("err"));
-        })
+        .map_err(|e| ended(out, "scene", Err(&e)))
         .is_err();
     if !session.is_recording() {
         return usize::from(scene_failed);
     }
     match session.stop_recording() {
         Ok(done) => {
-            let o = recording_outcome(&done, c);
-            let word = status_word(&o.status, c);
-            let _ = writeln!(out, "{word} record {}", o.detail.unwrap_or_default());
+            ended(out, "record", Ok(&recording_outcome(&done, c)));
             usize::from(scene_failed)
         }
         Err(e) => {
-            let _ = writeln!(out, "{} record {e}", c.red("err"));
+            ended(out, "record", Err(&e));
             1
         }
     }
@@ -1133,6 +1416,87 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
+    fn reported(opts: &CliOptions, o: &Outcome) -> String {
+        let mut out = Vec::new();
+        let step = Step::Url;
+        report(
+            &mut out,
+            &Colour::new(false),
+            opts,
+            Some((3, &step, Instant::now())),
+            o,
+        );
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn json_lines_keep_step_verb_ok_first() {
+        let mut opts = cli::test_options();
+        opts.json = true;
+        let line = reported(&opts, &Outcome::with("https://a.test/"));
+        assert!(
+            line.starts_with(r#"{"step":3,"verb":"url","ok":true,"value":"https://a.test/","ms":"#),
+            "{line}"
+        );
+        let parsed = json::parse(line.trim()).unwrap();
+        assert_eq!(
+            parsed.get("value").and_then(JsonValue::as_str),
+            Some("https://a.test/")
+        );
+
+        // A structured value wins over the text; body lines join into one string.
+        let v = reported(&opts, &Outcome::with("2").value(JsonValue::Number(2.0)));
+        assert!(v.contains(r#""value":2,"#), "{v}");
+        let body = reported(&opts, &Outcome::ok().body(vec!["a".into(), "b".into()]));
+        assert!(body.contains(r#""value":"a\nb""#), "{body}");
+        assert_eq!(body.lines().count(), 1);
+
+        let warn = reported(&opts, &Outcome::warn("near-blank"));
+        assert!(
+            warn.contains(r#""ok":true,"warn":"near-blank","ms""#),
+            "{warn}"
+        );
+
+        let mut out = Vec::new();
+        let step = Step::Url;
+        report_err(
+            &mut out,
+            &Colour::new(false),
+            &opts,
+            Some((4, &step, Instant::now())),
+            "no \"x\"",
+        );
+        let err = json::parse(String::from_utf8(out).unwrap().trim()).unwrap();
+        assert_eq!(err.get("ok"), Some(&JsonValue::Bool(false)));
+        assert_eq!(
+            err.get("error").and_then(JsonValue::as_str),
+            Some("no \"x\"")
+        );
+
+        // -q drops bare acknowledgements, in JSON too.
+        opts.quiet = true;
+        assert_eq!(reported(&opts, &Outcome::ok()), "");
+        assert!(!reported(&opts, &Outcome::ok().body(vec!["t".into()])).is_empty());
+    }
+
+    #[test]
+    fn quiet_text_prints_a_body_without_its_ok() {
+        let mut opts = cli::test_options();
+        assert_eq!(
+            reported(&opts, &Outcome::ok().body(vec!["Welcome".into()])),
+            "Welcome\nok\n"
+        );
+        opts.quiet = true;
+        assert_eq!(
+            reported(&opts, &Outcome::ok().body(vec!["Welcome".into()])),
+            "Welcome\n"
+        );
+        assert_eq!(reported(&opts, &Outcome::ok()), "");
+        opts.verbose = true;
+        opts.quiet = false;
+        assert!(reported(&opts, &Outcome::with("x")).starts_with("[3] url ok x ("));
+    }
+
     #[test]
     fn cap_names_what_it_cut() {
         assert_eq!(cap("abc"), "abc");
@@ -1267,6 +1631,7 @@ mod tests {
             retake: Vec::new(),
             retakes: 1,
             plan: false,
+            json: false,
         };
 
         let mut step_num = 0;

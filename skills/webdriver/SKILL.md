@@ -25,6 +25,7 @@ One line per step: `ok`, `ok <payload>`, `warn <detail>`, or `err <message>`. Ex
 
 - `warn` is not a failure: near-blank screenshot, `a11y` findings, too many `find` matches, `snapshot` cut at 200 nodes.
 - A failed step stops the run unless `--keep-going`.
+- `--json`: one object per line instead, `{"step":3,"verb":"text","ok":true,"value":"Welcome","ms":41}`. A failure is `"ok":false,"error":"…"`, a warning adds `"warn":"…"`. `value` is JSON where natural: `eval` results unquoted, `snapshot`/`find` as `[{"ref","role","name"}]`, `console` as an array of lines, `screenshot`/`pdf` as `{"path","bytes"}`; else the text. Lines with no step: `{"event":"dialog","value":…}`, `{"event":"gpu","warn":…}`, and `{"verb":"record",…}` when a run ends mid-recording. A run that stops on a failure also prints the error on stderr. Not with `record … takes`.
 
 ## Locators
 
@@ -37,7 +38,7 @@ One line per step: `ok`, `ok <payload>`, `warn <detail>`, or `err <message>`. Ex
 | `ref=e7` | Handle from the last `snapshot` or `find` in the same command, `--repl` or `--session`. A new call has no refs: use `role=` or `text=` |
 | `a >> b` | `b` inside `a`: `role=alertdialog >> role=button:Delete`. Chains; not for `ref=` |
 
-Actions retry until the element is present and visible, up to `--timeout`, so skip `wait-for` before `click`. Of several matches, the first visible wins (`upload` takes the first, hidden or not). Input is real browser events, so React `onChange` fires. When a `role=` locator lands on an element whose name differs from the one queried, the step prints it — `ok button "Show what Publishing holds"` — so a wrong target is visible at once.
+Actions retry until the element is present and visible, up to `--timeout`, so skip `wait-for` before `click`. `click`, `fill`, `type`, `check` and `select` also wait until it is enabled (not `disabled`, not `aria-disabled="true"`, not in a disabled `fieldset`), and fail `… matched but is disabled` if it never is. Of several matches, the first visible wins (`upload` takes the first, hidden or not). Input is real browser events, so React `onChange` fires. When a `role=` locator lands on an element whose name differs from the one queried, the step prints it — `ok button "Show what Publishing holds"` — so a wrong target is visible at once.
 
 A miss explains itself: nodes sharing a word (`did you mean e12 button "Save changes"`), else nodes of the same role (`same role: …`), with refs usable at once. A blank tab says no page loaded; a hidden match names the viewport.
 
@@ -109,8 +110,10 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 
 - `-s, --session <name>` — Persistent profile: cookies (HttpOnly too), `localStorage`, `sessionStorage`, IndexedDB, last `viewport`. Not the open page: pass a URL each run. Stored in `~/.local/share/belt/webdriver/sessions/<name>/`.
 - `--user-data-dir <dir>` — Custom profile directory.
-- `--list-sessions` — Stored sessions and sizes.
+- `--list-sessions` — Stored sessions, last used first: name, size, last-used date (UTC), the origin the last run ended on, and `(in use)` while a browser holds it.
 - `--clear-session <name>` — Delete a session.
+- `--prune-sessions` — Delete sessions unused for `--older-than`; one a browser holds stays. With `--dry-run`, only list them.
+- `--older-than <duration>` — With `--prune-sessions`: `30d`, `12h`, `90m`.
 - `-b, --browser <path>` — Browser binary.
 - `--browser-arg <flag>` — Extra browser flag, repeatable. Root runs already add `--no-sandbox --disable-dev-shm-usage`.
 - `--webgl` — Drop the built-in `--disable-gpu` (no `--browser-arg` can). Software rendering also needs `--browser-arg=--use-angle=swiftshader --browser-arg=--enable-unsafe-swiftshader`. A dead GPU process makes `getContext("webgl")` null for minutes; its `gl_factory`/`Exiting GPU process` lines print as `warn` and stay in `console --errors`.
@@ -120,7 +123,7 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `--repl, -` — Commands from stdin, one per line.
 - `--keep-going` — Continue after a failed step.
 - `--end-marker <text>` — In `--repl`, print the text after each command.
-- `--dry-run` — Skip `record` and speech to check a walkthrough in seconds.
+- `--dry-run` — Skip `record` and speech to check a walkthrough in seconds. With `--prune-sessions`, list what would go.
 - `--retake <take>` — Re-record a cached take: number, scene title, or `all`. Repeatable.
 - `--retakes <n>` — Retries for a failed take (default `1`).
 - `--plan` — Print per take whether it would be cached or recorded, then exit 0.
@@ -130,6 +133,7 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `--tts <backend>` — Narrate with `say`, `espeak`, `yappr`, `elevenlabs` (each `:voice`), or a command with `{out}` and `{text}`.
 - `--tts-refresh` — Remake cached speech.
 - `--headed` — Show the browser window.
+- `--json` — One JSON object per step (see Output). Works with `-q`, `--repl` and `--end-marker`.
 - `-q, --quiet` — Only steps with a payload.
 - `-v, --verbose` — Step numbers and timings.
 - `-h, --help` — Help.

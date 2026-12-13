@@ -404,6 +404,16 @@ pub fn parse_duration_ms(s: &str) -> Result<u64, String> {
             .parse::<f64>()
             .map_err(|e| format!("invalid second duration '{s}': {e}"))?;
         Ok((secs * 1000.0).round() as u64)
+    } else if let Some(h_str) = s.strip_suffix('h') {
+        let hours = h_str
+            .parse::<f64>()
+            .map_err(|e| format!("invalid hour duration '{s}': {e}"))?;
+        Ok((hours * 3_600_000.0).round() as u64)
+    } else if let Some(d_str) = s.strip_suffix('d') {
+        let days = d_str
+            .parse::<f64>()
+            .map_err(|e| format!("invalid day duration '{s}': {e}"))?;
+        Ok((days * 86_400_000.0).round() as u64)
     } else if let Some(m_str) = s.strip_suffix('m') {
         let mins = m_str
             .parse::<f64>()
@@ -1733,6 +1743,9 @@ pub(crate) const RUN_FLAGS: &[&str] = &[
     "--version",
     "--list-sessions",
     "--clear-session",
+    "--prune-sessions",
+    "--older-than",
+    "--json",
     "-b",
     "--browser",
     "--browser-arg",
@@ -2136,6 +2149,8 @@ mod tests {
         assert_eq!(parse_duration_ms("2s").unwrap(), 2000);
         assert_eq!(parse_duration_ms("1.5s").unwrap(), 1500);
         assert_eq!(parse_duration_ms("2m").unwrap(), 120_000);
+        assert_eq!(parse_duration_ms("12h").unwrap(), 43_200_000);
+        assert_eq!(parse_duration_ms("30d").unwrap(), 2_592_000_000);
         assert_eq!(parse_duration_ms("10").unwrap(), 10_000);
         assert!(parse_duration_ms("").is_err());
         assert!(parse_duration_ms("abc").is_err());

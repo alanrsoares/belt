@@ -251,6 +251,31 @@ struct ExecutionContext {
     frame_id: String,
 }
 
+/// What a locator lookup waits for before it hands back the element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    /// Present in the DOM, hidden or not (`upload`, `expect-text`).
+    Present,
+    /// Present and visible.
+    Visible,
+    /// Visible and enabled, as Playwright's actionability checks: not
+    /// `:disabled` (which covers a disabled `<fieldset>`), and neither it nor
+    /// an ancestor `aria-disabled="true"`. A label is judged by its control.
+    Enabled,
+}
+
+/// `[visible, accessible name, disabled]` for `this`, in one round trip.
+const PROBE_JS: &str = r#"function() {
+    const wd = window.__wd;
+    let el = this instanceof HTMLLabelElement && this.control ? this.control : this;
+    const disabled = !!el && ((typeof el.matches === 'function' && el.matches(':disabled'))
+        || !!(el.closest && el.closest('[aria-disabled="true"]')));
+    if (wd) return [wd.visible(this), wd.label(this, true), disabled];
+    if (!this || !this.getClientRects().length) return [false, '', disabled];
+    const s = getComputedStyle(this);
+    return [s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0, '', disabled];
+}"#;
+
 /// One interactive node from the accessibility tree, addressable as `ref=eN`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SnapshotNode {
@@ -1830,22 +1855,24 @@ impl CdpSession {
     /// the common case on any app that renders asynchronously — the caller
     /// would otherwise have to hand-write a `wait-for` before every click.
     fn resolve(&mut self, spec: &str, timeout_ms: u64) -> Result<String, String> {
-        self.resolve_with(spec, timeout_ms, true)
+        self.resolve_with(spec, timeout_ms, Need::Visible)
     }
 
-    /// `resolve`, optionally without the visibility check: file inputs are
-    /// usually hidden behind a styled button.
-    fn resolve_with(
-        &mut self,
-        spec: &str,
-        timeout_ms: u64,
-        need_visible: bool,
-    ) -> Result<String, String> {
+    /// `resolve` for a step that acts on the element: it also waits until the
+    /// element is enabled, so a click on a button still disabled while data
+    /// loads fails as `disabled` instead of printing `ok` and doing nothing.
+    fn resolve_enabled(&mut self, spec: &str, timeout_ms: u64) -> Result<String, String> {
+        self.resolve_with(spec, timeout_ms, Need::Enabled)
+    }
+
+    /// `resolve` with a chosen check: file inputs are usually hidden behind a
+    /// styled button, so `upload` needs only presence.
+    fn resolve_with(&mut self, spec: &str, timeout_ms: u64, need: Need) -> Result<String, String> {
         let start = Instant::now();
         let timeout = Duration::from_millis(timeout_ms);
 
         loop {
-            let reason = match self.probe(spec, need_visible) {
+            let reason = match self.probe(spec, need) {
                 Ok(Ok(object_id)) => return Ok(object_id),
                 Err(reason) if reason.starts_with(UNKNOWN_REF) => return Err(reason),
                 Ok(Err(reason)) | Err(reason) => reason,
@@ -1861,7 +1888,8 @@ impl CdpSession {
 
     /// One lookup of `spec`. `Ok(Err(reason))` means no element matched, or
     /// it matched but is hidden; `Err` means the lookup itself failed.
-    fn probe(&mut self, spec: &str, need_visible: bool) -> Result<Result<String, String>, String> {
+    fn probe(&mut self, spec: &str, need: Need) -> Result<Result<String, String>, String> {
+        let need_visible = need != Need::Present;
         let candidate = match spec.strip_prefix("ref=") {
             Some(reference) => self.resolve_reference(reference)?,
             None => self.evaluate_handle(&locator::with_prelude(&format!(
@@ -1877,33 +1905,29 @@ impl CdpSession {
         if !need_visible && want.is_none() {
             return Ok(Ok(object_id));
         }
-        // One round trip for both checks: this runs on every retry.
-        let probe = self.call_on(
-            &object_id,
-            r"function() {
-                const wd = window.__wd;
-                if (wd) return [wd.visible(this), wd.label(this, true)];
-                if (!this || !this.getClientRects().length) return [false, ''];
-                const s = getComputedStyle(this);
-                return [s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0, ''];
-            }",
-        );
-        let (visible, label) = match &probe {
+        // One round trip for every check: this runs on every retry.
+        let probe = self.call_on(&object_id, PROBE_JS);
+        let (visible, label, disabled) = match &probe {
             Ok(JsonValue::Array(v)) => (
                 matches!(v.first(), Some(JsonValue::Bool(true))),
                 v.get(1).and_then(JsonValue::as_str).unwrap_or(""),
+                matches!(v.get(2), Some(JsonValue::Bool(true))),
             ),
-            _ => (false, ""),
+            _ => (false, "", false),
         };
-        if visible || !need_visible {
+        let reason = if need_visible && !visible {
+            "is not visible"
+        } else if need == Need::Enabled && disabled {
+            "is disabled"
+        } else {
             if let Some((role, want)) = want {
                 self.hit_note = hit_note(&role, &want, label);
             }
             return Ok(Ok(object_id));
-        }
+        };
         self.release(&object_id);
         // A probe that failed says nothing about visibility.
-        probe.map(|_| Err(format!("'{spec}' matched but is not visible")))
+        probe.map(|_| Err(format!("'{spec}' matched but {reason}")))
     }
 
     /// Take the hit note computed by the last successful locator lookup.
@@ -2113,7 +2137,7 @@ impl CdpSession {
     /// Whether `spec` names a visible element right now, without waiting.
     /// A locator that cannot run (bad CSS, stale ref) is an error, not `false`.
     pub fn is_visible(&mut self, spec: &str) -> Result<bool, String> {
-        match self.probe(spec, true)? {
+        match self.probe(spec, Need::Visible)? {
             Ok(object_id) => {
                 self.release(&object_id);
                 Ok(true)
@@ -2271,7 +2295,7 @@ impl CdpSession {
     /// Click via real mouse input, so `event.isTrusted` holds and libraries
     /// that listen for pointer events behave as they do for a person.
     pub fn click(&mut self, spec: &str, timeout_ms: u64) -> Result<(), String> {
-        let object_id = self.resolve(spec, timeout_ms)?;
+        let object_id = self.resolve_enabled(spec, timeout_ms)?;
         let result = self.click_object(&object_id);
         self.release(&object_id);
         result
@@ -2418,7 +2442,7 @@ impl CdpSession {
             }
             files.push(file.display().to_string());
         }
-        let found = self.resolve_with(spec, timeout_ms, false)?;
+        let found = self.resolve_with(spec, timeout_ms, Need::Present)?;
         let input = self.call_on_handle(
             &found,
             r"function() {
@@ -2455,7 +2479,7 @@ impl CdpSession {
         clear: bool,
         timeout_ms: u64,
     ) -> Result<(), String> {
-        let object_id = self.resolve(spec, timeout_ms)?;
+        let object_id = self.resolve_enabled(spec, timeout_ms)?;
 
         let result = (|| -> Result<(), String> {
             self.click_object(&object_id)?;
@@ -2833,7 +2857,7 @@ impl CdpSession {
             JsonValue::String(name.to_string()).to_json_string()
         );
         self.poll(timeout_ms, |s| {
-            let object_id = match s.probe(spec, false)? {
+            let object_id = match s.probe(spec, Need::Present)? {
                 Ok(id) => id,
                 Err(reason) => return Ok(Err(reason)),
             };
@@ -2857,7 +2881,7 @@ impl CdpSession {
             return Err("expect-text needs non-empty text to look for".into());
         }
         self.poll(timeout_ms, |s| {
-            let object_id = match s.probe(spec, true)? {
+            let object_id = match s.probe(spec, Need::Visible)? {
                 Ok(id) => id,
                 Err(reason) => return Ok(Err(reason)),
             };
@@ -2922,7 +2946,7 @@ impl CdpSession {
         want: &str,
         timeout_ms: u64,
     ) -> Result<String, String> {
-        let object_id = self.resolve(spec, timeout_ms)?;
+        let object_id = self.resolve_enabled(spec, timeout_ms)?;
         let picked = self.call_on(
             &object_id,
             &format!(
@@ -2964,7 +2988,7 @@ impl CdpSession {
           if (!el) return null;
           return el.tagName === 'INPUT' ? el.checked : el.getAttribute('aria-checked') === 'true';
         }";
-        let object_id = self.resolve(spec, timeout_ms)?;
+        let object_id = self.resolve_enabled(spec, timeout_ms)?;
         let result = (|| {
             let before = self.call_on(&object_id, STATE)?;
             let Some(state) = before.as_bool() else {
@@ -2982,7 +3006,7 @@ impl CdpSession {
                 let now = if spec.starts_with("ref=") {
                     None
                 } else {
-                    s.probe(spec, true)?.ok()
+                    s.probe(spec, Need::Visible)?.ok()
                 };
                 let state = s.call_on(now.as_deref().unwrap_or(&object_id), STATE);
                 if let Some(id) = &now {

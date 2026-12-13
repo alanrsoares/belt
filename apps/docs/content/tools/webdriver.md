@@ -68,8 +68,10 @@ across separate CLI invocations).
 | `--user-data-dir, --profile` | Use a specific user data directory.                           |
 | `-t, --timeout <dur>`        | Default timeout per step (e.g. `60s`, `500ms`).               |
 | `--headed, --no-headless`    | Show the browser window.                                      |
-| `--list-sessions, sessions`  | List stored sessions.                                         |
+| `--list-sessions, sessions`  | List stored sessions, last used first, with size, date and origin. |
 | `--clear-session <name>`     | Clear a stored session.                                       |
+| `--prune-sessions`           | Delete sessions unused for `--older-than`; `--dry-run` lists them. |
+| `--older-than <dur>`         | With `--prune-sessions`: how long unused (e.g. `30d`, `12h`). |
 | `--repl`                     | Read one command per line from stdin and stream results back. |
 | `--keep-going`               | Continue after a failed step instead of aborting the batch.   |
 | `--end-marker <line>`        | In `--repl`, print this line after each command's output.     |
@@ -84,6 +86,7 @@ across separate CLI invocations).
 | `--narrate`                  | Speak captions while recording.                               |
 | `--tts <backend>`            | Narrate with say, espeak, yappr or elevenlabs.                |
 | `--tts-refresh`              | Make the run's speech again instead of using the cache.       |
+| `--json`                     | Print one JSON object per step (`step`, `verb`, `ok`, `value` or `error`, `ms`). |
 | `-q, --quiet`                | Print only steps that carry a payload.                        |
 | `-v, --verbose`              | Print step numbers and timings.                               |
 | `-h, --help`                 | Print help.                                                   |

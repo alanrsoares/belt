@@ -294,3 +294,46 @@ fn eval_steps_can_redeclare_const_and_keep_completion_values() {
     assert_eq!(step(&mut cdp, "await Promise.resolve(7)"), "7");
     assert_eq!(step(&mut cdp, "({a: 1})"), "{\"a\":1}");
 }
+
+/// A control that is still disabled is waited for, then acted on once it is
+/// enabled; one that stays disabled fails `disabled` instead of `ok`.
+#[test]
+fn actions_wait_until_the_element_is_enabled() {
+    let Some((_b, mut cdp)) = launch() else {
+        return;
+    };
+    cdp.navigate(
+        "data:text/html,<button id='late' disabled onclick=\"document.title='clicked'\">Save</button>\
+<button id='aria' aria-disabled='true'>Aria</button>\
+<fieldset disabled><input id='inner'></fieldset>\
+<label for='box'>Box</label><input type='checkbox' id='box' disabled>\
+<div aria-disabled='true'><button id='nested'>Nested</button></div>",
+        10_000,
+    )
+    .unwrap();
+
+    eval(
+        &mut cdp,
+        "setTimeout(() => document.getElementById('late').disabled = false, 200)",
+    );
+    cdp.click("role=button:Save", 3_000).unwrap();
+    assert_eq!(eval(&mut cdp, "document.title"), "\"clicked\"");
+
+    for (spec, act) in [
+        ("#aria", "click"),
+        ("#nested", "click"),
+        ("#inner", "fill"),
+        ("text=Box", "check"),
+    ] {
+        let err = match act {
+            "click" => cdp.click(spec, 200),
+            "fill" => cdp.type_text(spec, "x", true, 200),
+            _ => cdp.set_checked(spec, true, 200),
+        }
+        .unwrap_err();
+        assert!(err.contains("is disabled after 200ms"), "{spec}: {err}");
+    }
+
+    // Reading and waiting do not care whether it is enabled.
+    cdp.wait_for("#aria", 200).unwrap();
+}
