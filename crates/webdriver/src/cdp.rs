@@ -1390,11 +1390,12 @@ impl CdpSession {
                 return Err(format!("timeout waiting for CDP response to '{method}'"));
             }
 
-            // Bound the wait by what is left of the deadline, so one silent
-            // read cannot outlast it.
-            self.ws
-                .set_read_timeout(timeout.saturating_sub(start.elapsed()))?;
-            let msg = self.ws.read_text()?;
+            // Wait for a message no longer than the deadline. One that has
+            // started may finish a little past it: cutting it off would
+            // leave the stream out of step for every later call.
+            let msg = self
+                .ws
+                .read_text_within(timeout.saturating_sub(start.elapsed()))?;
             let val = json::parse(&msg)?;
             self.record_event(&val);
             match val.get("method").and_then(|m| m.as_str()) {
