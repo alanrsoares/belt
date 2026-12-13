@@ -45,8 +45,10 @@ fn every_step_is_one_json_object() {
     let (code, lines) = run(&[
         "--json",
         "--keep-going",
+        // Long enough for a cold browser's first `goto` on a slow runner;
+        // `goto` proceeds after its timeout, so too short a one races `text`.
         "-t",
-        "300ms",
+        "3s",
         "data:text/html,<title>T</title><main><p>Two%0Alines</p><button>Go</button></main>",
         "text",
         "eval",
