@@ -80,7 +80,9 @@ impl Rng {
         (0..self.below(12))
             .filter_map(|_| match self.below(4) {
                 0 => char::from_u32(u32::try_from(self.below(0x80)).ok()?),
-                1 => Some(['"', '\\', '\n', '\u{0}', '\u{1f}', '/'][self.below(6) as usize]),
+                1 => ['"', '\\', '\n', '\u{0}', '\u{1f}', '/']
+                    .get(usize::try_from(self.below(6)).ok()?)
+                    .copied(),
                 _ => char::from_u32(u32::try_from(self.below(0x11_0000)).ok()?),
             })
             .collect()
