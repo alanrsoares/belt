@@ -10,6 +10,7 @@ use crate::cli::Options;
 use crate::config;
 use crate::dag::{PipelineRule, TurboPipeline};
 use crate::filter;
+use crate::history;
 use crate::scm;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,11 +290,19 @@ pub fn read_turbo_pipeline(root_dir: &Path) -> Option<TurboPipeline> {
     Some(TurboPipeline { task_rules: rules })
 }
 
-/// Scheduling rank for a task; higher starts first. A `cost` the target's
-/// `fanout.json` entry declares for this task wins over the name heuristic.
-fn task_cost(task_name: &str, configured: Option<&config::TargetConfig>) -> usize {
+/// Scheduling cost for a task in rough seconds; higher starts first. A `cost`
+/// the target's `fanout.json` entry declares wins, then the measured duration
+/// from earlier runs, then the name heuristic.
+// shortcut: heuristic units are not seconds, so an unmeasured task ranks low
+// next to measured ones until its first passing run.
+fn task_cost(
+    task_name: &str,
+    configured: Option<&config::TargetConfig>,
+    measured: &history::Durations,
+) -> usize {
     configured
         .and_then(|cfg| cfg.cost.get(task_name).copied())
+        .or_else(|| history::cost_secs(measured, task_name))
         .unwrap_or_else(|| estimate_cost(task_name))
 }
 
@@ -422,8 +431,9 @@ pub fn build_tasks(
     opts: &Options,
     root_dir: &Path,
 ) -> Result<(Vec<TaskSpec>, Vec<WorkspacePkg>), String> {
+    let measured = history::load(root_dir);
     if is_pure_cargo(root_dir) {
-        let tasks = build_cargo_tasks(opts, root_dir)?;
+        let tasks = build_cargo_tasks(opts, root_dir, &measured)?;
         return Ok((tasks, Vec::new()));
     }
 
@@ -476,7 +486,7 @@ pub fn build_tasks(
                     cwd: root_dir.to_path_buf(),
                     color_idx: 0,
                     depends_on: configured.and_then(|c| c.depends_on.get(&gate).cloned()),
-                    estimated_cost: task_cost(&gate, configured),
+                    estimated_cost: task_cost(&gate, configured, &measured),
                 });
             }
         }
@@ -511,7 +521,7 @@ pub fn build_tasks(
                 cwd: pkg.dir.clone(),
                 color_idx: 0,
                 depends_on: configured.and_then(|c| c.depends_on.get(&script_for_pkgs).cloned()),
-                estimated_cost: task_cost(&task_name, configured),
+                estimated_cost: task_cost(&task_name, configured, &measured),
             });
         }
     }
@@ -544,7 +554,11 @@ fn check_script_exists(target: &str, root: &[String], pkgs: &[WorkspacePkg]) -> 
     Err(msg)
 }
 
-fn build_cargo_tasks(opts: &Options, root_dir: &Path) -> Result<Vec<TaskSpec>, String> {
+fn build_cargo_tasks(
+    opts: &Options,
+    root_dir: &Path,
+    measured: &history::Durations,
+) -> Result<Vec<TaskSpec>, String> {
     if opts.filter.is_some() {
         return Err(
             "--filter is not supported for pure Cargo workspaces; Cargo runs the workspace as one unit"
@@ -604,7 +618,7 @@ fn build_cargo_tasks(opts: &Options, root_dir: &Path) -> Result<Vec<TaskSpec>, S
                 cwd: root_dir.to_path_buf(),
                 color_idx: task_specs.len() % 7,
                 depends_on: None,
-                estimated_cost: estimate_cost(name),
+                estimated_cost: task_cost(name, None, measured),
             });
         }
     }

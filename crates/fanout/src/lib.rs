@@ -4,6 +4,7 @@ pub mod cli;
 pub mod config;
 pub mod dag;
 pub mod filter;
+pub mod history;
 pub mod report;
 pub mod runner;
 pub mod scm;
@@ -89,7 +90,7 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> i32 {
             }
 
             let pipeline = workspace::read_turbo_pipeline(&root_dir);
-            runner::execute_tasks(&tasks, &pkgs, pipeline.as_ref(), &opts)
+            runner::execute_tasks(&root_dir, &tasks, &pkgs, pipeline.as_ref(), &opts)
         }
     }
 }

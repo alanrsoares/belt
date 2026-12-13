@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -14,6 +15,7 @@ use local_common::is_terminal;
 
 use crate::cli::Options;
 use crate::dag::{TaskGraph, TurboPipeline};
+use crate::history;
 use crate::report;
 use crate::ui::{
     draw_meter, format_duration, nerdfont_enabled_for, phase_icon, phase_text, terminal_columns,
@@ -118,6 +120,7 @@ const PIPE_GRACE: Duration = Duration::from_millis(500);
 const SUMMARY_ROWS: usize = 10;
 
 pub fn execute_tasks(
+    root_dir: &Path,
     tasks: &[TaskSpec],
     pkgs: &[WorkspacePkg],
     pipeline: Option<&TurboPipeline>,
@@ -524,6 +527,15 @@ pub fn execute_tasks(
     let total_elapsed = start_time.elapsed();
 
     let has_failures = final_results.iter().any(|r| r.outcome.is_bad());
+
+    // Only a pass is a full-length sample: a failure or timeout stops early.
+    history::record(
+        root_dir,
+        final_results
+            .iter()
+            .filter(|r| r.outcome == Outcome::Passed)
+            .map(|r| (r.name.as_str(), r.duration)),
+    );
 
     match mode {
         Mode::Live => {
