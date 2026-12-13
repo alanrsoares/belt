@@ -64,6 +64,7 @@ across separate CLI invocations).
 | `-b, --browser <path>`       | Custom browser binary path.                                   |
 | `--browser-arg <flag>`       | Extra flag handed to the browser binary verbatim.             |
 | `--webgl`                    | Omit `--disable-gpu` so the page can create a WebGL context.  |
+| `--cdp <url>`                | Drive a running browser at this DevTools URL instead of launching one. |
 | `-s, --session <name>`       | Use a persistent named session.                               |
 | `--user-data-dir, --profile` | Use a specific user data directory.                           |
 | `-t, --timeout <dur>`        | Default timeout per step (e.g. `60s`, `500ms`).               |

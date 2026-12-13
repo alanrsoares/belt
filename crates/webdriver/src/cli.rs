@@ -46,6 +46,8 @@ pub struct CliOptions {
     pub plan: bool,
     /// `--json`: one JSON object per step instead of text lines.
     pub json: bool,
+    /// `--cdp`: drive the browser at this `DevTools` URL instead of launching one.
+    pub cdp: Option<String>,
     /// `--deny-private`: refuse requests to private, loopback and
     /// link-local addresses.
     pub deny_private: bool,
@@ -110,6 +112,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
     let mut retakes = 1;
     let mut plan = false;
     let mut json = false;
+    let mut cdp: Option<String> = None;
     let mut prune = false;
     let mut older_than_ms = None;
 
@@ -141,6 +144,11 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
             }
             "--json" => {
                 json = true;
+            }
+            "--cdp" => {
+                cdp = Some(cursor.require_value("--cdp", inline).map_err(|_| {
+                    "--cdp requires a DevTools URL (e.g. ws://host:9222)".to_string()
+                })?);
             }
             "-b" | "--browser" => {
                 let path = cursor
@@ -326,6 +334,24 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
         return Err("--idle-timeout needs --repl".to_string());
     }
 
+    if cdp.is_some() {
+        // These need a browser belt starts itself.
+        let local = [
+            ("--headed", !headless),
+            ("--browser", custom_browser.is_some()),
+            ("--browser-arg", !browser_args.is_empty()),
+            ("--webgl", webgl),
+            ("--session", session_name.is_some()),
+            ("--user-data-dir", user_data_dir.is_some()),
+            ("record", steps.iter().any(Step::is_record)),
+        ];
+        if let Some((what, _)) = local.iter().find(|(_, on)| *on) {
+            return Err(format!(
+                "{what} needs a browser belt launches: not with --cdp"
+            ));
+        }
+    }
+
     Ok(Action::Run(Box::new(CliOptions {
         custom_browser,
         browser_args,
@@ -350,6 +376,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
         retakes,
         plan,
         json,
+        cdp,
         deny_private,
         idle_timeout_ms,
     })))
@@ -472,6 +499,12 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
                                 Running as root already implies --no-sandbox and
                                 --disable-dev-shm-usage, for CI containers
         --webgl                 Turn off the built-in --disable-gpu so WebGL can start
+        --cdp <url>             Drive a running browser at this DevTools ws:// or http://
+                                URL (its ?query, e.g. a token, is kept) instead of
+                                launching one. Opens a tab and closes it at the end,
+                                unless the URL is a /devtools/page/ target. Not with
+                                --headed, --browser, --browser-arg, --webgl, --session,
+                                --user-data-dir or record
     -t, --timeout <duration>    Default step timeout (default: 30s)
     -f, --file <path>           Read a script file instead of CLI verbs
         --var <name=value>      Fill {{{{name}}}} in the --file script; repeat a name for a list,
@@ -568,6 +601,28 @@ mod tests {
 
     /// A flag missing from `dsl::RUN_FLAGS` gets a quoting hint, not
     /// "put it before the URL", when it lands after a verb.
+    #[test]
+    fn cdp_refuses_what_needs_a_launched_browser() {
+        let run = |extra: &[&str]| {
+            let mut args = vec!["--cdp".to_string(), "ws://h:9222".to_string()];
+            args.extend(extra.iter().map(|s| (*s).to_string()));
+            parse_args(&args)
+        };
+        match run(&["about:blank", "text"]) {
+            Ok(Action::Run(o)) => assert_eq!(o.cdp.as_deref(), Some("ws://h:9222")),
+            _ => panic!("expected Run action"),
+        }
+        for bad in [
+            &["--headed", "about:blank"][..],
+            &["--session", "x", "about:blank"],
+            &["--webgl", "about:blank"],
+            &["about:blank", "record", "a.mp4"],
+        ] {
+            let err = run(bad).err().unwrap_or_default();
+            assert!(err.contains("not with --cdp"), "{bad:?}: {err}");
+        }
+    }
+
     #[test]
     fn run_flags_list_every_parsed_flag() {
         let src = include_str!("cli.rs");

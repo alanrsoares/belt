@@ -301,6 +301,7 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
 
     if opts.verbose && !opts.json {
         let profile = match (&opts.session_name, &opts.user_data_dir) {
+            _ if opts.cdp.is_some() => "attach".to_string(),
             (Some(name), _) => format!("session:{name}"),
             (None, Some(_)) => "custom-profile".to_string(),
             _ => "ephemeral".to_string(),
@@ -308,13 +309,16 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
         let _ = writeln!(out, "{}", c.gray(format!("launching [{profile}]")));
     }
 
-    let (mut instance, mut session) = BrowserInstance::launch_with(
-        opts.custom_browser.as_deref(),
-        opts.headless,
-        target_dir,
-        &opts.browser_args,
-        opts.webgl,
-    )?;
+    let (mut instance, mut session) = match &opts.cdp {
+        Some(url) => BrowserInstance::attach(url)?,
+        None => BrowserInstance::launch_with(
+            opts.custom_browser.as_deref(),
+            opts.headless,
+            target_dir,
+            &opts.browser_args,
+            opts.webgl,
+        )?,
+    };
     session.set_default_timeout(opts.default_timeout_ms);
     // A session keeps its last `viewport`: Chrome's default window folds
     // responsive apps into their narrow layout between runs.
@@ -548,6 +552,9 @@ fn run_step(
     let outcome: Outcome = match step {
         Step::Close => return Ok(Flow::Stop),
         Step::Setup(inner) => return run_step(session, inner, step_num, opts, out, c),
+        Step::Record { .. } | Step::RecordTakes { .. } if opts.cdp.is_some() => {
+            return Err("record needs a browser belt launches: not with --cdp".to_string());
+        }
         Step::RecordTakes { .. } => {
             return Err(
                 "'record … takes' must be in the script itself, not in --repl or a nested step"
@@ -1677,6 +1684,7 @@ mod tests {
             retakes: 1,
             plan: false,
             json: false,
+            cdp: None,
         };
 
         let mut step_num = 0;

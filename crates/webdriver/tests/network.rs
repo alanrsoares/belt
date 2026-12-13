@@ -1,4 +1,5 @@
-//! `mock`, the request log, `har` and `tab` against a real headless browser.
+//! `mock`, the request log, `har`, `tab` and `--cdp` against a real headless
+//! browser.
 //! Skips when none is installed.
 
 #![expect(clippy::unwrap_used, reason = "integration test helpers")]
@@ -7,6 +8,8 @@ mod common;
 
 use common::{eval, launch, serve};
 use local_common::json::{self, JsonValue};
+use std::process::{Command, Stdio};
+use webdriver::browser::{self, BrowserInstance};
 use webdriver::network::{Mock, MockAction, MockBody};
 
 fn fulfill(pattern: &str, body: &str) -> Mock {
@@ -194,4 +197,62 @@ fn cookie_header_and_init_script_verbs_reach_the_page() {
     cdp.navigate("about:blank", 10_000).unwrap();
     let err = cdp.cookie(&set("x", None)).unwrap_err();
     assert!(err.contains("needs an http(s) URL"), "{err}");
+}
+
+/// `--cdp` from a second process, against a browser it did not launch.
+#[test]
+fn cdp_drives_a_running_browser_and_leaves_it_running() {
+    let dir = std::env::temp_dir().join(format!("belt-attach-{}", std::process::id()));
+    if !browser::test_browser_available().unwrap() {
+        return;
+    }
+    let (_owner, mut cdp) = BrowserInstance::launch(None, true, Some(dir.clone()), &[]).unwrap();
+    // Chrome writes its port and browser path here.
+    let active = std::fs::read_to_string(dir.join("DevToolsActivePort")).unwrap();
+    let mut lines = active.lines();
+    let (port, path) = (lines.next().unwrap(), lines.next().unwrap());
+    let url = serve("<title>Attached</title><main><p>driven remotely</p></main>");
+
+    let run = Command::new(env!("CARGO_BIN_EXE_belt-webdriver"))
+        .args([
+            "--cdp",
+            &format!("ws://127.0.0.1:{port}{path}"),
+            url.as_str(),
+            "text",
+            "tabs",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "{out}{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(out.contains("driven remotely"), "{out}");
+    // Its own tab, beside the one this test drives.
+    assert!(
+        out.contains("Attached") && out.contains("about:blank"),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with('*') && l.contains("Attached")),
+        "{out}"
+    );
+
+    // The browser still answers, and the tab belt opened is gone.
+    // Chrome drops a closed tab from its list a moment after `/json/close`.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while cdp.tabs().unwrap().contains("Attached") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "belt left its tab open"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(eval(&mut cdp, "1 + 1"), "2");
+    drop(_owner);
+    let _ = std::fs::remove_dir_all(&dir);
 }
