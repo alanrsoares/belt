@@ -1750,6 +1750,8 @@ pub(crate) const RUN_FLAGS: &[&str] = &[
     "--browser",
     "--browser-arg",
     "--webgl",
+    "--deny-private",
+    "--idle-timeout",
     "-s",
     "--session",
     "--user-data-dir",

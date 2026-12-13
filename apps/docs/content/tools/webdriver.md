@@ -75,6 +75,8 @@ across separate CLI invocations).
 | `--repl`                     | Read one command per line from stdin and stream results back. |
 | `--keep-going`               | Continue after a failed step instead of aborting the batch.   |
 | `--end-marker <line>`        | In `--repl`, print this line after each command's output.     |
+| `--idle-timeout <duration>`  | In `--repl`, close the browser and exit 0 after this long without a command. |
+| `--deny-private`             | Refuse requests and redirects to loopback, private, link-local or metadata addresses. |
 | `-f, --file <path>`          | Read steps from a script file instead of CLI verbs.           |
 | `--var <name=value>`         | Fill `{% raw %}{{name}}{% endraw %}` in a `--file` script template. |
 | `--dry-run`                  | Skip `record` steps and speech, to check a script fast.       |
