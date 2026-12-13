@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.17.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.16.0...webdriver-v0.17.0) (2026-12-13)
+
+
+### Features
+
+* **webdriver:** add --deny-private and --idle-timeout ([#98](https://github.com/alanrsoares/belt/issues/98)) ([d9c0820](https://github.com/alanrsoares/belt/commit/d9c0820f863e7a269fd2fbd6ef94dc7f53d3e029))
+* **webdriver:** add cookie, header and init-script verbs ([#97](https://github.com/alanrsoares/belt/issues/97)) ([2f71f36](https://github.com/alanrsoares/belt/commit/2f71f367b65669274f4be293fad8854782928714))
+* **webdriver:** add markdown verb ([#99](https://github.com/alanrsoares/belt/issues/99)) ([88ff495](https://github.com/alanrsoares/belt/commit/88ff495d0e3b86d46ba41b5a25ea738caa58f6ed))
+* **webdriver:** attach to a running browser with --cdp ([#100](https://github.com/alanrsoares/belt/issues/100)) ([459f050](https://github.com/alanrsoares/belt/commit/459f05049af84b97049fcb1f3ab88c531efe3fe9))
+
+
+### Bug Fixes
+
+* **webdriver:** break the ws client after a mid-frame failure ([#102](https://github.com/alanrsoares/belt/issues/102)) ([d063bb8](https://github.com/alanrsoares/belt/commit/d063bb8914525b81d22582a2c3cc2cf3ee8d76b6))
+* **webdriver:** harden the WebSocket client per RFC 6455 ([#96](https://github.com/alanrsoares/belt/issues/96)) ([4eb5075](https://github.com/alanrsoares/belt/commit/4eb50751804d91b2005a13a847d1227cb6077af1))
+
 ## [0.16.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.15.0...webdriver-v0.16.0) (2026-12-13)
 
 

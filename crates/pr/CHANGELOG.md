@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.4.1](https://github.com/alanrsoares/belt/compare/pr-v0.4.0...pr-v0.4.1) (2026-12-13)
+
 ## [0.4.0](https://github.com/alanrsoares/belt/compare/pr-v0.3.0...pr-v0.4.0) (2026-12-13)
 
 

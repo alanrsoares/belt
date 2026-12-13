@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.8.1](https://github.com/alanrsoares/belt/compare/jwt-v0.8.0...jwt-v0.8.1) (2026-12-13)
+
 ## [0.8.0](https://github.com/alanrsoares/belt/compare/jwt-v0.7.0...jwt-v0.8.0) (2026-12-13)
 
 
