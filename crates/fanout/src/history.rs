@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::Duration;
 
 /// Task name to smoothed duration in milliseconds.
@@ -49,9 +50,11 @@ fn render(durations: &Durations) -> String {
 /// Durations recorded for `root_dir`; empty when none were recorded or the
 /// store cannot be read. History only tunes the order, so it never fails a run.
 pub fn load(root_dir: &Path) -> Durations {
-    store_path(root_dir)
-        .and_then(|p| fs::read_to_string(p).ok())
-        .map_or_default(|t| parse(&t))
+    store_path(root_dir).map_or_default(|p| load_at(&p))
+}
+
+fn load_at(path: &Path) -> Durations {
+    fs::read_to_string(path).map_or_default(|t| parse(&t))
 }
 
 /// Folds `sample` into the previous value: the mean of the two, so one slow or
@@ -64,32 +67,57 @@ fn smooth(previous: Option<u64>, sample: Duration) -> u64 {
 /// Merges passed tasks' durations into the store for `root_dir`. Errors are
 /// ignored: a lost sample only costs a less exact order on the next run.
 pub fn record<'a>(root_dir: &Path, samples: impl IntoIterator<Item = (&'a str, Duration)>) {
-    let Some(path) = store_path(root_dir) else {
-        return;
-    };
-    // Reload so samples from a concurrent run on the same workspace survive.
-    let mut durations = load(root_dir);
-    let mut changed = false;
-    for (name, took) in samples {
-        // The store is line- and tab-separated.
-        if name.contains(['\t', '\n']) {
-            continue;
-        }
-        let next = smooth(durations.get(name).copied(), took);
-        durations.insert(name.to_string(), next);
-        changed = true;
+    if let Some(path) = store_path(root_dir) {
+        record_at(&path, samples);
     }
-    if !changed {
+}
+
+fn record_at<'a>(path: &Path, samples: impl IntoIterator<Item = (&'a str, Duration)>) {
+    let samples: Vec<_> = samples
+        .into_iter()
+        // The store is line- and tab-separated, and `lines()` also eats a `\r`.
+        .filter(|(name, _)| !name.contains(['\t', '\n', '\r']))
+        .collect();
+    if samples.is_empty() {
         return;
     }
     let Some(dir) = path.parent() else {
         return;
     };
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    // Held across reload, merge and rename, so a concurrent run's samples are
+    // merged, not overwritten.
+    let Some(_lock) = lock(&path.with_extension("lock")) else {
+        return;
+    };
+    let mut durations = load_at(path);
+    for (name, took) in samples {
+        let next = smooth(durations.get(name).copied(), took);
+        durations.insert(name.to_string(), next);
+    }
     // Write then rename, so a reader never sees a half-written file.
-    let tmp = dir.join(format!(".{}.tmp", std::process::id()));
-    let _ = fs::create_dir_all(dir)
-        .and_then(|()| fs::write(&tmp, render(&durations)))
-        .and_then(|()| fs::rename(&tmp, &path));
+    let tmp = path.with_extension("tmp");
+    let _ = fs::write(&tmp, render(&durations)).and_then(|()| fs::rename(&tmp, path));
+}
+
+/// An exclusive lock on `path`, released on drop. Gives up after about 1 s:
+/// history must never hold up the end of a run.
+fn lock(path: &Path) -> Option<fs::File> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .ok()?;
+    for _ in 0..20 {
+        if file.try_lock().is_ok() {
+            return Some(file);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    None
 }
 
 /// Scheduling cost in seconds, the unit the name heuristic and `fanout.json`
@@ -125,6 +153,43 @@ mod tests {
         let d: Durations = [("test".to_string(), 41_999)].into();
         assert_eq!(cost_secs(&d, "test"), Some(41));
         assert_eq!(cost_secs(&d, "lint"), None);
+    }
+
+    fn temp_store(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("fanout-history-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir.join("store")
+    }
+
+    #[test]
+    fn names_the_store_cannot_hold_are_skipped() {
+        let path = temp_store("names");
+        record_at(
+            &path,
+            [
+                ("test\r", Duration::from_secs(1)),
+                ("ok", Duration::from_secs(2)),
+            ],
+        );
+        let d = load_at(&path);
+        assert_eq!(d.get("ok"), Some(&2000));
+        assert_eq!(d.len(), 1);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn concurrent_records_keep_every_sample() {
+        let path = temp_store("concurrent");
+        let names: Vec<String> = (0..16).map(|i| format!("task{i}")).collect();
+        thread::scope(|s| {
+            for name in &names {
+                let path = &path;
+                s.spawn(move || record_at(path, [(name.as_str(), Duration::from_secs(1))]));
+            }
+        });
+        assert_eq!(load_at(&path).len(), names.len());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
