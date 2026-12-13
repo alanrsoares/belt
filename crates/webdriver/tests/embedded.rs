@@ -20,13 +20,18 @@ fn serve(reply: String) -> (u16, Arc<AtomicUsize>) {
     let port = listener.local_addr().unwrap().port();
     let hits = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&hits);
+    let reply = Arc::new(reply);
     std::thread::spawn(move || {
+        // One thread per connection: Chrome on Windows preconnects sockets
+        // it may never use, and a blocking read on one stalls the rest.
         for mut sock in listener.incoming().flatten() {
-            if sock.read(&mut [0u8; 4096]).unwrap_or(0) == 0 {
-                continue;
-            }
-            counted.fetch_add(1, Ordering::SeqCst);
-            let _ = sock.write_all(reply.as_bytes());
+            let (counted, reply) = (Arc::clone(&counted), Arc::clone(&reply));
+            std::thread::spawn(move || {
+                if sock.read(&mut [0u8; 4096]).unwrap_or(0) > 0 {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let _ = sock.write_all(reply.as_bytes());
+                }
+            });
         }
     });
     (port, hits)

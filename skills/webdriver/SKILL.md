@@ -46,7 +46,7 @@ A miss suggests nodes sharing a word, else nodes of the same role, with refs usa
 
 Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before writing a `record` script.
 
-- `goto <url>` — Navigate. A first bare URL is an implicit `goto`. Landing on another origin (sign-in redirect) prints `warn`: the session may have expired.
+- `goto <url>` — Navigate; fails if the page is still loading after `--timeout`. A first bare URL is an implicit `goto`. Landing on another origin (sign-in redirect) prints `warn`: the session may have expired.
 - `reload` — Reload.
 - `viewport <w> <h>` — Window size (`1440 900` or `1440x900`). Saved in a `--session`.
 - `wait-for <loc> [timeout]` — Until visible and painted.
