@@ -32,7 +32,7 @@ One line per step: `ok`, `ok <payload>`, `warn <detail>`, or `err <message>`. Ex
 | Locator | Matches |
 | :--- | :--- |
 | `text=Some label` | Innermost element containing the text |
-| `role=button:Save` | ARIA role and accessible name, as in Chrome's tree (`placeholder` names an unlabelled field). Controls are named by their text; containers (dialog, region, article, list) only by `aria-label`, `aria-labelledby` or their legend/caption. An exact name wins over a visible substring match |
+| `role=button:Save` | ARIA role and accessible name, as in Chrome's tree (`placeholder` names an unlabelled field). Buttons, links, headings, tabs, options, rows and cells are named by their text; fields (including a select) by their label; containers (dialog, region, article, list) only by `aria-label`, `aria-labelledby` or their legend/caption. An exact name wins over a visible substring match |
 | `role=button:="Save"` | Exact accessible name, case-insensitive and whitespace-collapsed; no substring fallback |
 | `sel=<css>` or bare CSS | CSS selector |
 | `ref=e7` | Handle from the last `snapshot` or `find` in the same command, `--repl` or `--session`. A new call has no refs: use `role=` or `text=` |

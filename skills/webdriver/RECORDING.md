@@ -77,7 +77,7 @@ Detail for `record`, takes, captions, scenes and narration. `SKILL.md` lists eac
 - A caption made later (`--repl`) is cut out of the video while its speech is made.
 - Backends take `:voice`: `say:Samantha`, `yappr:af_sky`, `elevenlabs:<voice_id>`. Any other value is a command, run without a shell, with `{out}` for the WAV to write and `{text}` for the text (else text on stdin).
 - `elevenlabs`: `POST $ELEVENLABS_URL/v1/text-to-speech/<voice_id>?output_format=pcm_24000` (default `https://api.elevenlabs.io`), `$ELEVENLABS_API_KEY` as `xi-api-key` when set (sent to `curl` on stdin), `$ELEVENLABS_MODEL` (default `eleven_multilingual_v2`). Any server with the same API works. 2 requests at once (`$ELEVENLABS_CONCURRENCY` for more); `429`/`5xx` retry with backoff, honouring `Retry-After`. One failed clip does not stop the others caching.
-- `yappr` ([alanrsoares/yappr](https://github.com/alanrsoares/yappr)): a local alternative to ElevenLabs or any compatible service: no API key, no network. It is `elevenlabs` with `$ELEVENLABS_URL` defaulting to `http://localhost:8000`, voice `af_aoede` by default. Start it with `bun run serve` in yappr.
+- `yappr` ([alanrsoares/yappr](https://github.com/alanrsoares/yappr)): a local alternative to ElevenLabs or any compatible service, with no API key needed. It is `elevenlabs` with `$ELEVENLABS_URL` defaulting to `http://localhost:8000`, voice `af_aoede` by default; `$YAPPR_URL` is no longer read. By default, requests stay on the machine. A remote `$ELEVENLABS_URL` receives the caption text, and `$ELEVENLABS_API_KEY` when set. Start it with `bun run serve` in yappr.
 
 ```sh
 # demo.wd
