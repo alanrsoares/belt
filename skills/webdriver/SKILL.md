@@ -31,12 +31,13 @@ One line per step: `ok`, `ok <payload>`, `warn <detail>`, or `err <message>`. Ex
 | Locator | Matches |
 | :--- | :--- |
 | `text=Some label` | Innermost element containing the text |
-| `role=button:Save` | ARIA role and accessible name (`placeholder` names an unlabelled field) |
+| `role=button:Save` | ARIA role and accessible name, as in Chrome's tree (`placeholder` names an unlabelled field). Buttons, links, headings, tabs, options, rows and cells are named by their text; containers (dialog, region, group, article, list) only by `aria-label`, `aria-labelledby` or their own legend/caption/figcaption. An exact name wins over a substring: `:Publish` hits the button named “Publish”, not one merely containing it, unless that one is hidden |
+| `role=button:="Save"` | Exact accessible name, case-insensitive and whitespace-collapsed; no substring fallback |
 | `sel=<css>` or bare CSS | CSS selector |
 | `ref=e7` | Handle from the last `snapshot` or `find` in the same command, `--repl` or `--session`. A new call has no refs: use `role=` or `text=` |
 | `a >> b` | `b` inside `a`: `role=alertdialog >> role=button:Delete`. Chains; not for `ref=` |
 
-Actions retry until the element is present and visible, up to `--timeout`, so skip `wait-for` before `click`. Of several matches, the first visible wins (`upload` takes the first, hidden or not). Input is real browser events, so React `onChange` fires.
+Actions retry until the element is present and visible, up to `--timeout`, so skip `wait-for` before `click`. Of several matches, the first visible wins (`upload` takes the first, hidden or not). Input is real browser events, so React `onChange` fires. When a `role=` locator lands on an element whose name differs from the one queried, the step prints it — `ok button "Show what Publishing holds"` — so a wrong target is visible at once.
 
 A miss explains itself: nodes sharing a word (`did you mean e12 button "Save changes"`), else nodes of the same role (`same role: …`), with refs usable at once. A blank tab says no page loaded; a hidden match names the viewport.
 
@@ -138,7 +139,7 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 
 ```bash
 belt webdriver https://example.com viewport 1440 900 screenshot out.png --full-page
-belt webdriver https://example.com screenshot card.png --selector "role=article:Pricing"
+belt webdriver https://example.com screenshot card.png --selector "role=article:Pricing"   # <article aria-labelledby=…>
 belt webdriver http://localhost:3000 wait-for-hydration snapshot          # inspect cheaply
 belt webdriver http://localhost:3000 find Save click ref=e7 console --errors
 ```

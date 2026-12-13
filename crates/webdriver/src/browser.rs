@@ -1,7 +1,10 @@
 //! Browser process management, persistent sessions, and `DevTools` discovery.
 
 use crate::cdp::{CdpSession, WebSocketClient};
-use local_common::{json, paths::tool_data_dir};
+use local_common::{
+    json::{self, JsonValue},
+    paths::tool_data_dir,
+};
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -224,7 +227,7 @@ impl BrowserInstance {
                 .and_then(|p| p.parse().ok())
                 .ok_or_else(|| format!("invalid DevTools address '{addr}'"))?;
 
-            let page_ws_path = create_new_tab(port)?;
+            let page_ws_path = open_page(port)?;
             let ws_client = WebSocketClient::connect("127.0.0.1", port, &page_ws_path)?;
             let mut session = CdpSession::new(ws_client);
             session.watch_gpu(gpu_notes);
@@ -443,43 +446,54 @@ pub(crate) fn http_request(port: u16, method: &str, path: &str) -> Result<String
     String::from_utf8(body).map_err(|e| format!("invalid UTF-8 in response body: {e}"))
 }
 
-fn create_new_tab(port: u16) -> Result<String, String> {
+/// The page this run drives: Chrome's own startup `about:blank` tab when it
+/// is listed, so a run starts with one tab and `tab 2` is the opener of a
+/// popup, else a fresh one. A restored profile tab is never taken over.
+fn open_page(port: u16) -> Result<String, String> {
     let start = Instant::now();
     let timeout = Duration::from_secs(5);
+    // Chrome lists its startup tab within a few polls of DevTools coming up.
+    let reuse_for = Duration::from_millis(500);
 
     while start.elapsed() < timeout {
-        if let Ok(body) = http_request(port, "PUT", "/json/new") {
-            if let Ok(val) = json::parse(&body) {
-                if let Some(ws_url) = val.get("webSocketDebuggerUrl").and_then(|v| v.as_str()) {
-                    if let Some(pos) = ws_url.find("/devtools/page/") {
-                        return Ok(ws_url[pos..].to_string());
-                    }
-                }
+        if let Some(path) = listed_page(port, true) {
+            return Ok(path);
+        }
+        if start.elapsed() >= reuse_for {
+            if let Some(path) = http_request(port, "PUT", "/json/new")
+                .ok()
+                .and_then(|body| json::parse(&body).ok())
+                .and_then(|val| page_path(&val))
+            {
+                return Ok(path);
             }
         }
         thread::sleep(Duration::from_millis(50));
     }
 
-    // Fallback: query /json/list
-    if let Ok(body) = http_request(port, "GET", "/json/list") {
-        if let Ok(val) = json::parse(&body) {
-            if let Some(arr) = val.as_array() {
-                for item in arr {
-                    if item.get("type").and_then(|t| t.as_str()) == Some("page") {
-                        if let Some(ws_url) =
-                            item.get("webSocketDebuggerUrl").and_then(|v| v.as_str())
-                        {
-                            if let Some(pos) = ws_url.find("/devtools/page/") {
-                                return Ok(ws_url[pos..].to_string());
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    // Last resort: any page Chrome lists.
+    if let Some(path) = listed_page(port, false) {
+        return Ok(path);
     }
 
     Err("failed to obtain page target WebSocket URL from browser".to_string())
+}
+
+/// The `DevTools` path of a target, when it is a page.
+fn page_path(target: &JsonValue) -> Option<String> {
+    let ws = target.get("webSocketDebuggerUrl")?.as_str()?;
+    ws.find("/devtools/page/").map(|pos| ws[pos..].to_string())
+}
+
+/// The first page Chrome lists, or with `blank` its startup `about:blank`.
+fn listed_page(port: u16, blank: bool) -> Option<String> {
+    let body = http_request(port, "GET", "/json/list").ok()?;
+    let list = json::parse(&body).ok()?;
+    list.as_array()?.iter().find_map(|t| {
+        let page = t.get("type").and_then(JsonValue::as_str) == Some("page");
+        let fits = !blank || t.get("url").and_then(JsonValue::as_str) == Some("about:blank");
+        (page && fits).then(|| page_path(t)).flatten()
+    })
 }
 
 pub fn find_browser(custom: Option<&str>) -> Result<PathBuf, String> {
