@@ -135,18 +135,27 @@ exit `130`.
 ## Pass cache
 
 A `check` or `check:full` run skips a task that passed before with the same
-inputs, and prints `cached <task>`. The inputs are:
+inputs, and prints `cached <task>`. Each task keeps its 8 most recent passes,
+so switching back to a branch still hits. The inputs are:
 
 - The task's command and arguments.
 - Every file git sees in the task's package and in the workspace packages it
   depends on, directly or not. A root task sees the whole workspace.
 - Files at the workspace root, such as lockfiles and shared config.
+- The environment variables that the top-level `env` of `fanout.json` lists,
+  by name or `*` pattern. A listed name that is unset counts too.
+
+```json
+{ "env": ["NODE_ENV", "VITE_*"] }
+```
+
+With `env`, `targets` is optional.
 
 Tracked files count by their git index entry. Changed and untracked files count
 by their content. A task still runs when a task that depends on it runs,
 because a skipped task restores no output files.
 
 The cache does not see gitignored files, files outside the workspace,
-environment variables or tool versions that no root file pins. Use `--force`
+unlisted environment variables or tool versions that no root file pins. Use `--force`
 when one of those changed. Other targets, such as `build`, are never cached.
 Outside a git work tree, the cache is off.

@@ -2,8 +2,8 @@
 //! ranks tasks by how long they really take, and the inputs of each task's
 //! last pass, for the pass cache.
 //!
-//! The store is one `<ms>\t<task name>` or `<ms>\t<inputs>\t<task name>` line
-//! per task, under
+//! The store is one `<ms>\t<task name>` or `<ms>\t<inputs>,…\t<task name>`
+//! line per task, under
 //! `~/.local/share/belt/fanout/durations/<hash of the workspace root>`.
 
 use std::collections::HashMap;
@@ -13,13 +13,16 @@ use std::thread;
 use std::time::Duration;
 
 /// What the store keeps for one task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     /// Smoothed duration of passing runs, in milliseconds.
     pub ms: u64,
-    /// Cache key of the inputs of the last run, when that run passed.
-    pub pass: Option<u128>,
+    /// Cache keys of the inputs the task last passed with, newest first.
+    pub passes: Vec<u128>,
 }
+
+/// Passes kept per task, so switching between a few branches still hits.
+const PASSES_KEPT: usize = 8;
 
 /// Task name to its entry.
 pub type Durations = HashMap<String, Entry>;
@@ -33,14 +36,15 @@ pub enum Sample<'a> {
         took: Duration,
         inputs: Option<u128>,
     },
-    /// Failed or timed out: not a full-length run, and no longer a pass.
-    Failed { name: &'a str },
+    /// Failed or timed out: not a full-length run, and `inputs` no longer
+    /// count as a pass. Unknown inputs drop every pass.
+    Failed { name: &'a str, inputs: Option<u128> },
 }
 
 impl Sample<'_> {
     fn name(&self) -> &str {
         match self {
-            Self::Passed { name, .. } | Self::Failed { name } => name,
+            Self::Passed { name, .. } | Self::Failed { name, .. } => name,
         }
     }
 }
@@ -65,12 +69,17 @@ fn parse(text: &str) -> Durations {
     text.lines()
         .filter_map(|line| {
             let (ms, rest) = line.split_once('\t')?;
-            let (pass, name) = match rest.split_once('\t') {
-                Some((key, name)) => (Some(u128::from_str_radix(key, 16).ok()?), name),
-                None => (None, rest),
+            let (passes, name) = match rest.split_once('\t') {
+                Some((keys, name)) => (
+                    keys.split(',')
+                        .map(|k| u128::from_str_radix(k, 16).ok())
+                        .collect::<Option<_>>()?,
+                    name,
+                ),
+                None => (Vec::new(), rest),
             };
             let ms = ms.parse().ok()?;
-            Some((name.to_string(), Entry { ms, pass }))
+            Some((name.to_string(), Entry { ms, passes }))
         })
         .collect()
 }
@@ -78,9 +87,13 @@ fn parse(text: &str) -> Durations {
 fn render(durations: &Durations) -> String {
     let mut lines: Vec<String> = durations
         .iter()
-        .map(|(name, e)| match e.pass {
-            Some(key) => format!("{}\t{key:032x}\t{name}\n", e.ms),
-            None => format!("{}\t{name}\n", e.ms),
+        .map(|(name, e)| {
+            if e.passes.is_empty() {
+                format!("{}\t{name}\n", e.ms)
+            } else {
+                let keys: Vec<String> = e.passes.iter().map(|k| format!("{k:032x}")).collect();
+                format!("{}\t{}\t{name}\n", e.ms, keys.join(","))
+            }
         })
         .collect();
     lines.sort();
@@ -136,12 +149,22 @@ fn record_at<'a>(path: &Path, samples: impl IntoIterator<Item = Sample<'a>>) {
     for sample in samples {
         match sample {
             Sample::Passed { name, took, inputs } => {
-                let ms = smooth(durations.get(name).map(|e| e.ms), took);
-                durations.insert(name.to_string(), Entry { ms, pass: inputs });
+                let previous = durations.remove(name);
+                let ms = smooth(previous.as_ref().map(|e| e.ms), took);
+                let mut passes = previous.map_or_default(|e| e.passes);
+                if let Some(key) = inputs {
+                    passes.retain(|&k| k != key);
+                    passes.insert(0, key);
+                    passes.truncate(PASSES_KEPT);
+                }
+                durations.insert(name.to_string(), Entry { ms, passes });
             }
-            Sample::Failed { name } => {
+            Sample::Failed { name, inputs } => {
                 if let Some(e) = durations.get_mut(name) {
-                    e.pass = None;
+                    match inputs {
+                        Some(key) => e.passes.retain(|&k| k != key),
+                        None => e.passes.clear(),
+                    }
                 }
             }
         }
@@ -205,7 +228,10 @@ mod tests {
     }
 
     fn entry(ms: u64, pass: Option<u128>) -> Entry {
-        Entry { ms, pass }
+        Entry {
+            ms,
+            passes: pass.into_iter().collect(),
+        }
     }
 
     fn passed(name: &str, secs: u64, inputs: Option<u128>) -> Sample<'_> {
@@ -217,12 +243,30 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_clears_the_pass_but_keeps_the_duration() {
+    fn a_failure_drops_only_its_own_pass_and_keeps_the_duration() {
         let path = temp_store("failure");
         record_at(&path, [passed("test", 4, Some(7))]);
+        record_at(&path, [passed("test", 4, Some(8))]);
+        assert_eq!(load_at(&path)["test"].passes, vec![8, 7]);
+        let failed = |inputs| Sample::Failed {
+            name: "test",
+            inputs,
+        };
+        record_at(&path, [failed(Some(8))]);
         assert_eq!(load_at(&path)["test"], entry(4000, Some(7)));
-        record_at(&path, [Sample::Failed { name: "test" }]);
+        record_at(&path, [failed(None)]);
         assert_eq!(load_at(&path)["test"], entry(4000, None));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn passes_keep_the_newest_few_without_repeats() {
+        let path = temp_store("passes");
+        for key in 0..10 {
+            record_at(&path, [passed("t", 1, Some(key))]);
+        }
+        record_at(&path, [passed("t", 1, Some(5))]);
+        assert_eq!(load_at(&path)["t"].passes, vec![5, 9, 8, 7, 6, 4, 3, 2]);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 

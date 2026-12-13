@@ -99,7 +99,16 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> i32 {
                 .iter()
                 .all(|t| t == "check" || t == "check:full");
             let keys = if gates_only {
-                cache::keys(&root_dir, &tasks, &pkgs)
+                // A Cargo workspace reads fanout.json only here, so its errors
+                // surface here: a dropped `env` would let the cache skip wrongly.
+                let env = match config::read(&root_dir) {
+                    Ok(cfg) => cfg.map_or_default(|c| c.env),
+                    Err(e) => {
+                        eprintln!("fanout: {e}");
+                        return 1;
+                    }
+                };
+                cache::keys(&root_dir, &tasks, &pkgs, &env)
             } else {
                 cache::Keys::new()
             };

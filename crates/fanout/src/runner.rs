@@ -531,7 +531,7 @@ pub fn execute_tasks(
     let has_failures = final_results.iter().any(|r| r.outcome.is_bad());
 
     // Only a pass is a full-length sample; a failure or timeout also ends
-    // the task's cached pass. A cancelled task proved nothing either way.
+    // the cached pass for its inputs. A cancelled task proved nothing either way.
     history::record(
         root_dir,
         final_results.iter().filter_map(|r| match r.outcome {
@@ -540,9 +540,10 @@ pub fn execute_tasks(
                 took: r.duration,
                 inputs: keys.get(&r.name).copied(),
             }),
-            Outcome::Failed(_) | Outcome::Timeout => {
-                Some(history::Sample::Failed { name: &r.name })
-            }
+            Outcome::Failed(_) | Outcome::Timeout => Some(history::Sample::Failed {
+                name: &r.name,
+                inputs: keys.get(&r.name).copied(),
+            }),
             Outcome::Pending | Outcome::Running | Outcome::Cancelled => None,
         }),
     );

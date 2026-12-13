@@ -1,9 +1,10 @@
-//! Pass cache: a task whose inputs match those of its last passing run is
-//! skipped. Inputs are git's view of the files the task can see, plus its
-//! command, so the cache needs a git work tree. Gitignored files and
-//! environment variables are not inputs.
+//! Pass cache: a task whose inputs match those of a recent passing run is
+//! skipped. Inputs are git's view of the files the task can see, its command,
+//! and the environment variables `fanout.json` lists, so the cache needs a git
+//! work tree. Gitignored files are not inputs.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -12,7 +13,7 @@ use crate::cli::VERSION;
 use crate::dag::{TaskGraph, TurboPipeline};
 use crate::filter;
 use crate::history::Durations;
-use crate::workspace::{TaskSpec, WorkspacePkg};
+use crate::workspace::{glob_match, TaskSpec, WorkspacePkg};
 
 /// Task name to the cache key of its inputs.
 pub type Keys = HashMap<String, u128>;
@@ -22,20 +23,49 @@ pub type Keys = HashMap<String, u128>;
 type Files = BTreeMap<String, String>;
 
 /// Cache keys for `tasks`; empty when `root_dir` is not in a git work tree.
-pub fn keys(root_dir: &Path, tasks: &[TaskSpec], pkgs: &[WorkspacePkg]) -> Keys {
+/// `env` holds the variable names or `*` patterns that are inputs.
+pub fn keys(root_dir: &Path, tasks: &[TaskSpec], pkgs: &[WorkspacePkg], env: &[String]) -> Keys {
     let Some(files) = files(root_dir) else {
         return Keys::new();
     };
+    let vars = env_inputs(
+        env,
+        env::vars_os().map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        }),
+    );
     tasks
         .iter()
         .map(|t| {
             let scope = scope_dirs(t, root_dir, pkgs);
-            (t.name.clone(), task_key(t, scope.as_deref(), &files))
+            (t.name.clone(), task_key(t, scope.as_deref(), &files, &vars))
         })
         .collect()
 }
 
-/// Indices of the tasks to skip: their key matches their last pass, and no
+/// The variables `patterns` select, by name. A plain name is listed even when
+/// unset, so setting or unsetting it changes the key.
+fn env_inputs(
+    patterns: &[String],
+    vars: impl Iterator<Item = (String, String)>,
+) -> BTreeMap<String, Option<String>> {
+    let mut out: BTreeMap<String, Option<String>> = patterns
+        .iter()
+        .filter(|p| !p.contains('*'))
+        .map(|p| (p.clone(), None))
+        .collect();
+    for (name, value) in vars {
+        if patterns.iter().any(|p| glob_match(p, &name)) {
+            out.insert(name, Some(value));
+        }
+    }
+    out
+}
+
+/// Indices of the tasks to skip: their key matches a recent pass, and no
 /// task that runs depends on them. A skipped task restores no output, so a
 /// task that may read its output must not run without it.
 pub fn hits(
@@ -56,7 +86,7 @@ pub fn hits(
         .filter(|n| {
             let name = &n.spec.name;
             keys.get(name)
-                .is_some_and(|k| history.get(name).and_then(|e| e.pass) == Some(*k))
+                .is_some_and(|k| history.get(name).is_some_and(|e| e.passes.contains(k)))
         })
         .map(|n| n.id)
         .collect();
@@ -93,7 +123,12 @@ fn scope_dirs(task: &TaskSpec, root_dir: &Path, pkgs: &[WorkspacePkg]) -> Option
 
 /// Hash of what `task` runs and every file it can see. Files at the workspace
 /// root (lockfiles, shared config) are always visible.
-fn task_key(task: &TaskSpec, scope: Option<&[String]>, files: &Files) -> u128 {
+fn task_key(
+    task: &TaskSpec,
+    scope: Option<&[String]>,
+    files: &Files,
+    vars: &BTreeMap<String, Option<String>>,
+) -> u128 {
     let mut h = Fnv::default();
     for part in [
         VERSION,
@@ -105,6 +140,11 @@ fn task_key(task: &TaskSpec, scope: Option<&[String]>, files: &Files) -> u128 {
     }
     for arg in &task.args {
         h.feed(arg);
+    }
+    h.feed("\0env");
+    for (name, value) in vars {
+        h.feed(name);
+        h.feed(value.as_deref().unwrap_or("\0unset"));
     }
     h.feed("\0files");
     for (path, id) in files {
@@ -245,7 +285,7 @@ mod tests {
         }
         let t = task("app:check", Some("app"), "check");
         let scope = scope_dirs(&t, Path::new("/ws"), &pkgs());
-        task_key(&t, scope.as_deref(), &files)
+        task_key(&t, scope.as_deref(), &files, &BTreeMap::new())
     }
 
     #[test]
@@ -260,6 +300,34 @@ mod tests {
     }
 
     #[test]
+    fn env_inputs_list_named_and_matching_variables() {
+        let patterns = [
+            "NODE_ENV".to_string(),
+            "VITE_*".to_string(),
+            "UNSET".to_string(),
+        ];
+        let vars = [("NODE_ENV", "test"), ("VITE_URL", "x"), ("HOME", "/h")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()));
+        let got = env_inputs(&patterns, vars);
+        let want: BTreeMap<String, Option<String>> = [
+            ("NODE_ENV", Some("test")),
+            ("UNSET", None),
+            ("VITE_URL", Some("x")),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.map(String::from)))
+        .collect();
+        assert_eq!(got, want);
+
+        let t = task("lint", None, "lint");
+        let key = |vars: &BTreeMap<String, Option<String>>| task_key(&t, None, &Files::new(), vars);
+        let mut changed = want.clone();
+        changed.insert("UNSET".into(), Some(String::new()));
+        assert_ne!(key(&want), key(&changed));
+    }
+
+    #[test]
     fn a_dependency_is_not_skipped_when_its_dependent_runs() {
         let tasks = vec![
             task("core:build", Some("core"), "build"),
@@ -268,7 +336,7 @@ mod tests {
         let keys: Keys = [("core:build".into(), 1), ("app:build".into(), 2)].into();
         let pass = |k| Entry {
             ms: 0,
-            pass: Some(k),
+            passes: vec![k],
         };
         // Both passed with these inputs: both skip.
         let history: Durations = [
@@ -291,7 +359,7 @@ mod tests {
 
     #[test]
     fn files_track_index_dirty_and_untracked_but_not_ignored() {
-        let dir = std::env::temp_dir().join(format!("fanout-cache-git-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("fanout-cache-git-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let run = |args: &[&str]| {

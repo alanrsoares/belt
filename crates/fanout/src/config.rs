@@ -38,6 +38,13 @@
 //! ```json
 //! { "targets": { "check": { "root": ["…"], "dependsOn": { "check:lib": ["typecheck"] } } } }
 //! ```
+//!
+//! A top-level `env` lists environment variables the pass cache treats as
+//! inputs: names, or patterns with `*`. With `env`, `targets` is optional.
+//!
+//! ```json
+//! { "env": ["NODE_ENV", "VITE_*"] }
+//! ```
 
 use std::collections::HashMap;
 use std::fs;
@@ -69,6 +76,8 @@ pub struct TargetConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     pub targets: HashMap<String, TargetConfig>,
+    /// Environment variable names or `*` patterns that are cache inputs.
+    pub env: Vec<String>,
 }
 
 impl Config {
@@ -89,11 +98,26 @@ pub fn read(root_dir: &Path) -> Result<Option<Config>, String> {
     let val =
         json::parse(&content).map_err(|e| format!("failed to parse '{}': {e}", path.display()))?;
 
-    let Some(targets_obj) = val.get("targets").and_then(|t| t.as_object()) else {
-        return Err(format!(
-            "'{}' has no 'targets' object; expected {{ \"targets\": {{ \"check\": {{ … }} }} }}",
-            path.display()
-        ));
+    let env = match val.get("env") {
+        None => None,
+        Some(e) => Some(read_strings(e).ok_or_else(|| {
+            format!(
+                "'{}' has a malformed 'env'; expected [\"<NAME or PATTERN_*>\", …]",
+                path.display()
+            )
+        })?),
+    };
+
+    let empty = HashMap::new();
+    let targets_obj = match (val.get("targets").and_then(|t| t.as_object()), &env) {
+        (Some(t), _) => t,
+        (None, Some(_)) => &empty,
+        (None, None) => {
+            return Err(format!(
+                "'{}' has no 'targets' object; expected {{ \"targets\": {{ \"check\": {{ … }} }} }}",
+                path.display()
+            ));
+        }
     };
 
     let mut targets = HashMap::new();
@@ -151,7 +175,10 @@ pub fn read(root_dir: &Path) -> Result<Option<Config>, String> {
         );
     }
 
-    Ok(Some(Config { targets }))
+    Ok(Some(Config {
+        targets,
+        env: env.unwrap_or_default(),
+    }))
 }
 
 /// `{ "<task>": <integer> }`, or `None` if any value is not a non-negative
@@ -170,6 +197,14 @@ fn read_cost(val: &json::JsonValue) -> Option<HashMap<String, usize>> {
             }
             _ => None,
         })
+        .collect()
+}
+
+/// `["<string>", …]`, or `None` on any other shape.
+fn read_strings(val: &json::JsonValue) -> Option<Vec<String>> {
+    val.as_array()?
+        .iter()
+        .map(|v| v.as_str().map(String::from))
         .collect()
 }
 
@@ -249,6 +284,24 @@ mod tests {
             cfg.target("check").unwrap().cost.get("seed:check"),
             Some(&5)
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn env_alone_is_a_valid_config_and_a_bad_env_is_an_error() {
+        let dir = tmp_dir("fanout-test-config-env");
+        fs::write(
+            dir.join(CONFIG_FILE),
+            r#"{ "env": ["NODE_ENV", "VITE_*"] }"#,
+        )
+        .unwrap();
+        let cfg = read(&dir).unwrap().unwrap();
+        assert_eq!(cfg.env, ["NODE_ENV", "VITE_*"]);
+        assert!(cfg.targets.is_empty());
+        for env in [r#""NODE_ENV""#, r#"["NODE_ENV", 1]"#] {
+            fs::write(dir.join(CONFIG_FILE), format!(r#"{{ "env": {env} }}"#)).unwrap();
+            assert!(read(&dir).is_err(), "env {env} should be rejected");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
