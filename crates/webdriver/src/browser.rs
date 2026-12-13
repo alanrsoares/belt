@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long a launch may take to print its `DevTools` endpoint. A cold first
 /// start on a CI runner has gone past 15s.
@@ -99,7 +99,7 @@ impl BrowserInstance {
                     "belt-webdriver-{}-{}-{}",
                     std::process::id(),
                     LAUNCHES.fetch_add(1, Ordering::Relaxed),
-                    std::time::SystemTime::now()
+                    SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_nanos())
                 ));
@@ -328,7 +328,27 @@ pub fn resolve_session_path(session_name: &str) -> Result<PathBuf, String> {
     Ok(base.join("sessions").join(sanitized))
 }
 
-pub fn list_sessions() -> Result<Vec<(String, u64)>, String> {
+/// A saved session profile, as `--list-sessions` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub name: String,
+    pub path: PathBuf,
+    pub size: u64,
+    /// When a run last used the profile: the marker's mtime, else the newest
+    /// file Chrome keeps at its top (profiles from before the marker existed).
+    pub last_used: Option<SystemTime>,
+    /// `scheme://host[:port]` of the last http(s) page a run left it on.
+    pub origin: Option<String>,
+    /// Chrome holds the profile right now (its `SingletonLock` is there).
+    pub in_use: bool,
+}
+
+/// File a run writes in its session profile: the last origin it loaded. Its
+/// mtime is the session's last use.
+const SESSION_MARKER: &str = "belt-session";
+
+/// Every saved session, most recently used first.
+pub fn list_sessions() -> Result<Vec<SessionInfo>, String> {
     let base = tool_data_dir("webdriver")
         .ok_or_else(|| "failed to resolve user data directory".to_string())?;
     let sessions_dir = base.join("sessions");
@@ -337,22 +357,75 @@ pub fn list_sessions() -> Result<Vec<(String, u64)>, String> {
         return Ok(Vec::new());
     }
 
-    let mut list = Vec::new();
     let entries = fs::read_dir(&sessions_dir)
         .map_err(|e| format!("failed to read sessions directory: {e}"))?;
-
-    for entry in entries.flatten() {
-        if let Ok(ft) = entry.file_type() {
-            if ft.is_dir() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                let size = dir_size(&entry.path());
-                list.push((name, size));
-            }
-        }
-    }
-
-    list.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut list: Vec<SessionInfo> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|ft| ft.is_dir()))
+        .map(|e| session_info(e.file_name().to_string_lossy().to_string(), e.path()))
+        .collect();
+    sort_by_use(&mut list);
     Ok(list)
+}
+
+fn session_info(name: String, path: PathBuf) -> SessionInfo {
+    let origin = fs::read_to_string(path.join(SESSION_MARKER))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    SessionInfo {
+        size: dir_size(&path),
+        last_used: last_used(&path),
+        origin,
+        in_use: fs::symlink_metadata(path.join("SingletonLock")).is_ok(),
+        name,
+        path,
+    }
+}
+
+/// Newest first; a profile with no time at all goes last, then by name.
+fn sort_by_use(list: &mut [SessionInfo]) {
+    list.sort_by(|a, b| {
+        b.last_used
+            .cmp(&a.last_used)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+}
+
+fn last_used(dir: &Path) -> Option<SystemTime> {
+    let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    if let Some(t) = mtime(&dir.join(SESSION_MARKER)) {
+        return Some(t);
+    }
+    // Chrome rewrites these on every start.
+    [
+        dir.to_path_buf(),
+        dir.join("Local State"),
+        dir.join("Default"),
+    ]
+    .iter()
+    .filter_map(|p| mtime(p))
+    .max()
+}
+
+/// Record that a run used the session profile at `dir`: touch the marker,
+/// and keep `origin` when the run ended on an http(s) page (else the last one).
+pub fn mark_session_used(dir: &Path, origin: Option<&str>) {
+    if !dir.is_dir() {
+        return;
+    }
+    let path = dir.join(SESSION_MARKER);
+    let keep = fs::read_to_string(&path).unwrap_or_default();
+    let _ = fs::write(&path, origin.unwrap_or_else(|| keep.trim()));
+}
+
+/// Sessions last used before `cutoff`. One a browser holds is still listed,
+/// with `in_use` set, so the caller can say why it stays.
+pub fn stale_sessions(cutoff: SystemTime) -> Result<Vec<SessionInfo>, String> {
+    Ok(list_sessions()?
+        .into_iter()
+        .filter(|s| s.last_used.is_some_and(|t| t < cutoff))
+        .collect())
 }
 
 pub fn clear_session(session_name: &str) -> Result<PathBuf, String> {
@@ -694,5 +767,58 @@ mod tests {
         assert_eq!(dir_size(&tmp), 10);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_marker_keeps_the_last_origin_and_dates_the_session() {
+        let tmp = env::temp_dir().join(format!("webdriver-marker-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        // No profile yet: nothing is created.
+        mark_session_used(&tmp, Some("http://a.test"));
+        assert!(!tmp.exists());
+
+        fs::create_dir_all(&tmp).unwrap();
+        let info = session_info("app".into(), tmp.clone());
+        assert_eq!(info.origin, None);
+        assert!(info.last_used.is_some(), "falls back to the folder's mtime");
+
+        mark_session_used(&tmp, Some("http://localhost:3000"));
+        // A run that ends on about:blank keeps the origin it had.
+        mark_session_used(&tmp, None);
+        let info = session_info("app".into(), tmp.clone());
+        assert_eq!(info.origin.as_deref(), Some("http://localhost:3000"));
+        assert_eq!(
+            info.last_used,
+            fs::metadata(tmp.join(SESSION_MARKER))
+                .and_then(|m| m.modified())
+                .ok()
+        );
+        assert!(!info.in_use);
+        symlink("host-1", tmp.join("SingletonLock")).unwrap();
+        assert!(session_info("app".into(), tmp.clone()).in_use);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sessions_sort_newest_first() {
+        let at = |s: u64| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(s));
+        let info = |name: &str, last_used| SessionInfo {
+            name: name.into(),
+            path: PathBuf::new(),
+            size: 0,
+            last_used,
+            origin: None,
+            in_use: false,
+        };
+        let mut list = vec![
+            info("old", at(1)),
+            info("none", None),
+            info("new", at(9)),
+            info("b", at(1)),
+        ];
+        sort_by_use(&mut list);
+        let names: Vec<_> = list.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["new", "b", "old", "none"]);
     }
 }

@@ -44,6 +44,8 @@ pub struct CliOptions {
     pub retakes: usize,
     /// `--plan`: print which takes would record, without recording.
     pub plan: bool,
+    /// `--json`: one JSON object per step instead of text lines.
+    pub json: bool,
 }
 
 #[derive(Debug)]
@@ -51,6 +53,11 @@ pub enum Action {
     Run(Box<CliOptions>),
     ListSessions,
     ClearSession(String),
+    /// Delete sessions last used longer ago than this; `dry_run` only lists them.
+    PruneSessions {
+        older_than_ms: u64,
+        dry_run: bool,
+    },
     Help,
     Version,
 }
@@ -95,6 +102,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
     let mut retake = Vec::new();
     let mut retakes = 1;
     let mut plan = false;
+    let mut json = false;
+    let mut prune = false;
+    let mut older_than_ms = None;
 
     let mut step_tokens = Vec::new();
     let mut has_args = false;
@@ -112,6 +122,18 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
                     .require_value("--clear-session", inline)
                     .map_err(|_| "--clear-session requires a session name".to_string())?;
                 return Ok(Action::ClearSession(name));
+            }
+            "--prune-sessions" => {
+                prune = true;
+            }
+            "--older-than" => {
+                let dur = cursor
+                    .require_value("--older-than", inline)
+                    .map_err(|_| "--older-than requires a duration (e.g. 30d, 12h)".to_string())?;
+                older_than_ms = Some(dsl::parse_duration_ms(&dur)?);
+            }
+            "--json" => {
+                json = true;
             }
             "-b" | "--browser" => {
                 let path = cursor
@@ -245,6 +267,21 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
         return Ok(Action::Help);
     }
 
+    match (prune, older_than_ms) {
+        (true, Some(older_than_ms)) if step_tokens.is_empty() && script_file.is_none() => {
+            return Ok(Action::PruneSessions {
+                older_than_ms,
+                dry_run,
+            });
+        }
+        (true, Some(_)) => return Err("--prune-sessions takes no URL, verbs or script".to_string()),
+        (true, None) => {
+            return Err("--prune-sessions needs --older-than <duration> (e.g. 30d)".to_string())
+        }
+        (false, Some(_)) => return Err("--older-than goes with --prune-sessions".to_string()),
+        (false, None) => {}
+    }
+
     if !vars.is_empty() && script_file.is_none() {
         return Err("--var fills a script template: pass it with --file".to_string());
     }
@@ -289,6 +326,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> 
         retake,
         retakes,
         plan,
+        json,
     })))
 }
 
@@ -306,6 +344,9 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
 {}
     One line per step: 'ok', 'ok <payload>', 'warn <detail>' or 'err <message>'.
     Colour is off whenever stdout is not a TTY. Exit code is 1 if any step failed.
+    --json prints one object per step instead:
+      {{\"step\":3,\"verb\":\"text\",\"ok\":true,\"value\":\"Welcome\",\"ms\":41}}
+      {{\"step\":4,\"verb\":\"click\",\"ok\":false,\"error\":\"no element matched ...\",\"ms\":30000}}
 
 {}
     # Hop 1: Authenticate and store cookies/localStorage in 'my-app' session profile
@@ -317,6 +358,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     # Manage saved sessions
     belt webdriver --list-sessions
     belt webdriver --clear-session my-app
+    belt webdriver --prune-sessions --older-than 30d --dry-run
 
 {} (anywhere a selector is accepted):
     {}Some label          Innermost element containing the text
@@ -326,8 +368,9 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     a >> b                  Scope: find a, then b only inside it (role=dialog >> role=button:Delete)
 
     Actions retry until the element is present and visible, up to --timeout, so a
-    wait-for before every click is unnecessary. Clicks and typing go through real
-    browser input events.
+    wait-for before every click is unnecessary. click, fill, type, check and select
+    also wait until it is enabled, else fail 'disabled'. Clicks and typing go
+    through real browser input events.
 
 {}
     {} <url>                     Navigate to URL (default for initial URL)
@@ -389,8 +432,12 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
 {}
     -s, --session <name>        Persistent session profile name (preserves cookies & storage)
         --user-data-dir <dir>   Custom browser profile data directory
-        --list-sessions         List stored persistent session profiles
+        --list-sessions         List stored session profiles, last used first: size,
+                                last-used date and the origin the last run ended on
         --clear-session <name>  Delete stored persistent session profile
+        --prune-sessions        Delete sessions unused for --older-than (one a browser
+                                holds stays); with --dry-run, only list them
+        --older-than <dur>      With --prune-sessions: how long unused (e.g. 30d, 12h)
     -b, --browser <path>        Custom browser binary (Chromium, Chrome, Brave)
         --browser-arg <flag>    Extra browser flag, repeatable (e.g. --browser-arg --no-sandbox).
                                 Running as root already implies --no-sandbox and
@@ -403,7 +450,8 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         --repl, -               Stream commands from stdin, one per line
         --keep-going            Continue after a failed step (default: stop)
         --end-marker TEXT       In --repl, print TEXT on its own line after each command
-        --dry-run               Skip record steps and speech, to check a script fast
+        --dry-run               Skip record steps and speech, to check a script fast;
+                                with --prune-sessions, list what would be deleted
         --retake <take>         With 'record <path> takes': record this take again although
                                 cached (its number, its scene title, or all; repeatable)
         --retakes <n>           Times a failed take is tried again in the run (default 1)
@@ -418,6 +466,8 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
                                 or a command with {{out}} (and {{text}}, else text on stdin)
         --tts-refresh           Make the run's speech again instead of using the cache
         --headed                Show browser UI window (disable headless mode)
+        --json                  One JSON object per step: step, verb, ok, value or
+                                error, ms. Works with -q, --repl and --end-marker
     -q, --quiet                 Print only steps that carry a payload
     -v, --verbose               Step numbers and timings
     -h, --help                  Print help and exit
@@ -593,6 +643,41 @@ mod tests {
             parse_args(&["--clear-session".to_string(), "app".to_string()]),
             Ok(Action::ClearSession(ref s)) if s == "app"
         ));
+    }
+
+    #[test]
+    fn parse_prune_sessions() {
+        let args = |a: &[&str]| parse_args(&a.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert!(matches!(
+            args(&["--prune-sessions", "--older-than", "30d"]),
+            Ok(Action::PruneSessions {
+                older_than_ms: 2_592_000_000,
+                dry_run: false
+            })
+        ));
+        assert!(matches!(
+            args(&["--dry-run", "--prune-sessions", "--older-than=12h"]),
+            Ok(Action::PruneSessions {
+                older_than_ms: 43_200_000,
+                dry_run: true
+            })
+        ));
+        assert!(args(&["--prune-sessions"])
+            .unwrap_err()
+            .contains("--older-than"));
+        assert!(args(&["--older-than", "1d", "about:blank"])
+            .unwrap_err()
+            .contains("--prune-sessions"));
+        assert!(args(&["--prune-sessions", "--older-than", "1d", "about:blank"]).is_err());
+    }
+
+    #[test]
+    fn parse_json_flag() {
+        match parse_args(&["--json".to_string(), "about:blank".to_string()]) {
+            Ok(Action::Run(opts)) => assert!(opts.json),
+            _ => panic!("expected Run action"),
+        }
+        assert!(!test_options().json);
     }
 
     #[test]
