@@ -1,6 +1,6 @@
 //! Zero-dependency Chrome `DevTools` Protocol (CDP) WebSocket client.
 
-use crate::dsl::{reading_ms, Edge, Emulation, Entrance, StorageOp};
+use crate::dsl::{reading_ms, CookieOp, Edge, Emulation, Entrance, HeaderOp, StorageOp};
 use crate::locator;
 use crate::network::{self, Mock, MockAction, NetLog};
 use crate::record::{now_secs, Finished, Recorder, Take};
@@ -374,6 +374,10 @@ pub struct CdpSession {
     scenes_shown: u32,
     /// `storage` changes, as JavaScript, for the next `goto` or `reload`.
     pending_storage: Vec<String>,
+    /// `header set` values, sent with every request in this and later tabs.
+    headers: Vec<(String, String)>,
+    /// Sources from the `init-script` verb, added again in each later tab.
+    init_scripts: Vec<String>,
     /// The next travelling scene opens a take on a black screen: it skips
     /// its fade to black, which the join draws as a bridge.
     take_open: bool,
@@ -545,6 +549,8 @@ impl CdpSession {
             camera: 1.0,
             zoom_origin: None,
             pending_storage: Vec::new(),
+            headers: Vec::new(),
+            init_scripts: Vec::new(),
             scene: None,
             scenes_shown: 0,
             media: Vec::new(),
@@ -2545,6 +2551,70 @@ impl CdpSession {
         });
     }
 
+    /// Set or clear cookies. A cookie without a URL is for the current page;
+    /// returns the URL it was set for.
+    pub fn cookie(&mut self, op: &CookieOp) -> Result<String, String> {
+        let CookieOp::Set { name, value, url } = op else {
+            self.call("Network.clearBrowserCookies", json::obj([]))?;
+            return Ok(String::new());
+        };
+        let url = match url {
+            Some(url) => url.clone(),
+            None => self.current_url()?,
+        };
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(format!(
+                "'cookie set' needs an http(s) URL: give one, or goto a page first (now on {url})"
+            ));
+        }
+        let set = self.call(
+            "Network.setCookie",
+            json::obj([
+                ("name", name.as_str().into()),
+                ("value", value.as_str().into()),
+                ("url", url.as_str().into()),
+            ]),
+        )?;
+        // Chrome answers `success: false` for a cookie it will not store.
+        if set.get("success").and_then(JsonValue::as_bool) == Some(false) {
+            return Err(format!("the browser refused cookie '{name}' for {url}"));
+        }
+        Ok(url)
+    }
+
+    /// Change the extra headers sent with every later request.
+    pub fn header(&mut self, op: &HeaderOp) -> Result<(), String> {
+        match op {
+            HeaderOp::Set { name, value } => {
+                self.headers.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+                self.headers.push((name.clone(), value.clone()));
+            }
+            HeaderOp::Clear => self.headers.clear(),
+        }
+        self.apply_headers()
+    }
+
+    fn apply_headers(&mut self) -> Result<(), String> {
+        let headers = self
+            .headers
+            .iter()
+            .map(|(n, v)| (n.clone(), JsonValue::from(v.as_str())))
+            .collect();
+        self.call(
+            "Network.setExtraHTTPHeaders",
+            json::obj([("headers", JsonValue::Object(headers))]),
+        )?;
+        Ok(())
+    }
+
+    /// Add an `init-script` source: it runs in every new document from the
+    /// next navigation on, in this tab and later ones.
+    pub fn add_verb_init_script(&mut self, source: String) -> Result<(), String> {
+        self.add_init_script(&source)?;
+        self.init_scripts.push(source);
+        Ok(())
+    }
+
     /// Install the queued storage changes for the document about to load,
     /// top frame only, before its scripts. The queue stays until the
     /// navigation is sent, so a failed one keeps it for the next.
@@ -2790,8 +2860,11 @@ impl CdpSession {
         self.emulations.clear();
         self.enable_domains()?;
         self.restore(&base)?;
-        for source in init_scripts {
+        for source in init_scripts.iter().chain(&self.init_scripts.clone()) {
             self.add_init_script(source)?;
+        }
+        if !self.headers.is_empty() {
+            self.apply_headers()?;
         }
         if !self.mocks.is_empty() {
             self.apply_mocks()?;

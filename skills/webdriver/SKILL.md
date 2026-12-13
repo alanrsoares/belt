@@ -97,6 +97,9 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `check <loc>` — Check a checkbox, radio or `aria-checked` switch (or its label) and confirm. For a hidden styled input, name its label.
 - `uncheck <loc>` — Same, to clear. A radio cannot be cleared.
 - `storage set <key> <value>` / `storage clear [prefix]` — Change `localStorage` before the page's scripts on the next `goto`/`reload`: once, top frame, loading origin. A navigating click does not apply it.
+- `cookie set <name> <value> [url]` / `cookie clear` — Set a cookie now, for `url` or the current page (must be http/https); `clear` empties the whole cookie jar. Lasts for the browser, so later tabs see it.
+- `header set <name> <value>` / `header clear` — Send an extra header with every later request, in this and later tabs. Setting a name again replaces it.
+- `init-script <file>` — Like `--init-script`, but from mid-run: runs in every new document from the next `goto`/`reload`, in this and later tabs.
 - `emulate <what> <value>` — For the rest of the run: `color-scheme light|dark`, `reduced-motion reduce|no-preference`, `user-agent <text>`, `geolocation <lat> <lon>` (permission granted), `touch on|off`.
 - `tabs` — Open tabs, newest first, `*` on the driven one.
 - `tab <n|text> [timeout]` — Drive tab `n` or the first whose URL/title contains the text; waits for an opening popup. Gets the run's viewport, emulation, init scripts and mocks (a popup's first page loaded without them). Not while recording.

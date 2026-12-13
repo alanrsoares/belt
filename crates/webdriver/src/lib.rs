@@ -512,6 +512,9 @@ fn run_step(
             | Step::Reload { .. }
             | Step::Scene { .. }
             | Step::Storage(_)
+            | Step::Cookie(_)
+            | Step::Header(_)
+            | Step::InitScript { .. }
             | Step::Mock(_)
             | Step::Setup(_)
     ) {
@@ -904,6 +907,24 @@ fn run_step(
         }
         Step::Storage(op) => {
             session.queue_storage(op);
+            Outcome::with("applies at the next goto or reload")
+        }
+        Step::Cookie(op) => {
+            let url = session.cookie(op)?;
+            if url.is_empty() {
+                Outcome::ok()
+            } else {
+                Outcome::with(url)
+            }
+        }
+        Step::Header(op) => {
+            session.header(op)?;
+            Outcome::ok()
+        }
+        Step::InitScript { path } => {
+            let source = fs::read_to_string(path)
+                .map_err(|e| format!("failed to read init script '{path}': {e}"))?;
+            session.add_verb_init_script(source)?;
             Outcome::with("applies at the next goto or reload")
         }
         Step::Emulate(emulation) => {
