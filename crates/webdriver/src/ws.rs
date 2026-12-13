@@ -24,7 +24,15 @@ pub struct WebSocketClient<S = TcpStream> {
     /// The `DevTools` port and page path, so a session can find other tabs.
     pub(crate) port: u16,
     pub(crate) path: String,
+    /// Why the stream is out of step with the frames, after a failure
+    /// mid-frame: every later read or send fails with it.
+    broken: Option<String>,
 }
+
+/// How long a frame may take to finish once its first byte is in. Running out
+/// mid-frame breaks the client, so this is generous rather than the caller's
+/// deadline.
+const MID_FRAME: Duration = Duration::from_secs(30);
 
 impl WebSocketClient {
     pub fn connect(host: &str, port: u16, path: &str) -> Result<Self, String> {
@@ -44,18 +52,38 @@ impl WebSocketClient {
             reader: BufReader::with_capacity(64 * 1024, stream),
             port,
             path: path.to_string(),
+            broken: None,
         };
         client.handshake(host, port, path)?;
         Ok(client)
     }
 
-    /// How long a read may block before it fails. A read that times out
-    /// mid-frame leaves the stream out of step, so the session is done.
-    pub(crate) fn set_read_timeout(&self, timeout: Duration) -> Result<(), String> {
+    fn set_read_timeout(&self, timeout: Duration) -> Result<(), String> {
         self.reader
             .get_ref()
             .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
             .map_err(|e| format!("failed to set read timeout: {e}"))
+    }
+
+    /// `read_text`, failing if no message starts within `wait`. Running out
+    /// before a frame starts leaves the client usable; once one starts it gets
+    /// [`MID_FRAME`] to finish.
+    pub(crate) fn read_text_within(&mut self, wait: Duration) -> Result<String, String> {
+        if let Some(why) = &self.broken {
+            return Err(why.clone());
+        }
+        self.set_read_timeout(wait)?;
+        match self.reader.fill_buf() {
+            Ok([]) => {
+                let why = "websocket connection closed".to_string();
+                self.broken = Some(why.clone());
+                return Err(why);
+            }
+            Ok(_) => {}
+            Err(e) => return Err(format!("no websocket message within {wait:?}: {e}")),
+        }
+        self.set_read_timeout(MID_FRAME)?;
+        self.read_text()
     }
 
     fn handshake(&mut self, host: &str, port: u16, path: &str) -> Result<(), String> {
@@ -95,7 +123,7 @@ impl WebSocketClient {
         let text = String::from_utf8_lossy(&header);
         let mut lines = text.split("\r\n");
         let status = lines.next().unwrap_or_default();
-        if !(status.starts_with("HTTP/1.1 101") || status.starts_with("HTTP/1.0 101")) {
+        if status.split_whitespace().nth(1) != Some("101") {
             return Err(format!("invalid websocket handshake response: {status}"));
         }
         let header_value = |name: &str| {
@@ -124,7 +152,22 @@ impl<S: Read + Write> WebSocketClient<S> {
             reader: BufReader::new(stream),
             port: 0,
             path: String::new(),
+            broken: None,
         }
+    }
+
+    /// Run `f`, and break the client when it fails: a failed read or write
+    /// may stop mid-frame, after which the stream is out of step.
+    fn unless_broken<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if let Some(why) = &self.broken {
+            return Err(format!(
+                "websocket unusable after an earlier failure: {why}"
+            ));
+        }
+        f(self).inspect_err(|e| self.broken = Some(e.clone()))
     }
 
     fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
@@ -162,7 +205,7 @@ impl<S: Read + Write> WebSocketClient<S> {
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
-        self.send_frame(0x1, text.as_bytes())
+        self.unless_broken(|ws| ws.send_frame(0x1, text.as_bytes()))
     }
 
     fn read_exact(&mut self, buf: &mut [u8], what: &str) -> Result<(), String> {
@@ -172,8 +215,13 @@ impl<S: Read + Write> WebSocketClient<S> {
     }
 
     /// Read the next text message, answering pings on the way. Fails on a
-    /// close frame, a binary message, or any frame RFC 6455 forbids.
+    /// close frame, a binary message, or any frame RFC 6455 forbids, and
+    /// any failure leaves the client unusable.
     pub fn read_text(&mut self) -> Result<String, String> {
+        self.unless_broken(Self::read_message)
+    }
+
+    fn read_message(&mut self) -> Result<String, String> {
         let mut message = Vec::new();
         // True between the first frame of a fragmented message and its last.
         let mut in_message = false;
@@ -545,6 +593,38 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_failure_mid_frame_breaks_the_client() {
+        // A frame cut short, then a valid one the stream can no longer be
+        // trusted to line up with.
+        let input = [&[0x81, 5, b'a', b'b'][..], &[0x81, 2, b'o', b'k']].concat();
+        let mut client = WebSocketClient::over(Replay(std::io::Cursor::new(input)));
+        assert!(client.read_text().is_err());
+        for later in [
+            client.read_text(),
+            client.send_text("x").map(|()| String::new()),
+        ] {
+            assert!(later.unwrap_err().contains("unusable"));
+        }
+    }
+
+    #[test]
+    fn a_wait_that_ends_before_a_frame_leaves_the_client_usable() {
+        let mut client = connect_to(|mut sock| {
+            thread::sleep(Duration::from_millis(300));
+            sock.write_all(&[0x81, 2, b'o', b'k']).unwrap();
+            thread::sleep(Duration::from_millis(500));
+        });
+        let err = client
+            .read_text_within(Duration::from_millis(50))
+            .unwrap_err();
+        assert!(err.contains("no websocket message within"), "{err}");
+        assert_eq!(
+            client.read_text_within(Duration::from_secs(5)).unwrap(),
+            "ok"
+        );
     }
 
     /// Stable-toolchain fuzzing of the frame reader: mutate valid frame
