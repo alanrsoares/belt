@@ -1749,10 +1749,11 @@ impl CdpSession {
     /// it matched but is hidden; `Err` means the lookup itself failed.
     fn probe(&mut self, spec: &str, need: Need) -> Result<Result<String, String>, String> {
         let need_visible = need != Need::Present;
+        let need_enabled = need == Need::Enabled;
         let candidate = match spec.strip_prefix("ref=") {
             Some(reference) => self.resolve_reference(reference)?,
             None => self.evaluate_handle(&locator::with_prelude(&format!(
-                "window.__wd.find(\"{}\", {need_visible})",
+                "window.__wd.find(\"{}\", {need_visible}, {need_enabled})",
                 json::escape_str(spec)
             )))?,
         };
