@@ -66,7 +66,7 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `fill [loc] <text>` — Clear, then type. Without a locator, uses the focused element.
 - `fill-env <loc> <VAR>` — `fill` from env var `VAR`, so a secret stays out of the script, argv and output. Unset is an error.
 - `type-env <loc> <VAR>` — Same, appending.
-- `eval <js_expr>` — Print the JSON result (cut at 20,000 chars). Console semantics: top-level `await`, and a later `eval` may redeclare a `const`/`let`. Inside double quotes, `\n`, `\r` and `\t` are escapes.
+- `eval <js_expr>` — Print the JSON result (cut at 20,000 chars). Console semantics: top-level `await`, a returned Promise is awaited, and a later `eval` may redeclare a `const`/`let`. Inside double quotes, `\n`, `\r` and `\t` are escapes.
 - `url` — Current URL.
 - `title` — Page title.
 - `find <query>` — Interactive nodes whose name contains the text or whose role matches; refs work with `click`.
