@@ -1784,10 +1784,11 @@ impl CdpSession {
     /// it matched but is hidden; `Err` means the lookup itself failed.
     fn probe(&mut self, spec: &str, need: Need) -> Result<Result<String, String>, String> {
         let need_visible = need != Need::Present;
+        let need_enabled = need == Need::Enabled;
         let candidate = match spec.strip_prefix("ref=") {
             Some(reference) => self.resolve_reference(reference)?,
             None => self.evaluate_handle(&locator::with_prelude(&format!(
-                "window.__wd.find(\"{}\", {need_visible})",
+                "window.__wd.find(\"{}\", {need_visible}, {need_enabled})",
                 json::escape_str(spec)
             )))?,
         };
@@ -3033,12 +3034,13 @@ impl CdpSession {
             }
             self.click_object(&object_id)?;
             // A custom switch may render its new state a beat later, or
-            // replace its node: read the control the locator finds now.
+            // replace its node: read the control the locator finds now,
+            // picked as the click was, so a disabled twin is skipped again.
             self.poll(CHECK_SETTLE_MS, |s| {
                 let now = if spec.starts_with("ref=") {
                     None
                 } else {
-                    s.probe(spec, Need::Visible)?.ok()
+                    s.probe(spec, Need::Enabled)?.ok()
                 };
                 let state = s.call_on(now.as_deref().unwrap_or(&object_id), STATE);
                 if let Some(id) = &now {

@@ -129,10 +129,20 @@ pub const PRELUDE: &str = r#"window.__wd = window.__wd || {
   // `visible` prefers the first visible match: responsive apps often render a
   // control twice and hide one copy with CSS.
   // With none visible, the first hidden match still comes back, so a miss
-  // can say "matched but is not visible".
-  find(spec, visible) {
-    const shown = visible && window.__wd.findAll(spec, true).find(window.__wd.visible);
-    return shown || window.__wd.findAll(spec, false)[0] || null;
+  // can say "matched but is not visible". `enabled` likewise prefers the
+  // first visible match that is enabled: a page often keeps a disabled twin
+  // behind a dialog (#115).
+  find(spec, visible, enabled) {
+    const wd = window.__wd;
+    const shown = visible ? wd.findAll(spec, true).filter(wd.visible) : [];
+    const ready = enabled && shown.find((el) => !wd.disabled(el));
+    return ready || shown[0] || wd.findAll(spec, false)[0] || null;
+  },
+  // As PROBE_JS judges it: a label by its control, `:disabled` (a disabled
+  // fieldset too), or an `aria-disabled="true"` ancestor.
+  disabled(el) {
+    const c = el instanceof HTMLLabelElement && el.control ? el.control : el;
+    return c.matches(':disabled') || !!c.closest('[aria-disabled="true"]');
   },
   // `visible` drops hidden `text=` and `role=` matches of the last part
   // before the innermost or exact-name pick, so a hidden copy never shadows

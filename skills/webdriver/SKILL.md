@@ -38,7 +38,7 @@ One line per step: `ok`, `ok <payload>`, `warn <detail>`, or `err <message>`. Ex
 | `ref=e7` | Handle from the last `snapshot` or `find` in the same command, `--repl` or `--session`. A new call has no refs: use `role=` or `text=` |
 | `a >> b` | `b` inside `a`: `role=alertdialog >> role=button:Delete`. Chains; not for `ref=` |
 
-Actions retry until the element is present and visible, up to `--timeout`, so skip `wait-for` before `click`. `click`, `fill`, `type`, `check` and `select` also wait until it is enabled (`disabled`, `aria-disabled="true"` and disabled `fieldset` count), and fail `… matched but is disabled` if it never is. Of several matches, the first visible wins (`upload` takes the first, hidden or not). Input is real browser events. When a `role=` match has a different name from the query, the step prints it (`ok button "Show what Publishing holds"`), so check it.
+Actions retry until the element is present and visible, up to `--timeout`, so skip `wait-for` before `click`. `click`, `fill`, `type`, `check` and `select` also wait until it is enabled (`disabled`, `aria-disabled="true"` and disabled `fieldset` count), and fail `… matched but is disabled` if it never is. Of several matches, the first visible wins, and for those five steps the first visible and enabled one (`upload` takes the first, hidden or not). Input is real browser events. When a `role=` match has a different name from the query, the step prints it (`ok button "Show what Publishing holds"`), so check it.
 
 A miss suggests nodes sharing a word, else nodes of the same role, with refs usable at once: `did you mean e12 button "Save changes"`.
 
