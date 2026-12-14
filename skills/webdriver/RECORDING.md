@@ -52,6 +52,28 @@ Detail for `record`, takes, captions, scenes and narration. `SKILL.md` lists eac
 
 `scene <title> [cut|fade|dissolve|wipe|slide|card] [left|right|up|down] [--over 500ms]` arms an entrance; the title is the chapter. The next `goto` or `reload` plays it and cuts the load out of the video. Any other step plays it on this page, where wipe, slide and dissolve dip through black. The first scene fades up from black. Defaults: `fade`; `wipe`/`slide` go `left`. `card` holds the title, then fades in.
 
+## Branded slides
+
+`card` is plain white text on black. For a branded slide, add a dev-only route to your app that renders the slide, and `goto` it. The slide then gets the app's CSS, fonts, theme and providers.
+
+- Read props from the query string. Set a ready marker after `document.fonts.ready`.
+- Keep the route out of production builds.
+- Put the steps in a part, and `include` it. Paths resolve from the including file.
+
+```
+# demo/parts/title.wd
+scene {{title}} fade
+goto http://localhost:3000/demo/title?title={{title}}
+wait-for "[data-slide-ready]"
+caption {{say}} auto
+```
+
+```
+include parts/title.wd title=Checkout say="Checkout, rebuilt."
+```
+
+URL-encode values that have spaces or `&`. An edit to a slide does not change its take's cache key: use `--retake <scene>`.
+
 ## Options
 
 - `--dry-run` — Skip `record` and speech to check a walkthrough in seconds.
