@@ -2999,12 +2999,13 @@ impl CdpSession {
             }
             self.click_object(&object_id)?;
             // A custom switch may render its new state a beat later, or
-            // replace its node: read the control the locator finds now.
+            // replace its node: read the control the locator finds now,
+            // picked as the click was, so a disabled twin is skipped again.
             self.poll(CHECK_SETTLE_MS, |s| {
                 let now = if spec.starts_with("ref=") {
                     None
                 } else {
-                    s.probe(spec, Need::Visible)?.ok()
+                    s.probe(spec, Need::Enabled)?.ok()
                 };
                 let state = s.call_on(now.as_deref().unwrap_or(&object_id), STATE);
                 if let Some(id) = &now {

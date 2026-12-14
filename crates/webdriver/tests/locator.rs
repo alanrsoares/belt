@@ -89,7 +89,9 @@ fn a_disabled_first_match_yields_to_an_enabled_one() {
     cdp.navigate(
         "data:text/html,<button disabled>Next page</button>\
          <div role=dialog><button onclick='document.title=2'>Next: Variables</button></div>\
-         <button disabled>Only</button>",
+         <button disabled>Only</button>\
+         <label><input type=checkbox disabled>Gift</label>\
+         <label><input type=checkbox id=gift>Gift</label>",
         10_000,
     )
     .unwrap();
@@ -97,6 +99,10 @@ fn a_disabled_first_match_yields_to_an_enabled_one() {
     cdp.click("role=button:Next", 2_000).unwrap();
     let title = cdp.evaluate("document.title").unwrap().to_json_string();
     assert_eq!(title, "\"2\"");
+    // `check` confirms on the control it clicked, not the disabled twin.
+    cdp.set_checked("role=checkbox:Gift", true, 2_000).unwrap();
+    let gift = cdp.evaluate("gift.checked").unwrap().to_json_string();
+    assert_eq!(gift, "true");
     let err = cdp.click("role=button:Only", 300).unwrap_err();
     assert!(err.contains("matched but is disabled"), "{err}");
 }
