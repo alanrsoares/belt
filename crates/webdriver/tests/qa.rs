@@ -352,12 +352,12 @@ fn markdown_keeps_structure_and_drops_chrome() {
          <p hidden>secret</p><script>var no = 1;</script></main><footer>foot</footer>",
     );
     cdp.navigate(&url, 10_000).unwrap();
-    let md = cdp.page_markdown(None).unwrap();
+    let md = cdp.page_markdown(None, 0).unwrap();
     let want = format!(
         "Title: Doc\nURL: {url}\n\n# Guide\n\nRead [this]({url}a) and **that**.\n\nLoose *text*\n\n\
          inner block\n\n- one\n  - nested\n- two\n\n```\nlet x = 1;\n```\n\n\
          | k | v |\n| --- | --- |\n| a | 1 |"
     );
     assert_eq!(md, want);
-    assert!(cdp.page_markdown(Some("css=#nope")).is_err());
+    assert!(cdp.page_markdown(Some("css=#nope"), 0).is_err());
 }

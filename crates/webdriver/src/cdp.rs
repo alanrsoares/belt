@@ -1516,17 +1516,26 @@ impl CdpSession {
 
     /// Visible text of `selector`, else of `main`/`article`/body, blank runs
     /// collapsed and capped. Far cheaper than `get_html` for reading a page.
-    pub fn page_text(&mut self, selector: Option<&str>) -> Result<String, String> {
+    pub fn page_text(&mut self, selector: Option<&str>, timeout_ms: u64) -> Result<String, String> {
         self.read_root(
             selector,
+            timeout_ms,
             "e.innerText.replace(/[ \\t]+\\n/g,'\\n').replace(/\\n{3,}/g,'\\n\\n').trim()",
         )
     }
 
     /// The readable content of `selector`, else of `main`/`article`/body, as
     /// Markdown under the page's title and URL, capped like `page_text`.
-    pub fn page_markdown(&mut self, selector: Option<&str>) -> Result<String, String> {
-        let body = self.read_root(selector, &format!("({})(e)", include_str!("markdown.js")))?;
+    pub fn page_markdown(
+        &mut self,
+        selector: Option<&str>,
+        timeout_ms: u64,
+    ) -> Result<String, String> {
+        let body = self.read_root(
+            selector,
+            timeout_ms,
+            &format!("({})(e)", include_str!("markdown.js")),
+        )?;
         let title = self.title()?;
         let url = self.current_url()?;
         Ok(format!("Title: {title}\nURL: {url}\n\n{body}"))
@@ -1534,7 +1543,17 @@ impl CdpSession {
 
     /// Run `read`, an expression over the element `e`, on `selector`'s
     /// element (else `main`/`article`/body) and cap its string result.
-    fn read_root(&mut self, selector: Option<&str>, read: &str) -> Result<String, String> {
+    /// A named element is awaited like `expect-text` does (present, hidden or not).
+    fn read_root(
+        &mut self,
+        selector: Option<&str>,
+        timeout_ms: u64,
+        read: &str,
+    ) -> Result<String, String> {
+        if let Some(sel) = selector {
+            let object_id = self.resolve_with(sel, timeout_ms, Need::Present)?;
+            self.release(&object_id);
+        }
         let pick = match selector {
             Some(sel) => format!(
                 "window.__wd.find({})",
@@ -2040,6 +2059,35 @@ impl CdpSession {
                     "{busy} requests still in flight after {timeout_ms}ms"
                 ));
             }
+        }
+    }
+
+    /// Wait until no request (bar long polls) has been in flight for `quiet_ms`.
+    /// Unlike `wait_for_quiet` it ignores DOM mutations, so an animating page still settles.
+    pub fn wait_for_network_idle(&mut self, quiet_ms: u64, timeout_ms: u64) -> Result<(), String> {
+        const LONG_POLL: Duration = Duration::from_secs(3);
+        let start = Instant::now();
+        let timeout = Duration::from_millis(timeout_ms);
+        let quiet = Duration::from_millis(quiet_ms);
+        let mut idle_since = Instant::now();
+        loop {
+            self.drain_events()?;
+            let busy = self
+                .inflight
+                .values()
+                .filter(|t| t.elapsed() < LONG_POLL)
+                .count();
+            if busy > 0 {
+                idle_since = Instant::now();
+            } else if idle_since.elapsed() >= quiet {
+                return Ok(());
+            }
+            if start.elapsed() >= timeout {
+                return Err(format!(
+                    "network never stayed idle for {quiet_ms}ms within {timeout_ms}ms ({busy} requests in flight)"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 

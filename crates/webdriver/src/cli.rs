@@ -422,7 +422,8 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     Actions retry until the element is present and visible, up to --timeout, so a
     wait-for before every click is unnecessary. click, fill, type, check and select
     also wait until it is enabled, else fail 'disabled'. Clicks and typing go
-    through real browser input events.
+    through real browser input events. Inside double quotes, \n, \r and \t are
+    escapes. A bare duration number is seconds.
 
 {}
     {} <url>                     Navigate to URL (default for initial URL)
@@ -431,7 +432,8 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} <loc> [timeout]       Wait until element is visible AND painted
     {} <substr> [t]      Wait until URL contains substring (redirects)
     {} [quiet]     Wait until DOM stops mutating (default 500ms; alias: settle)
-    {} <duration>                Fixed sleep (e.g. 500ms, 2s, 1m)
+    {} [quiet] [timeout]  Wait until no request is in flight for quiet (default 500ms)
+    {} <duration>                Fixed sleep (e.g. 500ms, 2s, 1m). A bare number is seconds
     {} <locator>                Click element
     {} <locator>                Real mouse move, so CSS :hover applies
     {} <locator|x y>         Hold the left button. A locator uses the element centre
@@ -440,10 +442,10 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} <from> <to> [--steps N] [--over 300ms]  Press, move, release. Each end is a locator or x y
     {} <loc> <path>...         Set local files on a file input (hidden is fine)
     {} <key>                    Key chord, e.g. Enter, Escape, Meta+O
-    {} <loc> <text>              Append text (fires React onChange)
-    {} <loc> <text>              Clear then type
+    {} [loc] <text>              Append text (fires React onChange); no loc = focused element
+    {} [loc] <text>              Clear then type; no loc = focused element
     fill-env / type-env <loc> <VAR>  Fill / type the value of $VAR (keeps secrets out of argv and echo)
-    {} <js_expr>                 Evaluate JS, prints JSON result
+    {} <js_expr>                 Evaluate JS, prints JSON result.
     {} / {}                   Print current URL / page title
     {} <query>                  Interactive nodes whose name contains the text, or whose role matches; refs work with click
     {} [loc]                    Visible text of main/body or a locator match (cheaper than html)
@@ -505,7 +507,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
                                 unless the URL is a /devtools/page/ target. Not with
                                 --headed, --browser, --browser-arg, --webgl, --session,
                                 --user-data-dir or record
-    -t, --timeout <duration>    Default step timeout (default: 30s)
+    -t, --timeout <duration>    Default step timeout (default: 30s; a bare number is seconds)
     -f, --file <path>           Read a script file instead of CLI verbs
         --var <name=value>      Fill {{{{name}}}} in the --file script; repeat a name for a list,
                                 which a whole token {{{{name...}}}} spreads one token per value
@@ -554,6 +556,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         c.yellow("wait-for"),
         c.yellow("wait-for-url"),
         c.yellow("wait-for-hydration"),
+        c.yellow("wait-for-network-idle"),
         c.yellow("wait"),
         c.yellow("click"),
         c.yellow("hover"),

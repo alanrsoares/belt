@@ -380,6 +380,11 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
             let line = line.map_err(|e| format!("failed to read stdin: {e}"))?;
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+                // Clients wait for the marker after every line they send, no-ops included.
+                if let Some(m) = &opts.end_marker {
+                    let _ = writeln!(out, "{m}");
+                    let _ = out.flush();
+                }
                 continue;
             }
 
@@ -602,6 +607,13 @@ fn run_step(
             timeout_ms,
         } => {
             session.wait_for_quiet(*quiet_ms, *timeout_ms)?;
+            Outcome::ok()
+        }
+        Step::WaitForNetworkIdle {
+            quiet_ms,
+            timeout_ms,
+        } => {
+            session.wait_for_network_idle(*quiet_ms, *timeout_ms)?;
             Outcome::ok()
         }
         Step::Wait { duration_ms } => {
@@ -846,12 +858,12 @@ fn run_step(
         Step::Frame { target } => Outcome::with(session.target_frame(target.as_deref())?),
         Step::Url => Outcome::with(session.current_url()?),
         Step::Title => Outcome::with(session.title()?),
-        Step::Text { selector } => {
-            Outcome::ok().body(vec![session.page_text(selector.as_deref())?])
-        }
-        Step::Markdown { selector } => {
-            Outcome::ok().body(vec![session.page_markdown(selector.as_deref())?])
-        }
+        Step::Text { selector } => Outcome::ok().body(vec![
+            session.page_text(selector.as_deref(), opts.default_timeout_ms)?
+        ]),
+        Step::Markdown { selector } => Outcome::ok().body(vec![
+            session.page_markdown(selector.as_deref(), opts.default_timeout_ms)?
+        ]),
         Step::Dialog { accept, text } => {
             session.set_dialog_policy(*accept, text.clone());
             Outcome::with(if *accept {
