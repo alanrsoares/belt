@@ -63,16 +63,16 @@ Detail for `record`, takes, captions, scenes and narration. `SKILL.md` lists eac
 ```
 # demo/parts/title.wd
 scene {{title}} fade
-goto http://localhost:3000/demo/title?title={{title}}
+goto http://localhost:3000/demo/title?{{query}}
 wait-for "[data-slide-ready]"
 caption {{say}} auto
 ```
 
 ```
-include parts/title.wd title=Checkout say="Checkout, rebuilt."
+include parts/title.wd title="Checkout v2" query="title=Checkout%20v2" say="Checkout, rebuilt."
 ```
 
-URL-encode values that have spaces or `&`. An edit to a slide does not change its take's cache key: use `--retake <scene>`.
+`title` is plain text for the scene; `query` is URL-encoded. An edit to a slide does not change its take's cache key: use `--retake <scene>`.
 
 ## Options
 
