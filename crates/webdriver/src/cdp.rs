@@ -1592,8 +1592,43 @@ impl CdpSession {
 
     /// Evaluate a script's `eval` step in REPL mode, as the Chrome console
     /// does: a later step may declare the same top-level `const` or `let`.
+    /// REPL mode awaits only top-level `await`, so a Promise result (an
+    /// async IIFE) is awaited here, else it prints `{}` (#116).
     pub fn evaluate_step(&mut self, expression: &str) -> Result<JsonValue, String> {
-        self.evaluate_value(expression, true)
+        let resp = self.raw_evaluate(expression, false, true)?;
+        let result = resp.get("result");
+        let Some(object_id) = result
+            .and_then(|r| r.get("objectId"))
+            .and_then(JsonValue::as_str)
+            .map(ToString::to_string)
+        else {
+            // A primitive comes by value even without `returnByValue`.
+            return Ok(result
+                .and_then(|r| r.get("value"))
+                .cloned()
+                .unwrap_or(JsonValue::Null));
+        };
+        let value = if result
+            .and_then(|r| r.get("subtype"))
+            .and_then(JsonValue::as_str)
+            == Some("promise")
+        {
+            let params = json::obj([
+                ("promiseObjectId", object_id.as_str().into()),
+                ("returnByValue", true.into()),
+            ]);
+            self.call("Runtime.awaitPromise", params).and_then(|r| {
+                throw_if_exception(&r)?;
+                Ok(r.get("result")
+                    .and_then(|r| r.get("value"))
+                    .cloned()
+                    .unwrap_or(JsonValue::Null))
+            })
+        } else {
+            self.call_on(&object_id, "function() { return this; }")
+        };
+        self.release(&object_id);
+        value
     }
 
     fn evaluate_value(&mut self, expression: &str, repl: bool) -> Result<JsonValue, String> {

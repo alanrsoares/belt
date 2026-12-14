@@ -293,6 +293,13 @@ fn eval_steps_can_redeclare_const_and_keep_completion_values() {
     // Top-level await and object literals still work.
     assert_eq!(step(&mut cdp, "await Promise.resolve(7)"), "7");
     assert_eq!(step(&mut cdp, "({a: 1})"), "{\"a\":1}");
+    // #116: a Promise result is awaited too, and a rejection is an error.
+    assert_eq!(step(&mut cdp, "(async () => 42)()"), "42");
+    assert_eq!(step(&mut cdp, "(async () => ({b: [2]}))()"), "{\"b\":[2]}");
+    let err = cdp
+        .evaluate_step("(async () => { throw new Error('nope') })()")
+        .unwrap_err();
+    assert!(err.contains("nope"), "{err}");
 }
 
 /// A control that is still disabled is waited for, then acted on once it is
