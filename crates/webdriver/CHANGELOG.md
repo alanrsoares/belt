@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.18.0...webdriver-v0.19.0) (2026-12-14)
+
+
+### Features
+
+* **webdriver:** close REPL gaps from [#111](https://github.com/alanrsoares/belt/issues/111) ([#112](https://github.com/alanrsoares/belt/issues/112)) ([46c8574](https://github.com/alanrsoares/belt/commit/46c8574c4153cc1a9fa7e1889997455e67c867d4))
+
 ## [0.18.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.17.0...webdriver-v0.18.0) (2026-12-13)
 
 
