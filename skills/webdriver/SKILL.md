@@ -52,7 +52,8 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `wait-for <loc> [timeout]` — Until visible and painted.
 - `wait-for-url <substr> [timeout]` — Until the URL contains the text.
 - `wait-for-hydration [quiet]` — Until the DOM stops changing (default `500ms`; alias `settle`).
-- `wait <duration>` — Fixed sleep (`500ms`, `2s`, `1m`).
+- `wait-for-network-idle [quiet] [timeout]` — Until no request starts, ends or stays open for `quiet` (default `500ms`). Every request counts until it ends, so a long-poll XHR waits out the timeout; EventSource streams do not count. Ignores DOM changes.
+- `wait <duration>` — Fixed sleep (`500ms`, `2s`, `1m`). A bare number is seconds, for every duration.
 - `click <loc>` — Click.
 - `hover <loc>` — Real mouse move; CSS `:hover` applies.
 - `mouse-down <locator|x y>` — Hold the left button (trusted: `setPointerCapture`, `:active` work). Locator means its centre.
@@ -61,15 +62,15 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `drag <from> <to> [--steps N] [--over 300ms]` — Down, move, up; each end a locator or `x y`. A failed move still releases.
 - `upload <loc> <path>...` — Attach files without the OS picker, all in one change. Locator: the file input (hidden is fine), a box holding one, or its `<label>`.
 - `press <key>` — Key chord: `Enter`, `Escape`, `Meta+O`.
-- `type <loc> <text>` — Append text.
-- `fill <loc> <text>` — Clear, then type.
+- `type [loc] <text>` — Append text. Without a locator, types into the focused element.
+- `fill [loc] <text>` — Clear, then type. Without a locator, uses the focused element.
 - `fill-env <loc> <VAR>` — `fill` from env var `VAR`, so a secret stays out of the script, argv and output. Unset is an error.
 - `type-env <loc> <VAR>` — Same, appending.
-- `eval <js_expr>` — Print the JSON result (cut at 20,000 chars). Console semantics: top-level `await`, and a later `eval` may redeclare a `const`/`let`.
+- `eval <js_expr>` — Print the JSON result (cut at 20,000 chars). Console semantics: top-level `await`, and a later `eval` may redeclare a `const`/`let`. Inside double quotes, `\n`, `\r` and `\t` are escapes.
 - `url` — Current URL.
 - `title` — Page title.
 - `find <query>` — Interactive nodes whose name contains the text or whose role matches; refs work with `click`.
-- `text [css]` — Visible text of `main`/`body` or a match. Cheaper than `html`.
+- `text [loc]` — Visible text of `main`/`body` or a match. Cheaper than `html`. A locator waits up to `--timeout`.
 - `markdown [loc]` — Readable content as Markdown under `Title:` and `URL:` lines: headings, paragraphs, absolute links, lists, code, quotes, image alts, simple tables. Skips nav, header, footer, aside, forms and hidden elements. Same root and cap as `text`; cheaper than `html` and keeps more structure than `text`.
 - `dialog accept [text]|dismiss` — Answer later JS dialogs (default accept). Persists.
 - `a11y` — Basic findings (alt, labels, names, ids, lang). Not a WCAG audit.
@@ -127,7 +128,7 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `--var <name=value>` — Fill the `--file` script as a template. `{{name}}` fills inside any token; a repeated name is a list, spread by a whole token `{{name...}}`. Filled after tokenizing, so a value is always an argument: it cannot start a step or end a list. Unset placeholders and unused `--var`s fail. `${…}` and `${{a}}` stay for JavaScript. No `--var`: `{{name}}` is literal. With `--var`, `\{{` is a literal `{{`.
 - `--repl, -` — Commands from stdin, one per line.
 - `--keep-going` — Continue after a failed step.
-- `--end-marker <text>` — In `--repl`, print the text after each command.
+- `--end-marker <text>` — In `--repl`, print the text after each line, blank and `#` lines included.
 - `--dry-run` — With `--prune-sessions`, list what would go. For walkthroughs, see [`RECORDING.md`](RECORDING.md).
 - `--deny-private` — Refuse requests to hosts that resolve to a private, loopback, link-local (cloud metadata) or CGNAT address, at each redirect hop. A refused `goto` fails `blocked: <host> resolves to <ip>`; subresources show `ERR` in `requests`. Not covered: workers, popups before `tab`, and a DNS answer that changes between belt's lookup and the browser's.
 - `--idle-timeout <duration>` — With `--repl`: no command for that long closes the browser and exits 0, so a crashed parent leaves no Chromium behind.

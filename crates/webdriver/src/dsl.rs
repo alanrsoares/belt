@@ -90,6 +90,10 @@ pub enum Step {
         quiet_ms: u64,
         timeout_ms: u64,
     },
+    WaitForNetworkIdle {
+        quiet_ms: u64,
+        timeout_ms: u64,
+    },
     Press {
         chord: String,
     },
@@ -300,6 +304,7 @@ impl Step {
             Step::WaitFor { .. } => "wait-for",
             Step::WaitForUrl { .. } => "wait-for-url",
             Step::WaitForHydration { .. } => "wait-for-hydration",
+            Step::WaitForNetworkIdle { .. } => "wait-for-network-idle",
             Step::Wait { .. } => "wait",
             Step::Record { .. }
             | Step::RecordTakes { .. }
@@ -719,6 +724,13 @@ pub fn tokenize_line(line: &str) -> Result<Vec<String>, String> {
 
     for ch in line.chars() {
         if escape {
+            // Line-break escapes only inside double quotes; bare `\n` stays `n` for back-compat.
+            let ch = match (in_quote, ch) {
+                (Some('"'), 'n') => '\n',
+                (Some('"'), 'r') => '\r',
+                (Some('"'), 't') => '\t',
+                _ => ch,
+            };
             current.get_or_insert_with(String::new).push(ch);
             escape = false;
             continue;
@@ -1138,17 +1150,20 @@ fn parse_marked(
             "type" | "fill" => {
                 let clear = tok == "fill";
                 idx += 1;
-                if idx + 1 >= tokens.len() {
-                    return Err(format!("'{tok}' requires <locator> and <text> arguments"));
-                }
-                let selector = tokens[idx].clone();
-                let text = tokens[idx + 1].clone();
+                // A lone last argument is the text, typed into the focused element.
+                let (selector, text, used) = match &tokens[idx.min(tokens.len())..] {
+                    [] => {
+                        return Err(format!("'{tok}' requires [<locator>] <text> arguments"));
+                    }
+                    [text] => ("sel=:focus".to_string(), text.clone(), 1),
+                    [selector, text, ..] => (selector.clone(), text.clone(), 2),
+                };
+                idx += used;
                 steps.push(Step::Type {
                     selector,
                     text,
                     clear,
                 });
-                idx += 2;
             }
             "type-env" | "fill-env" => {
                 let clear = tok == "fill-env";
@@ -1259,6 +1274,25 @@ fn parse_marked(
                 steps.push(Step::WaitForHydration {
                     quiet_ms,
                     timeout_ms: default_timeout_ms,
+                });
+            }
+            "wait-for-network-idle" => {
+                idx += 1;
+                let mut durations = [500, default_timeout_ms];
+                for slot in &mut durations {
+                    if idx >= tokens.len() || verb_at(idx) {
+                        break;
+                    }
+                    let Ok(d) = parse_duration_ms(&tokens[idx]) else {
+                        break;
+                    };
+                    *slot = d;
+                    idx += 1;
+                }
+                let [quiet_ms, timeout_ms] = durations;
+                steps.push(Step::WaitForNetworkIdle {
+                    quiet_ms,
+                    timeout_ms,
                 });
             }
             "press" => {
@@ -1789,6 +1823,7 @@ const VERBS: &[&str] = &[
     "wait-for-url",
     "wait-for-hydration",
     "settle",
+    "wait-for-network-idle",
     "press",
     "hover",
     "mouse-down",
@@ -2583,6 +2618,56 @@ mod tests {
         assert!(parse_script("record demo.mp4 crf 80", 1000).is_err());
         assert!(parse_script("record demo.gif crf 16", 1000).is_err());
         assert!(parse_script("record demo.mp4 crf", 1000).is_err());
+    }
+
+    #[test]
+    fn type_without_locator_targets_focus() {
+        let typed = |sel: &str, text: &str| Step::Type {
+            selector: sel.into(),
+            text: text.into(),
+            clear: false,
+        };
+        assert_eq!(
+            parse_script("type hello", 1000).unwrap(),
+            vec![typed("sel=:focus", "hello")]
+        );
+        assert_eq!(
+            parse_script("type #q hello", 1000).unwrap(),
+            vec![typed("#q", "hello")]
+        );
+        assert!(parse_script("type", 1000).is_err());
+    }
+
+    #[test]
+    fn parse_wait_for_network_idle() {
+        let idle = |q, t| Step::WaitForNetworkIdle {
+            quiet_ms: q,
+            timeout_ms: t,
+        };
+        assert_eq!(
+            parse_script("wait-for-network-idle", 30_000).unwrap(),
+            vec![idle(500, 30_000)]
+        );
+        assert_eq!(
+            parse_script("wait-for-network-idle 200ms 5s", 30_000).unwrap(),
+            vec![idle(200, 5_000)]
+        );
+        assert_eq!(
+            parse_script("wait-for-network-idle 1s\nurl", 30_000).unwrap(),
+            vec![idle(1_000, 30_000), Step::Url]
+        );
+    }
+
+    #[test]
+    fn tokenize_line_double_quote_escapes() {
+        assert_eq!(
+            tokenize_line(r#"eval "1 +\n2\t\r\"\\" '\n'"#).unwrap(),
+            vec![
+                "eval".to_string(),
+                "1 +\n2\t\r\"\\".to_string(),
+                r"\n".to_string()
+            ]
+        );
     }
 
     #[test]

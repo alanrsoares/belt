@@ -137,6 +137,8 @@ pub struct CdpSession {
     /// Answer for later dialogs: accept (with optional prompt text) or dismiss.
     /// Requests started and not yet finished, by id.
     inflight: HashMap<String, Instant>,
+    /// Last request start or finish, so a request that opens and closes between polls still counts.
+    net_at: Instant,
     dialog_accept: bool,
     dialog_text: Option<String>,
     /// Active `record`, plus the id of its injected cursor script.
@@ -329,6 +331,7 @@ impl CdpSession {
             next_ref: 1,
             dialogs: Vec::new(),
             inflight: HashMap::new(),
+            net_at: Instant::now(),
             dialog_accept: true,
             dialog_text: None,
             recording: None,
@@ -1289,11 +1292,18 @@ impl CdpSession {
                 }
             }
             "Network.requestWillBeSent" => {
+                // An EventSource stream never finishes, so it never counts as in flight.
+                let stream = params
+                    .and_then(|p| p.get("type"))
+                    .and_then(JsonValue::as_str)
+                    == Some("EventSource");
                 if let Some(id) = params
                     .and_then(|p| p.get("requestId"))
                     .and_then(|i| i.as_str())
+                    .filter(|_| !stream)
                 {
                     self.inflight.insert(id.to_string(), Instant::now());
+                    self.net_at = Instant::now();
                 }
             }
             "Network.loadingFinished" | "Network.loadingFailed" => {
@@ -1301,7 +1311,9 @@ impl CdpSession {
                     .and_then(|p| p.get("requestId"))
                     .and_then(|i| i.as_str())
                 {
-                    self.inflight.remove(id);
+                    if self.inflight.remove(id).is_some() {
+                        self.net_at = Instant::now();
+                    }
                 }
             }
             "Runtime.executionContextDestroyed" => {
@@ -1516,17 +1528,26 @@ impl CdpSession {
 
     /// Visible text of `selector`, else of `main`/`article`/body, blank runs
     /// collapsed and capped. Far cheaper than `get_html` for reading a page.
-    pub fn page_text(&mut self, selector: Option<&str>) -> Result<String, String> {
+    pub fn page_text(&mut self, selector: Option<&str>, timeout_ms: u64) -> Result<String, String> {
         self.read_root(
             selector,
+            timeout_ms,
             "e.innerText.replace(/[ \\t]+\\n/g,'\\n').replace(/\\n{3,}/g,'\\n\\n').trim()",
         )
     }
 
     /// The readable content of `selector`, else of `main`/`article`/body, as
     /// Markdown under the page's title and URL, capped like `page_text`.
-    pub fn page_markdown(&mut self, selector: Option<&str>) -> Result<String, String> {
-        let body = self.read_root(selector, &format!("({})(e)", include_str!("markdown.js")))?;
+    pub fn page_markdown(
+        &mut self,
+        selector: Option<&str>,
+        timeout_ms: u64,
+    ) -> Result<String, String> {
+        let body = self.read_root(
+            selector,
+            timeout_ms,
+            &format!("({})(e)", include_str!("markdown.js")),
+        )?;
         let title = self.title()?;
         let url = self.current_url()?;
         Ok(format!("Title: {title}\nURL: {url}\n\n{body}"))
@@ -1534,7 +1555,17 @@ impl CdpSession {
 
     /// Run `read`, an expression over the element `e`, on `selector`'s
     /// element (else `main`/`article`/body) and cap its string result.
-    fn read_root(&mut self, selector: Option<&str>, read: &str) -> Result<String, String> {
+    /// A named element is awaited like `expect-text` does (present, hidden or not).
+    fn read_root(
+        &mut self,
+        selector: Option<&str>,
+        timeout_ms: u64,
+        read: &str,
+    ) -> Result<String, String> {
+        if let Some(sel) = selector {
+            let object_id = self.resolve_with(sel, timeout_ms, Need::Present)?;
+            self.release(&object_id);
+        }
         let pick = match selector {
             Some(sel) => format!(
                 "window.__wd.find({})",
@@ -2040,6 +2071,29 @@ impl CdpSession {
                     "{busy} requests still in flight after {timeout_ms}ms"
                 ));
             }
+        }
+    }
+
+    /// Wait until no request has started, finished or stayed open for `quiet_ms`.
+    /// Every request counts until it ends; only `EventSource` streams are left out,
+    /// so a long-poll XHR keeps this waiting until `timeout_ms`.
+    /// Unlike `wait_for_quiet` it ignores DOM mutations, so an animating page still settles.
+    pub fn wait_for_network_idle(&mut self, quiet_ms: u64, timeout_ms: u64) -> Result<(), String> {
+        let start = Instant::now();
+        let timeout = Duration::from_millis(timeout_ms);
+        let quiet = Duration::from_millis(quiet_ms);
+        loop {
+            self.drain_events()?;
+            let busy = self.inflight.len();
+            if busy == 0 && self.net_at.elapsed() >= quiet {
+                return Ok(());
+            }
+            if start.elapsed() >= timeout {
+                return Err(format!(
+                    "network never stayed idle for {quiet_ms}ms within {timeout_ms}ms ({busy} requests in flight)"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
