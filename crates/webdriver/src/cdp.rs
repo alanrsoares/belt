@@ -137,6 +137,8 @@ pub struct CdpSession {
     /// Answer for later dialogs: accept (with optional prompt text) or dismiss.
     /// Requests started and not yet finished, by id.
     inflight: HashMap<String, Instant>,
+    /// Last request start or finish, so a request that opens and closes between polls still counts.
+    net_at: Instant,
     dialog_accept: bool,
     dialog_text: Option<String>,
     /// Active `record`, plus the id of its injected cursor script.
@@ -329,6 +331,7 @@ impl CdpSession {
             next_ref: 1,
             dialogs: Vec::new(),
             inflight: HashMap::new(),
+            net_at: Instant::now(),
             dialog_accept: true,
             dialog_text: None,
             recording: None,
@@ -1289,11 +1292,18 @@ impl CdpSession {
                 }
             }
             "Network.requestWillBeSent" => {
+                // An EventSource stream never finishes, so it never counts as in flight.
+                let stream = params
+                    .and_then(|p| p.get("type"))
+                    .and_then(JsonValue::as_str)
+                    == Some("EventSource");
                 if let Some(id) = params
                     .and_then(|p| p.get("requestId"))
                     .and_then(|i| i.as_str())
+                    .filter(|_| !stream)
                 {
                     self.inflight.insert(id.to_string(), Instant::now());
+                    self.net_at = Instant::now();
                 }
             }
             "Network.loadingFinished" | "Network.loadingFailed" => {
@@ -1301,7 +1311,9 @@ impl CdpSession {
                     .and_then(|p| p.get("requestId"))
                     .and_then(|i| i.as_str())
                 {
-                    self.inflight.remove(id);
+                    if self.inflight.remove(id).is_some() {
+                        self.net_at = Instant::now();
+                    }
                 }
             }
             "Runtime.executionContextDestroyed" => {
@@ -2062,24 +2074,18 @@ impl CdpSession {
         }
     }
 
-    /// Wait until no request (bar long polls) has been in flight for `quiet_ms`.
+    /// Wait until no request has started, finished or stayed open for `quiet_ms`.
+    /// Every request counts until it ends; only `EventSource` streams are left out,
+    /// so a long-poll XHR keeps this waiting until `timeout_ms`.
     /// Unlike `wait_for_quiet` it ignores DOM mutations, so an animating page still settles.
     pub fn wait_for_network_idle(&mut self, quiet_ms: u64, timeout_ms: u64) -> Result<(), String> {
-        const LONG_POLL: Duration = Duration::from_secs(3);
         let start = Instant::now();
         let timeout = Duration::from_millis(timeout_ms);
         let quiet = Duration::from_millis(quiet_ms);
-        let mut idle_since = Instant::now();
         loop {
             self.drain_events()?;
-            let busy = self
-                .inflight
-                .values()
-                .filter(|t| t.elapsed() < LONG_POLL)
-                .count();
-            if busy > 0 {
-                idle_since = Instant::now();
-            } else if idle_since.elapsed() >= quiet {
+            let busy = self.inflight.len();
+            if busy == 0 && self.net_at.elapsed() >= quiet {
                 return Ok(());
             }
             if start.elapsed() >= timeout {

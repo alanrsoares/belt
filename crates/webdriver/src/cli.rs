@@ -422,7 +422,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     Actions retry until the element is present and visible, up to --timeout, so a
     wait-for before every click is unnecessary. click, fill, type, check and select
     also wait until it is enabled, else fail 'disabled'. Clicks and typing go
-    through real browser input events. Inside double quotes, \n, \r and \t are
+    through real browser input events. Inside double quotes, \\n, \\r and \\t are
     escapes. A bare duration number is seconds.
 
 {}
@@ -432,7 +432,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} <loc> [timeout]       Wait until element is visible AND painted
     {} <substr> [t]      Wait until URL contains substring (redirects)
     {} [quiet]     Wait until DOM stops mutating (default 500ms; alias: settle)
-    {} [quiet] [timeout]  Wait until no request is in flight for quiet (default 500ms)
+    {} [quiet] [timeout]  Wait until no request for quiet (default 500ms); EventSource excluded
     {} <duration>                Fixed sleep (e.g. 500ms, 2s, 1m). A bare number is seconds
     {} <locator>                Click element
     {} <locator>                Real mouse move, so CSS :hover applies

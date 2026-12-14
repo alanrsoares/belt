@@ -52,7 +52,7 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `wait-for <loc> [timeout]` — Until visible and painted.
 - `wait-for-url <substr> [timeout]` — Until the URL contains the text.
 - `wait-for-hydration [quiet]` — Until the DOM stops changing (default `500ms`; alias `settle`).
-- `wait-for-network-idle [quiet] [timeout]` — Until no request is in flight for `quiet` (default `500ms`). Ignores DOM changes.
+- `wait-for-network-idle [quiet] [timeout]` — Until no request starts, ends or stays open for `quiet` (default `500ms`). Every request counts until it ends, so a long-poll XHR waits out the timeout; EventSource streams do not count. Ignores DOM changes.
 - `wait <duration>` — Fixed sleep (`500ms`, `2s`, `1m`). A bare number is seconds, for every duration.
 - `click <loc>` — Click.
 - `hover <loc>` — Real mouse move; CSS `:hover` applies.
