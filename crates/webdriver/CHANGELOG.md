@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.1](https://github.com/alanrsoares/belt/compare/webdriver-v0.19.0...webdriver-v0.19.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **webdriver:** act on the first enabled match ([#117](https://github.com/alanrsoares/belt/issues/117)) ([345956e](https://github.com/alanrsoares/belt/commit/345956ea0d2a9d39c7694656d3cb377bcf999967))
+* **webdriver:** await a Promise that eval returns ([#118](https://github.com/alanrsoares/belt/issues/118)) ([8086c16](https://github.com/alanrsoares/belt/commit/8086c1681e2fb9a1f97ecfa11aca75ce3733af8c)), closes [#116](https://github.com/alanrsoares/belt/issues/116)
+
 ## [0.19.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.18.0...webdriver-v0.19.0) (2026-12-14)
 
 
