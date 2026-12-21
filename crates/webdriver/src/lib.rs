@@ -1,4 +1,4 @@
-//! Fast, zero-dependency browser automation library, persistent sessions, and CLI engine.
+//! Fast browser automation library, persistent sessions, and CLI engine.
 
 pub mod browser;
 pub mod cdp;

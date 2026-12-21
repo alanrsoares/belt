@@ -27,7 +27,8 @@ pub fn own_process_group(cmd: &mut Command) {
     }
 }
 
-/// Send `sig` to the process group `pgid` (a negative PID). With `warn`, a
+/// Send `sig` to the process group `pgid` (a negative PID; a positive one is
+/// that process alone). With `warn`, a
 /// failure other than a group already gone (a permission error, say) gets a
 /// line, since the tree may still run.
 #[cfg(unix)]
@@ -63,6 +64,28 @@ pub fn kill_group(pid: u32) {
     {
         let _ = pid;
     }
+}
+
+/// Ask `child` alone to exit and give it up to `grace` to save its state, then
+/// [`terminate`] what is left. Windows has no such request: it only terminates.
+pub fn terminate_gracefully(child: &mut Child, grace: std::time::Duration) {
+    // Reaped already: its PID may belong to another process now.
+    if let Ok(Some(_)) = child.try_wait() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        signal_group("-TERM", &child.id().to_string(), false);
+        let deadline = std::time::Instant::now() + grace;
+        while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = grace;
+    }
+    terminate(child);
 }
 
 /// Force-terminate `child` and its whole process tree — so
