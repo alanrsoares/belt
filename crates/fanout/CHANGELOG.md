@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.12.0](https://github.com/alanrsoares/belt/compare/fanout-v0.11.0...fanout-v0.12.0) (2026-12-21)
+
+
+### Features
+
+* **fanout:** cache custom gates, add extra inputs ([db5d99a](https://github.com/alanrsoares/belt/commit/db5d99af7f2ade32cf03917f47fc4a45047eeda6)), refs [#122](https://github.com/alanrsoares/belt/issues/122)
+
+
+### Bug Fixes
+
+* **fanout:** reject targets that is not an object ([74c7f45](https://github.com/alanrsoares/belt/commit/74c7f45ae64795f971d05825b72292ac0ea6ebb6))
+
 ## [0.11.0](https://github.com/alanrsoares/belt/compare/fanout-v0.10.1...fanout-v0.11.0) (2026-12-13)
 
 

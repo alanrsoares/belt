@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.9.2](https://github.com/alanrsoares/belt/compare/belt-v0.9.1...belt-v0.9.2) (2026-12-21)
+
 ## [0.9.1](https://github.com/alanrsoares/belt/compare/belt-v0.9.0...belt-v0.9.1) (2026-12-13)
 
 ## [0.9.0](https://github.com/alanrsoares/belt/compare/belt-v0.8.1...belt-v0.9.0) (2026-12-13)

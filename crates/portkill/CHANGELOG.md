@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.9.2](https://github.com/alanrsoares/belt/compare/portkill-v0.9.1...portkill-v0.9.2) (2026-12-21)
+
 ## [0.9.1](https://github.com/alanrsoares/belt/compare/portkill-v0.9.0...portkill-v0.9.1) (2026-12-13)
 
 ## [0.9.0](https://github.com/alanrsoares/belt/compare/portkill-v0.8.0...portkill-v0.9.0) (2026-12-13)

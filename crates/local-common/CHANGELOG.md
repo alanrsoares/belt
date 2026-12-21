@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.2](https://github.com/alanrsoares/belt/compare/local-common-v0.8.1...local-common-v0.8.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **webdriver:** close the browser on a signal ([7ce146e](https://github.com/alanrsoares/belt/commit/7ce146eb848af3ec13e9cffff4aad18bdc0b338e)), refs [#121](https://github.com/alanrsoares/belt/issues/121)
+* **webdriver:** end browser helpers before cleanup ([b0da336](https://github.com/alanrsoares/belt/commit/b0da3367245d2d0e4483201f55303b5b02e80b7e))
+
 ## [0.8.1](https://github.com/alanrsoares/belt/compare/local-common-v0.8.0...local-common-v0.8.1) (2026-12-13)
 
 

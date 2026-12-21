@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.19.2](https://github.com/alanrsoares/belt/compare/webdriver-v0.19.1...webdriver-v0.19.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **webdriver:** close the browser on a signal ([7ce146e](https://github.com/alanrsoares/belt/commit/7ce146eb848af3ec13e9cffff4aad18bdc0b338e)), refs [#121](https://github.com/alanrsoares/belt/issues/121)
+* **webdriver:** compare viewport to the real size ([fe90762](https://github.com/alanrsoares/belt/commit/fe90762d1086637c19925a2f994919b94236c672))
+* **webdriver:** end browser helpers before cleanup ([b0da336](https://github.com/alanrsoares/belt/commit/b0da3367245d2d0e4483201f55303b5b02e80b7e))
+* **webdriver:** refuse a new viewport while recording ([c6db18c](https://github.com/alanrsoares/belt/commit/c6db18cdcc10fb986bcff3b4dc3ca12c29edfa83)), refs [#120](https://github.com/alanrsoares/belt/issues/120)
+
 ## [0.19.1](https://github.com/alanrsoares/belt/compare/webdriver-v0.19.0...webdriver-v0.19.1) (2026-12-14)
 
 
