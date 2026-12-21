@@ -30,6 +30,10 @@ const SAVE_GRACE: Duration = Duration::from_secs(5);
 /// Name prefix of a temporary profile; `<pid>-<launch>-<nanos>` follows.
 const TEMP_PROFILE: &str = "belt-webdriver-";
 
+/// File that marks a profile as made by belt to be thrown away. The name alone
+/// does not: `--user-data-dir` may name a folder to keep the same way.
+const TEMP_MARKER: &str = "belt-temp-profile";
+
 /// A browser this process started.
 #[derive(Debug)]
 struct Local {
@@ -44,7 +48,7 @@ impl Local {
         if self.is_persistent {
             local_common::process::terminate_gracefully(&mut self.child, grace);
         } else {
-            local_common::process::terminate(&mut self.child);
+            local_common::process::kill_tree(&mut self.child);
             remove_profile(&self.user_data_dir);
         }
     }
@@ -80,7 +84,12 @@ pub fn close_on_signal() {
 fn remove_profile(dir: &Path) {
     for _ in 0..40 {
         match fs::remove_dir_all(dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
                 thread::sleep(Duration::from_millis(25));
             }
             _ => return,
@@ -102,7 +111,7 @@ fn profile_owner(name: &str) -> Option<u32> {
 /// rows. Its helpers carry the flag too, but also a `--type=`.
 #[cfg(unix)]
 fn browser_on(dir: &str, procs: &[(u32, String)]) -> Option<u32> {
-    let flag = format!("--user-data-dir={dir}");
+    let flag = format!(" --user-data-dir={dir}");
     procs
         .iter()
         .find(|(_, cmd)| {
@@ -127,6 +136,11 @@ fn sweep_orphans() {
         .flatten()
         .filter_map(|e| Some((profile_owner(&e.file_name().to_string_lossy())?, e.path())))
         .filter(|(owner, _)| *owner != own)
+        // Opened to write, so another user's profile does not count.
+        .filter(|(_, dir)| {
+            let marker = dir.join(TEMP_MARKER);
+            fs::OpenOptions::new().append(true).open(marker).is_ok()
+        })
         .collect();
     if profiles.is_empty() {
         return;
@@ -152,6 +166,7 @@ fn sweep_orphans() {
     for (_, dir) in profiles.iter().filter(|(owner, _)| !running(*owner)) {
         if let Some(pid) = browser_on(&dir.to_string_lossy(), &procs) {
             local_common::process::kill_group(pid);
+            local_common::process::wait_group_gone(pid);
         }
         remove_profile(dir);
     }
@@ -258,6 +273,7 @@ impl BrowserInstance {
                         .map_or(0, |d| d.as_nanos())
                 ));
                 fs::create_dir_all(&temp_dir)
+                    .and_then(|()| fs::write(temp_dir.join(TEMP_MARKER), ""))
                     .map_err(|e| format!("failed to create temp profile dir: {e}"))?;
                 (temp_dir, false)
             }
@@ -1034,6 +1050,7 @@ mod tests {
         let rows = [
             (1, "chrome --type=gpu-process --user-data-dir=/t/p-1 --x"),
             (2, "chrome --user-data-dir=/t/p-12 about:blank"),
+            (4, "worker --label=--user-data-dir=/t/p-1 next"),
             (
                 3,
                 "chrome --headless=new --user-data-dir=/t/p-1 about:blank",
