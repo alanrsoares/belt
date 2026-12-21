@@ -8,6 +8,7 @@ Detail for `record`, takes, captions, scenes and narration. `SKILL.md` lists eac
 
 - Without `ffmpeg`: JPEG frames and `frames.ffconcat` in `<path>.frames/`.
 - While recording: a cursor shows, mouse moves glide, typing goes one character at a time.
+- One recording has one size: `viewport` with another size fails. For a second width, use `record stop`, `viewport`, then `record` to a new file.
 - The script's end, or a bare `stop` (also in `--repl`), stops it.
 - Captions go to `<path>.vtt`. `.mp4`/`.mov`/`.mkv` also get a subtitle track and chapters: scene titles, or each caption when there are no scenes. `.webm` gets the subtitle track only.
 - `.gif`: palette from the video, 12 fps, no sound (narration dropped with `warn`, `music` dropped).
