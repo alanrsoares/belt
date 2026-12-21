@@ -129,6 +129,7 @@ dependencies = [
 name = "webdriver"
 version = "0.19.1"
 dependencies = [
+ "ctrlc",
  "local-common",
 ]
 

@@ -36,6 +36,10 @@ belt webdriver http://example.com screenshot out.png
 belt webdriver --repl --keep-going --end-marker '@@done@@'
 ```
 
+`SIGINT`, `SIGTERM` and `SIGHUP` close the browser, remove its temporary
+profile and exit `130`. After a `SIGKILL`, the next launch on macOS or Linux
+cleans up instead.
+
 ## Sample output
 
 ```text

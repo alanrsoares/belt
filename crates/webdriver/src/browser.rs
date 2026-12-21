@@ -13,13 +13,149 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 /// How long a launch may take to print its `DevTools` endpoint. A cold first
 /// start on a CI runner has gone past 15s.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Exit status after `SIGINT`, `SIGTERM` or `SIGHUP`, as fanout's.
+const EXIT_INTERRUPTED: i32 = 130;
+
+/// How long a persistent profile gets to reach the disk before a kill.
+const SAVE_GRACE: Duration = Duration::from_secs(5);
+
+/// Name prefix of a temporary profile; `<pid>-<launch>-<nanos>` follows.
+const TEMP_PROFILE: &str = "belt-webdriver-";
+
+/// A browser this process started.
+#[derive(Debug)]
+struct Local {
+    child: Child,
+    user_data_dir: PathBuf,
+    is_persistent: bool,
+}
+
+impl Local {
+    /// End the browser, and remove its profile when that is temporary.
+    fn close(&mut self, grace: Duration) {
+        if self.is_persistent {
+            local_common::process::terminate_gracefully(&mut self.child, grace);
+        } else {
+            local_common::process::terminate(&mut self.child);
+            remove_profile(&self.user_data_dir);
+        }
+    }
+}
+
+/// Browsers this process has running, for [`close_on_signal`]. A launch holds
+/// the lock from before the spawn, so a signal never misses a browser.
+static LIVE: Mutex<Vec<Arc<Mutex<Local>>>> = Mutex::new(Vec::new());
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// On `SIGINT`, `SIGTERM` or `SIGHUP`, close every browser this process
+/// started and exit 130. A signal runs no `Drop`, and the browsers' own
+/// process groups keep the terminal's signals from them. For the binary: a
+/// program that embeds this crate has its own handling.
+pub fn close_on_signal() {
+    // Fails only if a handler is already installed, which keeps working.
+    let _ = ctrlc::set_handler(|| {
+        // Never unlocked: `Drop` waits here, so the main thread cannot exit
+        // with another status first.
+        let live = lock(&LIVE);
+        for local in live.iter() {
+            lock(local).close(SAVE_GRACE);
+        }
+        std::process::exit(EXIT_INTERRUPTED);
+    });
+}
+
+/// Remove a temporary profile. Retried, because the browser's helpers can
+/// still write there for a moment after it ends.
+fn remove_profile(dir: &Path) {
+    for _ in 0..40 {
+        match fs::remove_dir_all(dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                thread::sleep(Duration::from_millis(25));
+            }
+            _ => return,
+        }
+    }
+}
+
+/// The belt process that made the temporary profile `name`.
+#[cfg(unix)]
+fn profile_owner(name: &str) -> Option<u32> {
+    let mut parts = name.strip_prefix(TEMP_PROFILE)?.split('-');
+    let pid = parts.next()?.parse().ok()?;
+    let rest: Vec<&str> = parts.collect();
+    let numeric = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    (rest.len() == 2 && rest.iter().all(numeric)).then_some(pid)
+}
+
+/// The browser that runs on the profile `dir`, from `(pid, command line)`
+/// rows. Its helpers carry the flag too, but also a `--type=`.
+#[cfg(unix)]
+fn browser_on(dir: &str, procs: &[(u32, String)]) -> Option<u32> {
+    let flag = format!("--user-data-dir={dir}");
+    procs
+        .iter()
+        .find(|(_, cmd)| {
+            !cmd.contains(" --type=")
+                && cmd
+                    .split_once(&flag)
+                    .is_some_and(|(_, rest)| rest.is_empty() || rest.starts_with(' '))
+        })
+        .map(|(pid, _)| *pid)
+}
+
+/// End the browsers, and remove the temporary profiles, of belt processes that
+/// are gone: `SIGKILL` and a crash leave both behind. A reused PID only
+/// postpones this, since its profile then looks owned.
+#[cfg(unix)]
+fn sweep_orphans() {
+    let own = std::process::id();
+    let Ok(entries) = fs::read_dir(env::temp_dir()) else {
+        return;
+    };
+    let profiles: Vec<(u32, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| Some((profile_owner(&e.file_name().to_string_lossy())?, e.path())))
+        .filter(|(owner, _)| *owner != own)
+        .collect();
+    if profiles.is_empty() {
+        return;
+    }
+    let Ok(ps) = Command::new("ps")
+        .args(["-A", "-ww", "-o", "pid=", "-o", "args="])
+        .output()
+    else {
+        return;
+    };
+    let procs: Vec<(u32, String)> = String::from_utf8_lossy(&ps.stdout)
+        .lines()
+        .filter_map(|l| {
+            let (pid, cmd) = l.trim_start().split_once(' ')?;
+            Some((pid.parse().ok()?, cmd.to_string()))
+        })
+        .collect();
+    let running = |pid: u32| procs.iter().any(|(p, _)| *p == pid);
+    // A `ps` that does not list this process cannot say that another is gone.
+    if !running(own) {
+        return;
+    }
+    for (_, dir) in profiles.iter().filter(|(owner, _)| !running(*owner)) {
+        if let Some(pid) = browser_on(&dir.to_string_lossy(), &procs) {
+            local_common::process::kill_group(pid);
+        }
+        remove_profile(dir);
+    }
+}
 
 #[derive(Debug)]
 pub struct BrowserInstance {
@@ -29,11 +165,7 @@ pub struct BrowserInstance {
 /// A browser belt launched and owns, or one it attached to with `--cdp`.
 #[derive(Debug)]
 enum Kind {
-    Local {
-        child: Child,
-        user_data_dir: PathBuf,
-        is_persistent: bool,
-    },
+    Local(Arc<Mutex<Local>>),
     /// Never closed or killed: only the tab belt opened is closed.
     Remote {
         host: String,
@@ -99,6 +231,13 @@ impl BrowserInstance {
     ) -> Result<(Self, CdpSession), String> {
         let browser_path = find_browser(custom_browser)?;
 
+        #[cfg(unix)]
+        {
+            static SWEEP: std::sync::Once = std::sync::Once::new();
+            SWEEP.call_once(sweep_orphans);
+        }
+
+        let mut live = lock(&LIVE);
         let (data_dir, is_persistent) = match user_data_dir {
             Some(dir) => {
                 fs::create_dir_all(&dir).map_err(|e| {
@@ -111,7 +250,7 @@ impl BrowserInstance {
                 // where the clock is too coarse to.
                 static LAUNCHES: AtomicUsize = AtomicUsize::new(0);
                 let temp_dir = env::temp_dir().join(format!(
-                    "belt-webdriver-{}-{}-{}",
+                    "{TEMP_PROFILE}{}-{}-{}",
                     std::process::id(),
                     LAUNCHES.fetch_add(1, Ordering::Relaxed),
                     SystemTime::now()
@@ -157,11 +296,21 @@ impl BrowserInstance {
             )
         })?;
 
-        let setup = (|| -> Result<CdpSession, String> {
-            let stderr = child
-                .stderr
-                .take()
-                .ok_or("failed to capture browser stderr")?;
+        let stderr = child.stderr.take();
+        let local = Arc::new(Mutex::new(Local {
+            child,
+            user_data_dir: data_dir,
+            is_persistent,
+        }));
+        live.push(Arc::clone(&local));
+        drop(live);
+        // From here a failed setup closes the browser by dropping this.
+        let instance = Self {
+            kind: Kind::Local(local),
+        };
+
+        let session = (|| -> Result<CdpSession, String> {
+            let stderr = stderr.ok_or("failed to capture browser stderr")?;
             let (tx, rx) = mpsc::channel::<Result<String, String>>();
             // Shared, so a timeout can still say what the browser printed.
             let tail = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -185,12 +334,8 @@ impl BrowserInstance {
                         found = true;
                         break;
                     }
-                    let mut tail = tail
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let mut notes = notes
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut notes = notes.lock().unwrap_or_else(PoisonError::into_inner);
                     remember_launch_line(line, &mut tail, &mut notes);
                 }
 
@@ -199,14 +344,12 @@ impl BrowserInstance {
                         if is_gpu_failure(&line) {
                             notes
                                 .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .unwrap_or_else(PoisonError::into_inner)
                                 .push(line);
                         }
                     }
                 } else {
-                    let tail = tail
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
                     let detail = if tail.is_empty() {
                         "browser exited before DevTools endpoint was ready".to_string()
                     } else {
@@ -220,9 +363,7 @@ impl BrowserInstance {
             });
 
             let ws_endpoint = rx.recv_timeout(LAUNCH_TIMEOUT).map_err(|_| {
-                let tail = tail
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
                 let mut msg = format!(
                     "timed out after {}s waiting for browser DevTools endpoint",
                     LAUNCH_TIMEOUT.as_secs()
@@ -248,27 +389,8 @@ impl BrowserInstance {
             session.watch_gpu(gpu_notes);
             session.enable_domains()?;
             Ok(session)
-        })();
-
-        match setup {
-            Ok(session) => Ok((
-                Self {
-                    kind: Kind::Local {
-                        child,
-                        user_data_dir: data_dir,
-                        is_persistent,
-                    },
-                },
-                session,
-            )),
-            Err(error) => {
-                local_common::process::terminate(&mut child);
-                if !is_persistent {
-                    let _ = fs::remove_dir_all(&data_dir);
-                }
-                Err(error)
-            }
-        }
+        })()?;
+        Ok((instance, session))
     }
 }
 
@@ -348,14 +470,14 @@ impl BrowserInstance {
     pub fn shutdown(&mut self, session: &mut CdpSession) {
         match &mut self.kind {
             Kind::Remote { .. } => self.release(),
-            Kind::Local {
-                is_persistent: false,
-                ..
-            } => {}
-            Kind::Local { child, .. } => {
+            Kind::Local(local) => {
+                if !lock(local).is_persistent {
+                    return;
+                }
                 let _ = session.close_browser();
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                let deadline = Instant::now() + SAVE_GRACE;
+                while matches!(lock(local).child.try_wait(), Ok(None)) && Instant::now() < deadline
+                {
                     thread::sleep(Duration::from_millis(25));
                 }
             }
@@ -365,16 +487,11 @@ impl BrowserInstance {
 
 impl Drop for BrowserInstance {
     fn drop(&mut self) {
-        if let Kind::Local {
-            child,
-            user_data_dir,
-            is_persistent,
-        } = &mut self.kind
-        {
-            local_common::process::terminate(child);
-            if !*is_persistent {
-                let _ = fs::remove_dir_all(user_data_dir);
-            }
+        if let Kind::Local(local) = &self.kind {
+            // Out of `LIVE` only once closed: a signal in between must wait
+            // for this close, not exit past it.
+            lock(local).close(Duration::ZERO);
+            lock(&LIVE).retain(|l| !Arc::ptr_eq(l, local));
         }
     }
 }
@@ -897,6 +1014,35 @@ mod tests {
         assert!(p("ws://:9222/").is_err());
     }
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn profile_owner_reads_only_belts_own_names() {
+        assert_eq!(profile_owner("belt-webdriver-42-0-1796779873401"), Some(42));
+        for other in [
+            "belt-webdriver-42",
+            "belt-webdriver-x-0-1",
+            "belt-webdriver-42-0-notes",
+            "belt-webdriver-42-0-1-2",
+            "webdriver-42-0-1",
+        ] {
+            assert_eq!(profile_owner(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn browser_on_skips_helpers_and_longer_paths() {
+        let rows = [
+            (1, "chrome --type=gpu-process --user-data-dir=/t/p-1 --x"),
+            (2, "chrome --user-data-dir=/t/p-12 about:blank"),
+            (
+                3,
+                "chrome --headless=new --user-data-dir=/t/p-1 about:blank",
+            ),
+        ]
+        .map(|(pid, cmd)| (pid, cmd.to_string()));
+        assert_eq!(browser_on("/t/p-1", &rows), Some(3));
+        assert_eq!(browser_on("/t/p", &rows), None);
+    }
 
     #[test]
     fn launch_failure_reaps_the_browser_process() {

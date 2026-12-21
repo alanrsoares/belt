@@ -4,6 +4,7 @@ use std::io;
 use std::process;
 
 fn main() {
+    webdriver::browser::close_on_signal();
     let args: Vec<String> = env::args().skip(1).collect();
     let mut stdout = io::stdout();
 
