@@ -134,9 +134,10 @@ pub fn read(root_dir: &Path) -> Result<Option<Config>, String> {
     let inputs = list("inputs", "path or pattern/**")?;
 
     let empty = HashMap::new();
-    let targets_obj = match val.get("targets").and_then(|t| t.as_object()) {
+    let targets = val.get("targets");
+    let targets_obj = match targets.and_then(|t| t.as_object()) {
         Some(t) => t,
-        None if env.is_some() || inputs.is_some() => &empty,
+        None if targets.is_none() && (env.is_some() || inputs.is_some()) => &empty,
         None => {
             return Err(format!(
                 "'{}' has no 'targets' object; expected {{ \"targets\": {{ \"check\": {{ … }} }} }}",
@@ -371,8 +372,13 @@ mod tests {
         let dir = tmp_dir("fanout-test-config-inputs");
         fs::write(dir.join(CONFIG_FILE), r#"{ "inputs": ["scripts/**"] }"#).unwrap();
         assert_eq!(read(&dir).unwrap().unwrap().inputs, ["scripts/**"]);
-        fs::write(dir.join(CONFIG_FILE), r#"{ "inputs": "scripts/**" }"#).unwrap();
-        assert!(read(&dir).is_err());
+        for bad in [
+            r#"{ "inputs": "scripts/**" }"#,
+            r#"{ "inputs": [], "targets": [] }"#,
+        ] {
+            fs::write(dir.join(CONFIG_FILE), bad).unwrap();
+            assert!(read(&dir).is_err(), "{bad} should be rejected");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
