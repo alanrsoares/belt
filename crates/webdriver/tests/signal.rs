@@ -168,9 +168,15 @@ fn a_launch_sweeps_up_after_a_killed_belt_only() {
     dead.wait().unwrap();
     assert!(browsers(&orphan) > 0, "SIGKILL leaves the browser");
 
+    // Named like an orphan, but not made by belt: a profile someone keeps.
+    let named = tmp.join(format!("belt-webdriver-{}-0-1", dead.id()));
+    fs::create_dir(&named).unwrap();
+
     let mut next = repl(&tmp, &[], "goto about:blank");
     wait_until_gone(&orphan);
     assert!(!orphan.exists());
+    assert!(named.exists(), "a profile without the marker stays");
+    fs::remove_dir(&named).unwrap();
     assert!(browsers(&kept[0]) > 0, "a running belt keeps its browser");
 
     for belt in [&mut live, &mut next] {

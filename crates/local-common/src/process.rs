@@ -66,6 +66,38 @@ pub fn kill_group(pid: u32) {
     }
 }
 
+/// Kill `child` and its whole process group at once, and wait until none of it
+/// runs. For a tree with nothing to save whose files are removed next:
+/// [`terminate`] returns when `child` ends, and its helpers can write on.
+pub fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // Before the leader is reaped, so its PID still names this group.
+        signal_group("-KILL", &format!("-{}", child.id()), false);
+        let _ = child.kill();
+        let _ = child.wait();
+        wait_group_gone(child.id());
+    }
+    #[cfg(not(unix))]
+    terminate(child);
+}
+
+/// Wait up to a second for the killed process group of leader `pid` to end.
+#[cfg(unix)]
+pub fn wait_group_gone(pid: u32) {
+    let pgid = format!("-{pid}");
+    for _ in 0..40 {
+        let alive = Command::new("kill")
+            .args(["-0", &pgid])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !alive {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
 /// Ask `child` alone to exit and give it up to `grace` to save its state, then
 /// [`terminate`] what is left. Windows has no such request: it only terminates.
 pub fn terminate_gracefully(child: &mut Child, grace: std::time::Duration) {
