@@ -96,3 +96,22 @@ fn zoom_keeps_a_side_panel_target_in_frame() {
     assert!(v[0] >= 0.0 && v[1] <= 1600.0, "x out of frame: {v:?}");
     assert!(v[2] >= 0.0 && v[3] <= 900.0, "y out of frame: {v:?}");
 }
+
+/// #120: a new size mid-recording would stretch every later frame.
+#[test]
+fn a_recording_refuses_another_viewport_size() {
+    if !webdriver::browser::test_browser_available().unwrap() {
+        return;
+    }
+    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
+    cdp.set_viewport(800, 600).unwrap();
+    let dir = std::env::temp_dir().join(format!("wd-viewport-take-{}", std::process::id()));
+    cdp.start_take(dir.clone(), "out.mp4").unwrap();
+    cdp.set_viewport(800, 600).unwrap();
+    let err = cdp.set_viewport(390, 844).unwrap_err();
+    assert!(err.contains("'record stop'"), "{err}");
+    assert_eq!(cdp.evaluate("innerWidth").unwrap().to_json_string(), "800");
+    cdp.abandon_take();
+    cdp.set_viewport(390, 844).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

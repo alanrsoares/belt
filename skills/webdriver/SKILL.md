@@ -48,7 +48,7 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 
 - `goto <url>` — Navigate; fails if the page is still loading after `--timeout`. A first bare URL is an implicit `goto`. Landing on another origin (sign-in redirect) prints `warn`: the session may have expired.
 - `reload` — Reload.
-- `viewport <w> <h>` — Window size (`1440 900` or `1440x900`). Saved in a `--session`.
+- `viewport <w> <h>` — Window size (`1440 900` or `1440x900`). Saved in a `--session`. Cannot change while recording.
 - `wait-for <loc> [timeout]` — Until visible and painted.
 - `wait-for-url <substr> [timeout]` — Until the URL contains the text.
 - `wait-for-hydration [quiet]` — Until the DOM stops changing (default `500ms`; alias `settle`).

@@ -1507,6 +1507,13 @@ impl CdpSession {
     }
 
     pub fn set_viewport(&mut self, width: u32, height: u32) -> Result<(), String> {
+        // The video keeps its first frame's size and stretches later ones.
+        if self.is_recording() && self.viewport != Some((width, height)) {
+            return Err(
+                "a recording keeps one size: 'record stop' before 'viewport', then 'record' to a new file"
+                    .to_string(),
+            );
+        }
         self.call(
             "Emulation.setDeviceMetricsOverride",
             json::obj([
