@@ -474,6 +474,15 @@ pub fn build_tasks(
 
         // 1. Root-level gates (only when no package filter or git since scoping is active)
         if opts.filter.is_none() && opts.since.is_none() {
+            // Skipped, since one config can list gates only some branches have,
+            // but said: a typo must not drop a gate in silence.
+            for gate in configured.iter().flat_map(|c| &c.root) {
+                if !root_scripts.contains(gate) {
+                    eprintln!(
+                        "fanout: '{gate}' in target '{target}' is not a root script; skipped"
+                    );
+                }
+            }
             for gate in root_gates(target, is_check, configured, &root_scripts) {
                 let mut args = vec!["run".to_string(), gate.clone()];
                 args.extend(opts.passthrough_args.clone());

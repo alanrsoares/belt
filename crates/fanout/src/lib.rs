@@ -92,23 +92,17 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> i32 {
             }
 
             let pipeline = workspace::read_turbo_pipeline(&root_dir);
-            // Only gates are cached: a script such as `build` can write files,
-            // and a skipped task restores none.
-            let gates_only = opts
-                .targets
-                .iter()
-                .all(|t| t == "check" || t == "check:full");
-            let keys = if gates_only {
-                // A Cargo workspace reads fanout.json only here, so its errors
-                // surface here: a dropped `env` would let the cache skip wrongly.
-                let env = match config::read(&root_dir) {
-                    Ok(cfg) => cfg.map_or_default(|c| c.env),
-                    Err(e) => {
-                        eprintln!("fanout: {e}");
-                        return 1;
-                    }
-                };
-                cache::keys(&root_dir, &tasks, &pkgs, &env)
+            // A Cargo workspace reads fanout.json only here, so its errors
+            // surface here: a dropped `env` would let the cache skip wrongly.
+            let cfg = match config::read(&root_dir) {
+                Ok(cfg) => cfg.unwrap_or_default(),
+                Err(e) => {
+                    eprintln!("fanout: {e}");
+                    return 1;
+                }
+            };
+            let keys = if opts.targets.iter().all(|t| cfg.caches(t)) {
+                cache::keys(&root_dir, &tasks, &pkgs, &cfg)
             } else {
                 cache::Keys::new()
             };

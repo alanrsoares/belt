@@ -118,6 +118,9 @@ output, such as a build that empties the folder a typecheck emits into:
 }
 ```
 
+A `root` name that the root `package.json` does not declare is skipped, with a
+warning on stderr. So one config can list gates that only some branches have.
+
 Tasks schedule longest-first, with the critical path first. A task's cost is
 in rough seconds. The first match sets it:
 
@@ -134,7 +137,7 @@ exit `130`.
 
 ## Pass cache
 
-A `check` or `check:full` run skips a task that passed before with the same
+A run of `check`, `check:full` or a target with `"cache": true` skips a task that passed before with the same
 inputs, and prints `cached <task>`. Each task keeps its 8 most recent passes,
 so switching back to a branch still hits. The inputs are:
 
@@ -144,12 +147,25 @@ so switching back to a branch still hits. The inputs are:
 - Files at the workspace root, such as lockfiles and shared config.
 - The environment variables that the top-level `env` of `fanout.json` lists,
   by name or `*` pattern. A listed name that is unset counts too.
+- The files that the top-level `inputs` of `fanout.json` lists, for every
+  package task. Each entry is a path from the workspace root. `*` matches any
+  characters, `/` included, so `scripts/**` covers the whole folder. List what
+  a package script reads outside its own dependencies.
 
 ```json
-{ "env": ["NODE_ENV", "VITE_*"] }
+{
+  "env": ["NODE_ENV", "VITE_*"],
+  "inputs": ["scripts/**"],
+  "targets": {
+    "qa": { "root": ["lint", "test"], "package": "qa", "cache": true }
+  }
+}
 ```
 
-With `env`, `targets` is optional.
+With `env` or `inputs`, `targets` is optional. Set `"cache": true` only on a
+target whose tasks write no files that you need: a skipped task restores none.
+`"cache": false` turns the cache off for `check` or `check:full`. A run with
+several targets uses the cache only when all of them do.
 
 Tracked files count by their git index entry. Changed and untracked files count
 by their content. A task still runs when a task that depends on it runs,
@@ -157,5 +173,5 @@ because a skipped task restores no output files.
 
 The cache does not see gitignored files, files outside the workspace,
 unlisted environment variables or tool versions that no root file pins. Use `--force`
-when one of those changed. Other targets, such as `build`, are never cached.
+when one of those changed.
 Outside a git work tree, the cache is off.
