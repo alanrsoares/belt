@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::cli::VERSION;
+use crate::config::Config;
 use crate::dag::{TaskGraph, TurboPipeline};
 use crate::filter;
 use crate::history::Durations;
@@ -23,13 +24,13 @@ pub type Keys = HashMap<String, u128>;
 type Files = BTreeMap<String, String>;
 
 /// Cache keys for `tasks`; empty when `root_dir` is not in a git work tree.
-/// `env` holds the variable names or `*` patterns that are inputs.
-pub fn keys(root_dir: &Path, tasks: &[TaskSpec], pkgs: &[WorkspacePkg], env: &[String]) -> Keys {
+/// `cfg` lists the extra inputs: environment variables and files.
+pub fn keys(root_dir: &Path, tasks: &[TaskSpec], pkgs: &[WorkspacePkg], cfg: &Config) -> Keys {
     let Some(files) = files(root_dir) else {
         return Keys::new();
     };
     let vars = env_inputs(
-        env,
+        &cfg.env,
         env::vars_os().map(|(k, v)| {
             (
                 k.to_string_lossy().into_owned(),
@@ -41,7 +42,10 @@ pub fn keys(root_dir: &Path, tasks: &[TaskSpec], pkgs: &[WorkspacePkg], env: &[S
         .iter()
         .map(|t| {
             let scope = scope_dirs(t, root_dir, pkgs);
-            (t.name.clone(), task_key(t, scope.as_deref(), &files, &vars))
+            (
+                t.name.clone(),
+                task_key(t, scope.as_deref(), &cfg.inputs, &files, &vars),
+            )
         })
         .collect()
 }
@@ -122,10 +126,12 @@ fn scope_dirs(task: &TaskSpec, root_dir: &Path, pkgs: &[WorkspacePkg]) -> Option
 }
 
 /// Hash of what `task` runs and every file it can see. Files at the workspace
-/// root (lockfiles, shared config) are always visible.
+/// root (lockfiles, shared config) and those matching `inputs` are always
+/// visible.
 fn task_key(
     task: &TaskSpec,
     scope: Option<&[String]>,
+    inputs: &[String],
     files: &Files,
     vars: &BTreeMap<String, Option<String>>,
 ) -> u128 {
@@ -149,7 +155,9 @@ fn task_key(
     h.feed("\0files");
     for (path, id) in files {
         let visible = scope.is_none_or(|dirs| {
-            !path.contains('/') || dirs.iter().any(|d| path.starts_with(d.as_str()))
+            !path.contains('/')
+                || dirs.iter().any(|d| path.starts_with(d.as_str()))
+                || inputs.iter().any(|p| glob_match(p, path))
         });
         if visible {
             h.feed(path);
@@ -276,6 +284,8 @@ mod tests {
             ("packages/app/a.ts", "1"),
             ("packages/other/a.ts", "1"),
             ("packages/core-extra/a.ts", "1"),
+            ("scripts/lib/gen.ts", "1"),
+            ("docs/a.md", "1"),
         ]
         .into_iter()
         .map(|(p, id)| (p.to_string(), id.to_string()))
@@ -285,7 +295,8 @@ mod tests {
         }
         let t = task("app:check", Some("app"), "check");
         let scope = scope_dirs(&t, Path::new("/ws"), &pkgs());
-        task_key(&t, scope.as_deref(), &files, &BTreeMap::new())
+        let inputs = ["scripts/**".to_string()];
+        task_key(&t, scope.as_deref(), &inputs, &files, &BTreeMap::new())
     }
 
     #[test]
@@ -297,6 +308,9 @@ mod tests {
         assert_eq!(base, key_after(Some(("packages/other/a.ts", "2"))));
         // `packages/core/` must not match `packages/core-extra/`.
         assert_eq!(base, key_after(Some(("packages/core-extra/a.ts", "2"))));
+        // `inputs` adds `scripts/**`, nested files included, and nothing else.
+        assert_ne!(base, key_after(Some(("scripts/lib/gen.ts", "2"))));
+        assert_eq!(base, key_after(Some(("docs/a.md", "2"))));
     }
 
     #[test]
@@ -321,7 +335,8 @@ mod tests {
         assert_eq!(got, want);
 
         let t = task("lint", None, "lint");
-        let key = |vars: &BTreeMap<String, Option<String>>| task_key(&t, None, &Files::new(), vars);
+        let key =
+            |vars: &BTreeMap<String, Option<String>>| task_key(&t, None, &[], &Files::new(), vars);
         let mut changed = want.clone();
         changed.insert("UNSET".into(), Some(String::new()));
         assert_ne!(key(&want), key(&changed));

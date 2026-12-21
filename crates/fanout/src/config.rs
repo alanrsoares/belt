@@ -40,10 +40,20 @@
 //! ```
 //!
 //! A top-level `env` lists environment variables the pass cache treats as
-//! inputs: names, or patterns with `*`. With `env`, `targets` is optional.
+//! inputs: names, or patterns with `*`. A top-level `inputs` lists files every
+//! package task may read outside its own dependencies, as paths from the
+//! workspace root with `*` (which also matches `/`). With either, `targets` is
+//! optional.
 //!
 //! ```json
-//! { "env": ["NODE_ENV", "VITE_*"] }
+//! { "env": ["NODE_ENV", "VITE_*"], "inputs": ["scripts/**"] }
+//! ```
+//!
+//! `"cache": true` lets a target use the pass cache, for a gate not named
+//! `check` or `check:full`; `false` turns it off for those two.
+//!
+//! ```json
+//! { "targets": { "qa": { "root": ["lint", "test"], "cache": true } } }
 //! ```
 
 use std::collections::HashMap;
@@ -71,6 +81,8 @@ pub struct TargetConfig {
     pub package: PackageScript,
     pub cost: HashMap<String, usize>,
     pub depends_on: HashMap<String, Vec<String>>,
+    /// Whether the pass cache may skip its tasks; `None` is the convention.
+    pub cache: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -78,11 +90,22 @@ pub struct Config {
     pub targets: HashMap<String, TargetConfig>,
     /// Environment variable names or `*` patterns that are cache inputs.
     pub env: Vec<String>,
+    /// File path patterns that are cache inputs of every package task.
+    pub inputs: Vec<String>,
 }
 
 impl Config {
     pub fn target(&self, name: &str) -> Option<&TargetConfig> {
         self.targets.get(name)
+    }
+
+    /// Whether the pass cache may skip tasks of target `name`. By default only
+    /// gates: a script such as `build` can write files, and a skipped task
+    /// restores none.
+    pub fn caches(&self, name: &str) -> bool {
+        self.target(name)
+            .and_then(|t| t.cache)
+            .unwrap_or(name == "check" || name == "check:full")
     }
 }
 
@@ -98,21 +121,23 @@ pub fn read(root_dir: &Path) -> Result<Option<Config>, String> {
     let val =
         json::parse(&content).map_err(|e| format!("failed to parse '{}': {e}", path.display()))?;
 
-    let env = match val.get("env") {
-        None => None,
-        Some(e) => Some(read_strings(e).ok_or_else(|| {
+    let list = |key: &str, item: &str| match val.get(key) {
+        None => Ok(None),
+        Some(v) => read_strings(v).map(Some).ok_or_else(|| {
             format!(
-                "'{}' has a malformed 'env'; expected [\"<NAME or PATTERN_*>\", …]",
+                "'{}' has a malformed '{key}'; expected [\"<{item}>\", …]",
                 path.display()
             )
-        })?),
+        }),
     };
+    let env = list("env", "NAME or PATTERN_*")?;
+    let inputs = list("inputs", "path or pattern/**")?;
 
     let empty = HashMap::new();
-    let targets_obj = match (val.get("targets").and_then(|t| t.as_object()), &env) {
-        (Some(t), _) => t,
-        (None, Some(_)) => &empty,
-        (None, None) => {
+    let targets_obj = match val.get("targets").and_then(|t| t.as_object()) {
+        Some(t) => t,
+        None if env.is_some() || inputs.is_some() => &empty,
+        None => {
             return Err(format!(
                 "'{}' has no 'targets' object; expected {{ \"targets\": {{ \"check\": {{ … }} }} }}",
                 path.display()
@@ -164,6 +189,17 @@ pub fn read(root_dir: &Path) -> Result<Option<Config>, String> {
             })?,
         };
 
+        let cache = match spec.get("cache") {
+            None => None,
+            Some(json::JsonValue::Bool(b)) => Some(*b),
+            Some(_) => {
+                return Err(format!(
+                    "'{}': target '{name}' has a malformed 'cache'; expected true or false",
+                    path.display()
+                ));
+            }
+        };
+
         targets.insert(
             name.clone(),
             TargetConfig {
@@ -171,6 +207,7 @@ pub fn read(root_dir: &Path) -> Result<Option<Config>, String> {
                 package,
                 cost,
                 depends_on,
+                cache,
             },
         );
     }
@@ -178,6 +215,7 @@ pub fn read(root_dir: &Path) -> Result<Option<Config>, String> {
     Ok(Some(Config {
         targets,
         env: env.unwrap_or_default(),
+        inputs: inputs.unwrap_or_default(),
     }))
 }
 
@@ -302,6 +340,39 @@ mod tests {
             fs::write(dir.join(CONFIG_FILE), format!(r#"{{ "env": {env} }}"#)).unwrap();
             assert!(read(&dir).is_err(), "env {env} should be rejected");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_is_opt_in_except_for_the_check_targets() {
+        let dir = tmp_dir("fanout-test-config-cache");
+        fs::write(
+            dir.join(CONFIG_FILE),
+            r#"{ "targets": { "qa": { "cache": true }, "e2e": {}, "check:full": { "cache": false } } }"#,
+        )
+        .unwrap();
+        let cfg = read(&dir).unwrap().unwrap();
+        assert!(cfg.caches("qa"));
+        assert!(cfg.caches("check"));
+        assert!(!cfg.caches("e2e"));
+        assert!(!cfg.caches("check:full"));
+
+        fs::write(
+            dir.join(CONFIG_FILE),
+            r#"{ "targets": { "qa": { "cache": "yes" } } }"#,
+        )
+        .unwrap();
+        assert!(read(&dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inputs_alone_is_a_valid_config_and_a_bad_one_is_an_error() {
+        let dir = tmp_dir("fanout-test-config-inputs");
+        fs::write(dir.join(CONFIG_FILE), r#"{ "inputs": ["scripts/**"] }"#).unwrap();
+        assert_eq!(read(&dir).unwrap().unwrap().inputs, ["scripts/**"]);
+        fs::write(dir.join(CONFIG_FILE), r#"{ "inputs": "scripts/**" }"#).unwrap();
+        assert!(read(&dir).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
