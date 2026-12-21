@@ -302,11 +302,16 @@ pub enum PointerAt<'a> {
     Xy(f64, f64),
 }
 
+/// The page's size in CSS pixels, as `viewport` sets it.
+const PAGE_SIZE_JS: &str = "[innerWidth, innerHeight]";
+
 /// An active `record`: frames on disk plus the injected cursor script's id.
 #[derive(Debug)]
 struct Recording {
     recorder: Recorder,
     cursor_script: String,
+    /// The page's width and height as the recording starts, which it keeps.
+    size: JsonValue,
 }
 
 /// A caption on screen. `until` is `None` when it stays until the next one.
@@ -533,9 +538,11 @@ impl CdpSession {
                 .map(|t| now + t.saturating_duration_since(Instant::now()).as_secs_f64());
             recorder.cue(now, &shown.text, left, None);
         }
+        let size = self.evaluate_top(PAGE_SIZE_JS).unwrap_or(JsonValue::Null);
         self.recording = Some(Recording {
             recorder,
             cursor_script: String::new(),
+            size,
         });
         let started = (|| -> Result<(), String> {
             let id = self.add_init_script(CURSOR_JS)?;
@@ -656,6 +663,7 @@ impl CdpSession {
         let Recording {
             recorder,
             cursor_script,
+            ..
         } = self.recording.take()?;
         if !cursor_script.is_empty() {
             let _ = self.call(
@@ -1508,7 +1516,8 @@ impl CdpSession {
 
     pub fn set_viewport(&mut self, width: u32, height: u32) -> Result<(), String> {
         // The video keeps its first frame's size and stretches later ones.
-        if self.is_recording() && self.viewport != Some((width, height)) {
+        let size = JsonValue::Array(vec![width.into(), height.into()]);
+        if self.recording.as_ref().is_some_and(|r| r.size != size) {
             return Err(
                 "a recording keeps one size: 'record stop' before 'viewport', then 'record' to a new file"
                     .to_string(),

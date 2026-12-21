@@ -104,13 +104,19 @@ fn a_recording_refuses_another_viewport_size() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
-    cdp.set_viewport(800, 600).unwrap();
+    // No `viewport` yet: the browser's own size is the one to keep.
+    let size = cdp.evaluate("[innerWidth, innerHeight]").unwrap();
+    let [w, h] = [0, 1].map(|i| num(&size.as_array().unwrap()[i]).to_string());
+    let (w, h): (u32, u32) = (w.parse().unwrap(), h.parse().unwrap());
     let dir = std::env::temp_dir().join(format!("wd-viewport-take-{}", std::process::id()));
     cdp.start_take(dir.clone(), "out.mp4").unwrap();
-    cdp.set_viewport(800, 600).unwrap();
+    cdp.set_viewport(w, h).unwrap();
     let err = cdp.set_viewport(390, 844).unwrap_err();
     assert!(err.contains("'record stop'"), "{err}");
-    assert_eq!(cdp.evaluate("innerWidth").unwrap().to_json_string(), "800");
+    assert_eq!(
+        cdp.evaluate("innerWidth").unwrap().to_json_string(),
+        w.to_string()
+    );
     cdp.abandon_take();
     cdp.set_viewport(390, 844).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
