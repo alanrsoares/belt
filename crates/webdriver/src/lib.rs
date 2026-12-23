@@ -319,128 +319,113 @@ pub fn execute(opts: &CliOptions, out: &mut impl Write) -> Result<i32, String> {
             opts.webgl,
         )?,
     };
+
+    let mut failures = 0;
+    let ran = drive(&mut session, plan.as_ref(), opts, &mut failures, out, &c);
+    // The one way out: a run that failed still gets its video and saves its
+    // profile.
+    failures += finish_recording(&mut session, opts, out, &c);
+    shutdown(&mut instance, &mut session, opts);
+    ran?;
+    Ok(finish(failures, opts, overall_start, out, &c))
+}
+
+/// Everything a run does with an open browser. It may return early anywhere:
+/// `execute` saves the recording and closes the browser after it.
+fn drive(
+    session: &mut CdpSession,
+    plan: Option<&takes::Plan<'_>>,
+    opts: &CliOptions,
+    failures: &mut usize,
+    out: &mut impl Write,
+    c: &Colour,
+) -> Result<(), String> {
     session.set_default_timeout(opts.default_timeout_ms);
     // A session keeps its last `viewport`: Chrome's default window folds
     // responsive apps into their narrow layout between runs.
     if let Some((w, h)) = session_viewport(opts) {
-        if let Err(e) = session.set_viewport(w, h) {
-            shutdown(&mut instance, &mut session, opts);
-            return Err(format!("saved viewport {w}x{h}: {e}"));
-        }
+        session
+            .set_viewport(w, h)
+            .map_err(|e| format!("saved viewport {w}x{h}: {e}"))?;
     }
     if opts.deny_private {
-        if let Err(e) = session.deny_private() {
-            shutdown(&mut instance, &mut session, opts);
-            return Err(format!("--deny-private: {e}"));
-        }
+        session
+            .deny_private()
+            .map_err(|e| format!("--deny-private: {e}"))?;
     }
     for source in &opts.init_scripts {
-        if let Err(e) = session.add_init_script(source) {
-            shutdown(&mut instance, &mut session, opts);
-            return Err(format!("--init-script: {e}"));
-        }
+        session
+            .add_init_script(source)
+            .map_err(|e| format!("--init-script: {e}"))?;
     }
 
-    let mut failures = 0;
     let mut step_num = 0;
-
-    if let Some(plan) = &plan {
-        let ran = takes::run(&mut session, plan, opts, &mut step_num, out, &c);
-        shutdown(&mut instance, &mut session, opts);
-        failures += ran?;
-        return Ok(finish(failures, opts, overall_start, out, &c));
+    if let Some(plan) = plan {
+        *failures += takes::run(session, plan, opts, &mut step_num, out, c)?;
+        return Ok(());
     }
-
-    match execute_steps(
-        &mut session,
-        &opts.steps,
-        opts,
-        &mut step_num,
-        &mut failures,
-        out,
-        &c,
-    ) {
-        Ok(Flow::Continue) => {}
-        Ok(Flow::Stop) => {
-            failures += finish_recording(&mut session, opts, out, &c);
-            shutdown(&mut instance, &mut session, opts);
-            return Ok(finish(failures, opts, overall_start, out, &c));
-        }
-        Err(e) => {
-            let _ = finish_recording(&mut session, opts, out, &c);
-            shutdown(&mut instance, &mut session, opts);
-            return Err(e);
-        }
-    }
-
+    let flow = execute_steps(session, &opts.steps, opts, &mut step_num, failures, out, c)?;
     // Streaming mode keeps the browser alive and executes one command per line,
     // so an interactive drive pays the ~1s launch cost once instead of per call.
-    if opts.stream_stdin {
-        for line in stdin_lines(opts.idle_timeout_ms) {
-            let line = line.map_err(|e| format!("failed to read stdin: {e}"))?;
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
-                // Clients wait for the marker after every line they send, no-ops included.
-                if let Some(m) = &opts.end_marker {
-                    let _ = writeln!(out, "{m}");
-                    let _ = out.flush();
-                }
-                continue;
-            }
+    if opts.stream_stdin && matches!(flow, Flow::Continue) {
+        execute_stdin(session, opts, &mut step_num, failures, out, c)?;
+    }
+    Ok(())
+}
 
-            let parsed = match dsl::tokenize_line(trimmed)
-                .and_then(|t| dsl::parse_tokens(&t, opts.default_timeout_ms))
-            {
-                Ok(steps) => steps,
-                Err(e) => {
-                    failures += 1;
-                    report_err(out, &c, opts, None, &e);
-                    if let Some(m) = &opts.end_marker {
-                        let _ = writeln!(out, "{m}");
+/// Run each stdin line as it comes, until `close`, the end of the input, or a
+/// failure without `--keep-going`.
+fn execute_stdin(
+    session: &mut CdpSession,
+    opts: &CliOptions,
+    step_num: &mut usize,
+    failures: &mut usize,
+    out: &mut impl Write,
+    c: &Colour,
+) -> Result<(), String> {
+    for line in stdin_lines(opts.idle_timeout_ms) {
+        let parsed = match line {
+            Ok(line) => match line.trim() {
+                t if t.is_empty() || t.starts_with('#') || t.starts_with("//") => Ok(Vec::new()),
+                t => dsl::tokenize_line(t)
+                    .and_then(|t| dsl::parse_tokens(&t, opts.default_timeout_ms)),
+            },
+            // The bad line is already read, so the next one can still run.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                Err("line is not valid UTF-8".to_string())
+            }
+            Err(e) => return Err(format!("failed to read stdin: {e}")),
+        };
+        let flow = match parsed {
+            Ok(steps) => execute_steps(session, &steps, opts, step_num, failures, out, c)
+                .unwrap_or_else(|e| {
+                    *failures += 1;
+                    // With --json, `execute_steps` printed the failed step.
+                    if !opts.json {
+                        report_err(out, c, opts, None, &e);
                     }
-                    let _ = out.flush();
-                    if !opts.keep_going {
-                        break;
-                    }
-                    continue;
+                    Flow::Stop
+                }),
+            Err(e) => {
+                *failures += 1;
+                report_err(out, c, opts, None, &e);
+                if opts.keep_going {
+                    Flow::Continue
+                } else {
+                    Flow::Stop
                 }
-            };
-
-            let mut stop = false;
-            for step in &parsed {
-                step_num += 1;
-                let started = Instant::now();
-                let flow = run_step(&mut session, step, step_num, opts, out, &c);
-                warn_gpu(&mut session, opts, out, &c);
-                match flow {
-                    Ok(Flow::Continue) => {}
-                    Ok(Flow::Stop) => {
-                        stop = true;
-                        break;
-                    }
-                    Err(e) => {
-                        failures += 1;
-                        report_err(out, &c, opts, Some((step_num, step, started)), &e);
-                        if !opts.keep_going {
-                            stop = true;
-                            break;
-                        }
-                    }
-                }
             }
-            if let Some(m) = &opts.end_marker {
-                let _ = writeln!(out, "{m}");
-            }
-            let _ = out.flush();
-            if stop {
-                break;
-            }
+        };
+        // Clients wait for the marker after every line they send, no-ops included.
+        if let Some(m) = &opts.end_marker {
+            let _ = writeln!(out, "{m}");
+        }
+        let _ = out.flush();
+        if matches!(flow, Flow::Stop) {
+            break;
         }
     }
-
-    failures += finish_recording(&mut session, opts, out, &c);
-    shutdown(&mut instance, &mut session, opts);
-    Ok(finish(failures, opts, overall_start, out, &c))
+    Ok(())
 }
 
 /// Lines from stdin. With an idle timeout they come through a reader thread,
@@ -483,8 +468,8 @@ fn execute_steps(
                     *failures += 1;
                     report_err(out, c, opts, Some((*step_num, step, started)), &e);
                 } else {
-                    // The run stops and main prints the error on stderr; a
-                    // JSON reader still gets the failed step on stdout.
+                    // The run stops and the caller prints the error; a JSON
+                    // reader gets the failed step, with its number, here.
                     if opts.json {
                         report_err(out, c, opts, Some((*step_num, step, started)), &e);
                     }
@@ -1241,8 +1226,6 @@ fn ok_with_hit(session: &mut CdpSession) -> Outcome {
     }
 }
 
-/// A script that ends mid-recording still gets its video. Returns the
-/// failures to add, so a failed encode fails the run's exit code.
 /// Print GPU-process failures Chrome wrote since the last step.
 fn warn_gpu(session: &mut CdpSession, opts: &CliOptions, out: &mut impl Write, c: &Colour) {
     for line in session.take_gpu_notes() {
@@ -1258,6 +1241,8 @@ fn warn_gpu(session: &mut CdpSession, opts: &CliOptions, out: &mut impl Write, c
     }
 }
 
+/// A script that ends mid-recording still gets its video. Returns the
+/// failures to add, so a failed encode fails the run's exit code.
 fn finish_recording(
     session: &mut CdpSession,
     opts: &CliOptions,
