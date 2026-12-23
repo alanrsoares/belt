@@ -24,13 +24,14 @@ Detail for `record`, takes, captions, scenes and narration. `SKILL.md` lists eac
 
 `record <path> takes` reruns only what changed in a long walkthrough.
 
-- A take starts at each `scene` whose next step is `goto` or `reload`.
+- A take starts at each `scene` whose next step is `goto` or `reload`. Steps that show nothing may come between: `setup`, `storage`, `cookie`, `header`, `init-script`, `mock`.
 - Each take runs alone: viewport and emulation reset to the state after the steps before `record`.
 - Cache: `<path>.takes/NN-<slug>/`, keyed by steps, voice, flags and starting viewport. `--tts-refresh` and `--frames` record every take again; `--retake` forces one.
 - A take after a cached one starts on the page the cached take ended on.
 - A take that failed under `--keep-going` joins but is not cached. A failed take is retried (`--retakes`); if it still fails, nothing joins and the next run records only it.
 - The join draws scene transitions between takes and moves captions and chapters into place.
 - Unused take folders are named, not deleted. Unused transition bridges are deleted.
+- Only the viewport and emulation are put back. A `storage`, `cookie`, `header`, `init-script` or `mock` step inside a take does not run when that take is cached: put it before `record`, or repeat it in each take that needs it.
 - A take cannot rely on the page state the take before left. Put sign-in or data steps in each take behind `setup <step>`: it runs at the take's start, before recording, with no video (`setup storage set onboarded 1`).
 - `--plan` prints `cached` or `record (new|changed|forced|no cache)` per take and exits 0 with no browser. It honours `--retake`, `--dry-run`, `--tts-refresh` and `--frames` (the last three mean no cache), so a wrapper can reset app data only when take 1 will record.
 
@@ -51,7 +52,7 @@ Detail for `record`, takes, captions, scenes and narration. `SKILL.md` lists eac
 
 `zoom <loc> [scale] [--over 600ms]` scrolls the element to centre, then scales the page (1–4, default 2). Caption and cursor stay screen-sized. A zoom in progress eases back to 1 first. `zoom out` eases back to 1.
 
-`scene <title> [cut|fade|dissolve|wipe|slide|card] [left|right|up|down] [--over 500ms]` arms an entrance; the title is the chapter. The next `goto` or `reload` plays it and cuts the load out of the video. Any other step plays it on this page, where wipe, slide and dissolve dip through black. The first scene fades up from black. Defaults: `fade`; `wipe`/`slide` go `left`. `card` holds the title, then fades in.
+`scene <title> [cut|fade|dissolve|wipe|slide|card] [left|right|up|down] [--over 500ms]` arms an entrance; the title is the chapter. The next `goto` or `reload` plays it and cuts the load out of the video. A step that shows nothing (see Takes) leaves it armed, but outside `takes` a `setup <step>` acts as the step it holds; any other step plays it on this page, where wipe, slide and dissolve dip through black. The first scene fades up from black. Defaults: `fade`; `wipe`/`slide` go `left`. `card` holds the title, then fades in.
 
 ## Branded slides
 

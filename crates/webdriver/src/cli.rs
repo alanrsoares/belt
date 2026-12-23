@@ -620,6 +620,7 @@ mod tests {
             &["--session", "x", "about:blank"],
             &["--webgl", "about:blank"],
             &["about:blank", "record", "a.mp4"],
+            &["about:blank", "if", "#x", "record", "a.mp4"],
         ] {
             let err = run(bad).err().unwrap_or_default();
             assert!(err.contains("not with --cdp"), "{bad:?}: {err}");

@@ -286,13 +286,48 @@ pub enum Step {
     Close,
 }
 
+/// What an armed scene does when a step comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SceneCue {
+    /// The step loads a page: the scene plays across the load.
+    Load,
+    /// The step shows nothing on the page: the scene keeps waiting.
+    Unseen,
+    /// Any other step: the scene plays on this page, before the step.
+    Here,
+}
+
 impl Step {
-    /// A `record` step, nested or not: it needs a browser belt launched.
+    /// A `record` step, held or not: it needs a browser belt launched.
     pub fn is_record(&self) -> bool {
+        matches!(
+            self.held_or_self(),
+            Step::Record { .. } | Step::RecordTakes { .. }
+        )
+    }
+
+    /// The step that `if`, `unless` or `setup` holds, else the step itself.
+    pub(crate) fn held_or_self(&self) -> &Step {
         match self {
-            Step::Record { .. } | Step::RecordTakes { .. } => true,
-            Step::Setup(inner) => inner.is_record(),
-            _ => false,
+            Step::If { then, .. } => then.held_or_self(),
+            Step::Setup(step) => step.held_or_self(),
+            _ => self,
+        }
+    }
+
+    /// The one rule for scenes: a live run and `record … takes` both ask it,
+    /// so they cannot disagree on where a scene plays. Only `setup` differs:
+    /// takes run it before they record, a live run then asks the held step.
+    pub(crate) fn scene_cue(&self) -> SceneCue {
+        match self {
+            Step::Goto(_) | Step::Reload { .. } => SceneCue::Load,
+            Step::Setup(_)
+            | Step::Storage(_)
+            | Step::Cookie(_)
+            | Step::Header(_)
+            | Step::InitScript { .. }
+            | Step::Mock(_) => SceneCue::Unseen,
+            _ => SceneCue::Here,
         }
     }
 
@@ -782,6 +817,9 @@ pub fn parse_tokens(tokens: &[String], default_timeout_ms: u64) -> Result<Vec<St
     parse_marked(tokens, &[], default_timeout_ms)
 }
 
+/// A required argument is the next token as written, even a verb name, so a new verb cannot
+/// break an old script. A verb name ends only an optional argument or a list.
+///
 /// `parse_tokens`, where `filled[i]` marks a token a template value filled. Such a token is
 /// always an argument: it never starts a step or ends an argument list, so a value cannot
 /// add a step.
@@ -1067,7 +1105,7 @@ fn parse_marked(
                 idx += 1;
                 let selector = tokens
                     .get(idx)
-                    .filter(|t| !t.starts_with("--") && !is_verb(t))
+                    .filter(|t| !t.starts_with("--"))
                     .cloned()
                     .ok_or_else(|| "'scroll' requires a locator".to_string())?;
                 idx += 1;
@@ -1088,7 +1126,7 @@ fn parse_marked(
                 }
                 let selector = tokens
                     .get(idx)
-                    .filter(|t| !t.starts_with("--") && !is_verb(t))
+                    .filter(|t| !t.starts_with("--"))
                     .cloned()
                     .ok_or_else(|| "'zoom' requires a locator, or 'out'".to_string())?;
                 idx += 1;
@@ -1310,9 +1348,10 @@ fn parse_marked(
                 let Some(selector) = tokens.get(idx) else {
                     return Err("'upload' requires <locator> and <path> arguments".to_string());
                 };
-                // Paths run to the next verb or URL, so a CLI line can go on after them.
+                // The first path is required, so it is taken as written. More run to the
+                // next verb or URL, so a CLI line can go on after them.
                 let paths: Vec<String> = (idx + 1..tokens.len())
-                    .take_while(|&i| !verb_at(i) && !url_at(i))
+                    .take_while(|&i| i == idx + 1 || (!verb_at(i) && !url_at(i)))
                     .map(|i| tokens[i].clone())
                     .collect();
                 if paths.is_empty() {
@@ -1616,7 +1655,6 @@ fn parse_marked(
                 idx += 1;
                 let path = tokens
                     .get(idx)
-                    .filter(|_| !verb_at(idx))
                     .cloned()
                     .ok_or("'init-script' requires a JavaScript file")?;
                 idx += 1;
@@ -2939,6 +2977,35 @@ mod tests {
         assert!(parse_template("{{v}} '#x'", 1000, &v)
             .unwrap_err()
             .contains("cannot start a step"));
+    }
+
+    #[test]
+    fn a_required_argument_may_be_a_verb_name() {
+        let v = vars(&[("x", "header")]);
+        for verb in [
+            "click",
+            "hover",
+            "highlight",
+            "scroll",
+            "zoom",
+            "check",
+            "wait-for",
+            "init-script",
+            "upload '#f'",
+        ] {
+            let typed = parse_script(&format!("{verb} header"), 1000);
+            let followed = parse_script(&format!("{verb} header url"), 1000);
+            let filled = parse_template(&format!("{verb} {{{{x}}}}"), 1000, &v);
+            assert_eq!(typed.as_ref().map(Vec::len), Ok(1), "{verb}");
+            assert_eq!(filled, typed, "{verb}");
+            // The word after it still starts the next step.
+            assert_eq!(followed.unwrap()[1..], [Step::Url], "{verb}");
+        }
+        // An optional argument ends at a verb.
+        assert_eq!(
+            parse_script("text title", 1000).unwrap(),
+            [Step::Text { selector: None }, Step::Title]
+        );
     }
 
     #[test]
