@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.3](https://github.com/alanrsoares/belt/compare/webdriver-v0.19.2...webdriver-v0.19.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **webdriver:** let a step answer for its verb ([#125](https://github.com/alanrsoares/belt/issues/125)) ([a36e5c7](https://github.com/alanrsoares/belt/commit/a36e5c79a77f4daec701a246f979f8fcc0aa3738))
+* **webdriver:** stop losing recordings at run end ([#126](https://github.com/alanrsoares/belt/issues/126)) ([89c097e](https://github.com/alanrsoares/belt/commit/89c097e86e96929bc921895fa3fb202744d5e5e5))
+
 ## [0.19.2](https://github.com/alanrsoares/belt/compare/webdriver-v0.19.1...webdriver-v0.19.2) (2026-12-21)
 
 
