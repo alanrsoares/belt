@@ -286,6 +286,17 @@ pub enum Step {
     Close,
 }
 
+/// What an armed scene does when a step comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SceneCue {
+    /// The step loads a page: the scene plays across the load.
+    Load,
+    /// The step shows nothing on the page: the scene keeps waiting.
+    Unseen,
+    /// Any other step: the scene plays on this page, before the step.
+    Here,
+}
+
 impl Step {
     /// A `record` step, held or not: it needs a browser belt launched.
     pub fn is_record(&self) -> bool {
@@ -301,6 +312,21 @@ impl Step {
             Step::If { then, .. } => then.held_or_self(),
             Step::Setup(step) => step.held_or_self(),
             _ => self,
+        }
+    }
+
+    /// The one rule for scenes: a live run and `record … takes` both ask it,
+    /// so they cannot disagree on where a scene plays.
+    pub(crate) fn scene_cue(&self) -> SceneCue {
+        match self {
+            Step::Goto(_) | Step::Reload { .. } => SceneCue::Load,
+            Step::Setup(_)
+            | Step::Storage(_)
+            | Step::Cookie(_)
+            | Step::Header(_)
+            | Step::InitScript { .. }
+            | Step::Mock(_) => SceneCue::Unseen,
+            _ => SceneCue::Here,
         }
     }
 

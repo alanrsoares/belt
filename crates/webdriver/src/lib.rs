@@ -14,7 +14,7 @@ mod ws;
 use browser::BrowserInstance;
 use cdp::{CdpSession, ConsoleEntry};
 use cli::{Action, CliOptions};
-use dsl::{ConsoleMode, Point, Step};
+use dsl::{ConsoleMode, Point, SceneCue, Step};
 use local_common::format_size;
 use local_common::json::{self, JsonValue};
 use local_common::term::{color_enabled_for, file_uri, format_duration, Colour};
@@ -536,21 +536,8 @@ fn run_step(
 ) -> Result<Flow, String> {
     let started = Instant::now();
 
-    // A scene waits for the next goto or reload. Anything else means it
-    // plays on this page, before that step.
-    if !matches!(
-        step,
-        Step::Close
-            | Step::Goto(_)
-            | Step::Reload { .. }
-            | Step::Scene { .. }
-            | Step::Storage(_)
-            | Step::Cookie(_)
-            | Step::Header(_)
-            | Step::InitScript { .. }
-            | Step::Mock(_)
-            | Step::Setup(_)
-    ) {
+    // `close` ends the run, and the end of the run plays an armed scene.
+    if !matches!(step, Step::Close) && step.scene_cue() == SceneCue::Here {
         session.play_scene_here()?;
     }
 

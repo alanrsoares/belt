@@ -6,7 +6,7 @@
 use crate::cdp::{Baseline, CdpSession};
 use crate::cli::CliOptions;
 use crate::dsl::Emulation;
-use crate::dsl::{Edge, Entrance, Step};
+use crate::dsl::{Edge, Entrance, SceneCue, Step};
 use crate::record::{self, Part, Take};
 use crate::{execute_steps, recording_outcome, status_word, Flow};
 use local_common::term::Colour;
@@ -41,11 +41,10 @@ struct Opening {
     nav: usize,
 }
 
-/// The step after `i` that a scene waits for, past steps that show nothing.
+/// The page load that a scene at `i` plays across, past unseen steps.
 fn nav_after(steps: &[Step], i: usize) -> Option<usize> {
-    let j =
-        (i + 1..steps.len()).find(|&j| !matches!(steps[j], Step::Setup(_) | Step::Storage(_)))?;
-    matches!(steps[j], Step::Goto(_) | Step::Reload { .. }).then_some(j)
+    let j = (i + 1..steps.len()).find(|&j| steps[j].scene_cue() != SceneCue::Unseen)?;
+    (steps[j].scene_cue() == SceneCue::Load).then_some(j)
 }
 
 /// The page a take ended on, for the take after a cached one.
@@ -732,6 +731,31 @@ mod tests {
         let o = p.takes[1].opening.as_ref().unwrap();
         assert_eq!((o.entrance, o.scene, o.nav), (Entrance::Wipe, 0, 2));
         assert!(p.takes[0].opening.is_none());
+    }
+
+    #[test]
+    fn a_scene_reaches_its_load_past_unseen_steps_only() {
+        let starts = |between: &str| {
+            let script = format!(
+                "record out.mp4 takes\nscene One\ngoto https://a.test\n\
+                 scene Two\n{between}\ngoto https://b.test"
+            );
+            titles(&script) == ["One", "Two"]
+        };
+        for unseen in [
+            "storage set k v",
+            "cookie set k v",
+            "header set X-A b",
+            "init-script a.js",
+            "mock /api --status 500",
+            "setup click #x",
+            "cookie clear\nmock clear",
+        ] {
+            assert!(starts(unseen), "{unseen}");
+        }
+        for seen in ["click #x", "if #x reload", "scene Other", "mock clear\nurl"] {
+            assert!(!starts(seen), "{seen}");
+        }
     }
 
     #[test]
