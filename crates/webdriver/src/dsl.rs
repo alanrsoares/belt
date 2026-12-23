@@ -316,7 +316,8 @@ impl Step {
     }
 
     /// The one rule for scenes: a live run and `record … takes` both ask it,
-    /// so they cannot disagree on where a scene plays.
+    /// so they cannot disagree on where a scene plays. Only `setup` differs:
+    /// takes run it before they record, a live run then asks the held step.
     pub(crate) fn scene_cue(&self) -> SceneCue {
         match self {
             Step::Goto(_) | Step::Reload { .. } => SceneCue::Load,

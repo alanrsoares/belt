@@ -827,7 +827,7 @@ impl CdpSession {
     }
 
     /// Remember a scene entrance. The next `goto` or `reload` plays it across
-    /// the load. A second `scene`, or any other step, plays it here.
+    /// the load. A second `scene`, or any step but an unseen one, plays it here.
     pub fn arm_scene(
         &mut self,
         title: String,

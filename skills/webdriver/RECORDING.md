@@ -52,7 +52,7 @@ Detail for `record`, takes, captions, scenes and narration. `SKILL.md` lists eac
 
 `zoom <loc> [scale] [--over 600ms]` scrolls the element to centre, then scales the page (1–4, default 2). Caption and cursor stay screen-sized. A zoom in progress eases back to 1 first. `zoom out` eases back to 1.
 
-`scene <title> [cut|fade|dissolve|wipe|slide|card] [left|right|up|down] [--over 500ms]` arms an entrance; the title is the chapter. The next `goto` or `reload` plays it and cuts the load out of the video. A step that shows nothing (see Takes) leaves it armed; any other step plays it on this page, where wipe, slide and dissolve dip through black. The first scene fades up from black. Defaults: `fade`; `wipe`/`slide` go `left`. `card` holds the title, then fades in.
+`scene <title> [cut|fade|dissolve|wipe|slide|card] [left|right|up|down] [--over 500ms]` arms an entrance; the title is the chapter. The next `goto` or `reload` plays it and cuts the load out of the video. A step that shows nothing (see Takes) leaves it armed, but outside `takes` a `setup <step>` acts as the step it holds; any other step plays it on this page, where wipe, slide and dissolve dip through black. The first scene fades up from black. Defaults: `fade`; `wipe`/`slide` go `left`. `card` holds the title, then fades in.
 
 ## Branded slides
 
