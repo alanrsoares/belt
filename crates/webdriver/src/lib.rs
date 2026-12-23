@@ -1158,13 +1158,8 @@ fn saved_file(c: &Colour, path: &str, bytes: usize) -> JsonValue {
 /// Every caption text, including one behind `if`/`unless`.
 fn caption_texts(steps: &[Step], texts: &mut Vec<String>) {
     for step in steps {
-        match step {
-            Step::Caption { text, say, .. } => {
-                texts.push(say.clone().unwrap_or_else(|| text.clone()));
-            }
-            Step::If { then, .. } => caption_texts(std::slice::from_ref(then), texts),
-            Step::Setup(inner) => caption_texts(std::slice::from_ref(inner), texts),
-            _ => {}
+        if let Step::Caption { text, say, .. } = step.held_or_self() {
+            texts.push(say.clone().unwrap_or_else(|| text.clone()));
         }
     }
 }

@@ -287,12 +287,20 @@ pub enum Step {
 }
 
 impl Step {
-    /// A `record` step, nested or not: it needs a browser belt launched.
+    /// A `record` step, held or not: it needs a browser belt launched.
     pub fn is_record(&self) -> bool {
+        matches!(
+            self.held_or_self(),
+            Step::Record { .. } | Step::RecordTakes { .. }
+        )
+    }
+
+    /// The step that `if`, `unless` or `setup` holds, else the step itself.
+    pub(crate) fn held_or_self(&self) -> &Step {
         match self {
-            Step::Record { .. } | Step::RecordTakes { .. } => true,
-            Step::Setup(inner) => inner.is_record(),
-            _ => false,
+            Step::If { then, .. } => then.held_or_self(),
+            Step::Setup(step) => step.held_or_self(),
+            _ => self,
         }
     }
 

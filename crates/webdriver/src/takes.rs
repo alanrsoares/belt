@@ -48,15 +48,6 @@ fn nav_after(steps: &[Step], i: usize) -> Option<usize> {
     matches!(steps[j], Step::Goto(_) | Step::Reload { .. }).then_some(j)
 }
 
-/// The step `s` runs: through `if` and `setup`.
-fn inner(s: &Step) -> &Step {
-    match s {
-        Step::If { then, .. } => inner(then),
-        Step::Setup(s) => inner(s),
-        _ => s,
-    }
-}
-
 /// The page a take ended on, for the take after a cached one.
 const END_URL: &str = "end-url";
 
@@ -77,7 +68,7 @@ pub(crate) fn plan(steps: &[Step]) -> Result<Option<Plan<'_>>, String> {
         .position(|s| matches!(s, Step::Record { path: None, .. }))
         .unwrap_or(rest.len());
     let body = &rest[..end];
-    if let Some(s) = body.iter().map(inner).find(|s| {
+    if let Some(s) = body.iter().map(Step::held_or_self).find(|s| {
         matches!(
             s,
             Step::Record { .. } | Step::RecordTakes { .. } | Step::Close
@@ -305,7 +296,7 @@ impl Plan<'_> {
         let mut viewport = start;
         let mut emulations: Vec<Emulation> = Vec::new();
         for step in self.prelude {
-            match (step, inner(step)) {
+            match (step, step.held_or_self()) {
                 (Step::If { .. }, s) if matches!(s, Step::Viewport { .. } | Step::Emulate(_)) => {
                     return Err(format!(
                         "--plan cannot tell the viewport: '{}' runs behind 'if' before 'record'",
