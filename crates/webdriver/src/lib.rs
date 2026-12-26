@@ -14,7 +14,7 @@ mod ws;
 use browser::BrowserInstance;
 use cdp::{CdpSession, ConsoleEntry};
 use cli::{Action, CliOptions};
-use dsl::{ConsoleMode, Point, SceneCue, Step};
+use dsl::{ConsoleMode, Point, SceneCue, Step, Viewport};
 use local_common::format_size;
 use local_common::json::{self, JsonValue};
 use local_common::term::{color_enabled_for, file_uri, format_duration, Colour};
@@ -343,10 +343,10 @@ fn drive(
     session.set_default_timeout(opts.default_timeout_ms);
     // A session keeps its last `viewport`: Chrome's default window folds
     // responsive apps into their narrow layout between runs.
-    if let Some((w, h)) = session_viewport(opts) {
+    if let Some(v) = session_viewport(opts) {
         session
-            .set_viewport(w, h)
-            .map_err(|e| format!("saved viewport {w}x{h}: {e}"))?;
+            .set_viewport(v)
+            .map_err(|e| format!("saved viewport {v}: {e}"))?;
     }
     if opts.deny_private {
         session
@@ -556,12 +556,12 @@ fn run_step(
                 None => Outcome::with(landed),
             }
         }
-        Step::Viewport { width, height } => {
-            session.set_viewport(*width, *height)?;
+        Step::Viewport(viewport) => {
+            session.set_viewport(*viewport)?;
             if let Some(name) = &opts.session_name {
-                save_viewport(name, *width, *height)?;
+                save_viewport(name, *viewport)?;
             }
-            Outcome::with(format!("{width}x{height}"))
+            Outcome::with(viewport.to_string())
         }
         Step::WaitFor {
             selector,
@@ -1402,17 +1402,16 @@ fn viewport_file(session: &str) -> Option<std::path::PathBuf> {
 }
 
 /// The viewport a run starts with: its session's last `viewport`.
-fn session_viewport(opts: &CliOptions) -> Option<(u32, u32)> {
+fn session_viewport(opts: &CliOptions) -> Option<Viewport> {
     opts.session_name.as_deref().and_then(saved_viewport)
 }
 
-fn saved_viewport(session: &str) -> Option<(u32, u32)> {
+fn saved_viewport(session: &str) -> Option<Viewport> {
     let text = fs::read_to_string(viewport_file(session)?).ok()?;
-    let (w, h) = text.trim().split_once('x')?;
-    Some((w.parse().ok()?, h.parse().ok()?))
+    text.trim().parse().ok()
 }
 
-fn save_viewport(session: &str, width: u32, height: u32) -> Result<(), String> {
+fn save_viewport(session: &str, viewport: Viewport) -> Result<(), String> {
     let Some(path) = viewport_file(session) else {
         return Ok(());
     };
@@ -1420,7 +1419,7 @@ fn save_viewport(session: &str, width: u32, height: u32) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    fs::write(&path, format!("{width}x{height}"))
+    fs::write(&path, viewport.to_string())
         .map_err(|e| format!("failed to save the viewport to '{}': {e}", path.display()))
 }
 

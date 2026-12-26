@@ -1,6 +1,6 @@
 //! Zero-dependency Chrome `DevTools` Protocol (CDP) WebSocket client.
 
-use crate::dsl::{reading_ms, CookieOp, Edge, Emulation, Entrance, HeaderOp, StorageOp};
+use crate::dsl::{reading_ms, CookieOp, Edge, Emulation, Entrance, HeaderOp, StorageOp, Viewport};
 use crate::locator;
 use crate::network::{self, Mock, MockAction, NetLog};
 use crate::record::{now_secs, Finished, Recorder, Take};
@@ -170,7 +170,7 @@ pub struct CdpSession {
     take_open: bool,
     /// Last `viewport`, and every `emulate` since launch, so a take can put
     /// back the state the steps before it left.
-    viewport: Option<(u32, u32)>,
+    viewport: Option<Viewport>,
     emulations: Vec<Emulation>,
     /// A `role=` locator that resolved to an element whose name differs from
     /// the queried one: the step prints it so a wrong target is visible.
@@ -191,14 +191,14 @@ pub struct CdpSession {
 /// Viewport and emulation to put back before each take.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Baseline {
-    viewport: Option<(u32, u32)>,
+    viewport: Option<Viewport>,
     emulations: Vec<Emulation>,
 }
 
 impl Baseline {
     /// The baseline after a script sets `viewport` and `emulations`, without
     /// a browser to hold them.
-    pub fn new(viewport: Option<(u32, u32)>, emulations: Vec<Emulation>) -> Self {
+    pub fn new(viewport: Option<Viewport>, emulations: Vec<Emulation>) -> Self {
         Self {
             viewport,
             emulations,
@@ -312,6 +312,8 @@ struct Recording {
     cursor_script: String,
     /// The page's width and height as the recording starts, which it keeps.
     size: JsonValue,
+    /// Its pixel ratio then, which a browser argument can set too.
+    dpr: f64,
 }
 
 /// A caption on screen. `until` is `None` when it stays until the next one.
@@ -539,10 +541,12 @@ impl CdpSession {
             recorder.cue(now, &shown.text, left, None);
         }
         let size = self.evaluate_top(PAGE_SIZE_JS).unwrap_or(JsonValue::Null);
+        let dpr = self.evaluate_top("devicePixelRatio").ok();
         self.recording = Some(Recording {
             recorder,
             cursor_script: String::new(),
             size,
+            dpr: dpr.and_then(|v| v.as_f64()).unwrap_or(1.0),
         });
         let started = (|| -> Result<(), String> {
             let id = self.add_init_script(CURSOR_JS)?;
@@ -1514,10 +1518,13 @@ impl CdpSession {
         Err(format!("page still loading after {timeout_ms}ms"))
     }
 
-    pub fn set_viewport(&mut self, width: u32, height: u32) -> Result<(), String> {
+    pub fn set_viewport(&mut self, viewport: Viewport) -> Result<(), String> {
+        let Viewport { width, height, dpr } = viewport;
         // The video keeps its first frame's size and stretches later ones.
         let size = JsonValue::Array(vec![width.into(), height.into()]);
-        if self.recording.as_ref().is_some_and(|r| r.size != size) {
+        // Chrome keeps the ratio as an f32, so 1.1 comes back a little off.
+        let resized = |r: &Recording| r.size != size || (r.dpr - dpr).abs() > 0.001;
+        if self.recording.as_ref().is_some_and(resized) {
             return Err(
                 "a recording keeps one size: 'record stop' before 'viewport', then 'record' to a new file"
                     .to_string(),
@@ -1528,11 +1535,11 @@ impl CdpSession {
             json::obj([
                 ("width", width.into()),
                 ("height", height.into()),
-                ("deviceScaleFactor", 1.0.into()),
+                ("deviceScaleFactor", dpr.into()),
                 ("mobile", false.into()),
             ]),
         )?;
-        self.viewport = Some((width, height));
+        self.viewport = Some(viewport);
         Ok(())
     }
 
@@ -3093,7 +3100,7 @@ impl CdpSession {
     pub fn restore(&mut self, base: &Baseline) -> Result<(), String> {
         if self.viewport != base.viewport {
             match base.viewport {
-                Some((w, h)) => self.set_viewport(w, h)?,
+                Some(v) => self.set_viewport(v)?,
                 None => {
                     self.call(
                         "Emulation.clearDeviceMetricsOverride",

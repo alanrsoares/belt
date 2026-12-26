@@ -39,10 +39,7 @@ pub enum HeaderOp {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     Goto(String),
-    Viewport {
-        width: u32,
-        height: u32,
-    },
+    Viewport(Viewport),
     WaitFor {
         selector: String,
         timeout_ms: u64,
@@ -335,7 +332,7 @@ impl Step {
     pub fn verb(&self) -> &'static str {
         match self {
             Step::Goto(_) => "goto",
-            Step::Viewport { .. } => "viewport",
+            Step::Viewport(_) => "viewport",
             Step::WaitFor { .. } => "wait-for",
             Step::WaitForUrl { .. } => "wait-for-url",
             Step::WaitForHydration { .. } => "wait-for-hydration",
@@ -398,6 +395,49 @@ impl Step {
             Step::Mock(_) => "mock",
             Step::Close => "close",
         }
+    }
+}
+
+/// The page's size in CSS pixels, and how many device pixels one of them has.
+/// It reads and prints as `800x600`, or `800x600@2` when the ratio is not 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Viewport {
+    pub width: u32,
+    pub height: u32,
+    pub dpr: f64,
+}
+
+impl Viewport {
+    /// A pixel ratio Chrome takes as written: above 0, and at most 10.
+    fn parse_dpr(raw: &str) -> Option<f64> {
+        raw.parse().ok().filter(|n| *n > 0.0 && *n <= 10.0)
+    }
+}
+
+impl std::fmt::Display for Viewport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)?;
+        if (self.dpr - 1.0).abs() > f64::EPSILON {
+            write!(f, "@{}", self.dpr)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::str::FromStr for Viewport {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let parse = || {
+            let (size, dpr) = s.split_once('@').unwrap_or((s, "1"));
+            let (width, height) = size.split_once('x')?;
+            Some(Self {
+                width: width.parse().ok()?,
+                height: height.parse().ok()?,
+                dpr: Self::parse_dpr(dpr)?,
+            })
+        };
+        parse().ok_or_else(|| format!("invalid viewport '{s}'"))
     }
 }
 
@@ -868,7 +908,7 @@ fn parse_marked(
                 }
                 let w_str = &tokens[idx];
                 idx += 1;
-                let (w, h) = if w_str.contains('x') || w_str.contains('*') {
+                let (width, height) = if w_str.contains('x') || w_str.contains('*') {
                     let parts: Vec<&str> = w_str.split(['x', '*']).collect();
                     if parts.len() != 2 {
                         return Err(format!("invalid viewport dimensions '{w_str}'"));
@@ -893,10 +933,16 @@ fn parse_marked(
                     idx += 1;
                     (w, h)
                 };
-                steps.push(Step::Viewport {
-                    width: w,
-                    height: h,
-                });
+                let dpr = if tokens.get(idx).is_some_and(|t| t == "--dpr") {
+                    idx += 2;
+                    tokens
+                        .get(idx - 1)
+                        .and_then(|t| Viewport::parse_dpr(t))
+                        .ok_or("'--dpr' requires a number above 0, at most 10")?
+                } else {
+                    1.0
+                };
+                steps.push(Step::Viewport(Viewport { width, height, dpr }));
             }
             "wait-for" => {
                 idx += 1;
@@ -2195,13 +2241,7 @@ mod tests {
         let steps = parse_script(script, 30_000).expect("script parse failed");
         assert_eq!(steps.len(), 6);
         assert_eq!(steps[0], Step::Goto("https://example.com".to_string()));
-        assert_eq!(
-            steps[1],
-            Step::Viewport {
-                width: 1280,
-                height: 800
-            }
-        );
+        assert_eq!(steps[1], Step::Viewport("1280x800".parse().unwrap()));
         assert_eq!(
             steps[2],
             Step::Click {
@@ -2357,13 +2397,7 @@ mod tests {
         let steps = parse_tokens(&args, 30_000).expect("parse failed");
         assert_eq!(steps.len(), 6);
         assert_eq!(steps[0], Step::Goto("https://test.local".to_string()));
-        assert_eq!(
-            steps[1],
-            Step::Viewport {
-                width: 1920,
-                height: 1080
-            }
-        );
+        assert_eq!(steps[1], Step::Viewport("1920x1080".parse().unwrap()));
         assert_eq!(
             steps[2],
             Step::Eval {
@@ -3381,6 +3415,33 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn parse_viewport_dpr() {
+        let parse = |line: &str| parse_script(line, 1000);
+        let phone = Viewport {
+            width: 390,
+            height: 844,
+            dpr: 2.5,
+        };
+        for line in [
+            "viewport 390 844 --dpr 2.5\ntitle",
+            "viewport 390x844 --dpr 2.5\ntitle",
+        ] {
+            let steps = parse(line).unwrap();
+            assert_eq!(steps, [Step::Viewport(phone), Step::Title], "{line}");
+        }
+        // A session's file keeps it as printed; an older one has no ratio.
+        assert_eq!(phone.to_string(), "390x844@2.5");
+        assert_eq!("390x844@2.5".parse(), Ok(phone));
+        assert_eq!(
+            "390x844".parse::<Viewport>().unwrap().to_string(),
+            "390x844"
+        );
+        for bad in ["", " 0", " -1", " 11", " NaN", " two"] {
+            assert!(parse(&format!("viewport 390 844 --dpr{bad}")).is_err());
+        }
     }
 
     #[test]

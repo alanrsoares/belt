@@ -78,7 +78,7 @@ fn zoom_keeps_a_side_panel_target_in_frame() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
-    cdp.set_viewport(1600, 900).unwrap();
+    cdp.set_viewport("1600x900".parse().unwrap()).unwrap();
     cdp.navigate(
         "data:text/html,<body style='margin:0;display:flex;height:100vh'>\
          <main style='flex:1'>tree</main>\
@@ -103,21 +103,25 @@ fn a_recording_refuses_another_viewport_size() {
     if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
-    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
-    // No `viewport` yet: the browser's own size is the one to keep.
+    let args = ["--force-device-scale-factor=1.1".to_string()];
+    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &args).unwrap();
+    // No `viewport` yet: the browser's own size and ratio are the ones to keep.
     let size = cdp.evaluate("[innerWidth, innerHeight]").unwrap();
     let [w, h] = [0, 1].map(|i| num(&size.as_array().unwrap()[i]).to_string());
     let (w, h): (u32, u32) = (w.parse().unwrap(), h.parse().unwrap());
     let dir = std::env::temp_dir().join(format!("wd-viewport-take-{}", std::process::id()));
     cdp.start_take(dir.clone(), "out.mp4").unwrap();
-    cdp.set_viewport(w, h).unwrap();
-    let err = cdp.set_viewport(390, 844).unwrap_err();
-    assert!(err.contains("'record stop'"), "{err}");
+    cdp.set_viewport(format!("{w}x{h}@1.1").parse().unwrap())
+        .unwrap();
+    for other in ["390x844@1.1".to_string(), format!("{w}x{h}")] {
+        let err = cdp.set_viewport(other.parse().unwrap()).unwrap_err();
+        assert!(err.contains("'record stop'"), "{other}: {err}");
+    }
     assert_eq!(
         cdp.evaluate("innerWidth").unwrap().to_json_string(),
         w.to_string()
     );
     cdp.abandon_take();
-    cdp.set_viewport(390, 844).unwrap();
+    cdp.set_viewport("390x844".parse().unwrap()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

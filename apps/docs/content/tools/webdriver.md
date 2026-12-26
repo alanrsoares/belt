@@ -124,6 +124,7 @@ Verb-specific options:
 | :------------------------------ | :---------------------------------------------------------- |
 | `--all`                         | With `snapshot`: print the full accessibility tree.         |
 | `--errors`, `--full`, `--clear` | With `console`: show buffered errors, everything, or clear. |
+| `--dpr <n>`                     | With `viewport`: device pixels per CSS pixel (default 1).   |
 | `--full-page`, `--selector`     | With `screenshot`: capture the whole page or one element.   |
 | `--say <words>`                 | With `caption`: speak these words instead of the caption.   |
 | `--status`, `--body`, `--type`  | With `mock`: the response's status, body text and type.     |
