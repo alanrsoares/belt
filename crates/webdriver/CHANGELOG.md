@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.19.3...webdriver-v0.20.0) (2026-12-26)
+
+
+### Features
+
+* **webdriver:** give viewport a pixel ratio ([#128](https://github.com/alanrsoares/belt/issues/128)) ([9f48f5e](https://github.com/alanrsoares/belt/commit/9f48f5e676c3940c2fc5323b1091b7abf33b743b))
+
 ## [0.19.3](https://github.com/alanrsoares/belt/compare/webdriver-v0.19.2...webdriver-v0.19.3) (2026-12-23)
 
 
