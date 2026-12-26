@@ -368,3 +368,17 @@ fn markdown_keeps_structure_and_drops_chrome() {
     assert_eq!(md, want);
     assert!(cdp.page_markdown(Some("css=#nope"), 0).is_err());
 }
+
+#[test]
+fn a_viewport_has_a_pixel_ratio() {
+    let Some((_b, mut cdp)) = launch() else {
+        return;
+    };
+    cdp.set_viewport("390x844@3".parse().unwrap()).unwrap();
+    cdp.navigate(PAGE, 10_000).unwrap();
+    let size = "[innerWidth, innerHeight, devicePixelRatio].join()";
+    assert_eq!(eval(&mut cdp, size), "\"390,844,3\"");
+    // A PNG keeps its width and height at bytes 16 to 24.
+    let png = cdp.capture_screenshot(false, None).unwrap();
+    assert_eq!(png[16..24], [0, 0, 4, 146, 0, 0, 9, 228]);
+}

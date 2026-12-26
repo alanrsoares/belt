@@ -99,7 +99,7 @@ fn tab_follows_a_popup_and_back() {
     };
     let url = serve("<a href='/popup' target='_blank'>Open</a>");
     cdp.navigate(&url, 10_000).unwrap();
-    cdp.set_viewport(800, 600).unwrap();
+    cdp.set_viewport("800x600@2".parse().unwrap()).unwrap();
     cdp.add_mock(fulfill("*/api", "from the mock")).unwrap();
     cdp.click("text=Open", 5_000).unwrap();
 
@@ -107,7 +107,10 @@ fn tab_follows_a_popup_and_back() {
     let landed = cdp.switch_tab("/popup", 5_000, &[]).unwrap();
     assert!(landed.ends_with("/popup"), "{landed}");
     // The new tab has this run's viewport, and mocks from its next request.
-    assert_eq!(eval(&mut cdp, "innerWidth"), "800");
+    assert_eq!(
+        eval(&mut cdp, "[innerWidth, devicePixelRatio].join()"),
+        "\"800,2\""
+    );
     assert_eq!(
         eval(&mut cdp, "fetch('/api').then(r => r.text())"),
         r#""from the mock""#

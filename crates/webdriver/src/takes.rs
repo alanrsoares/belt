@@ -6,7 +6,7 @@
 use crate::cdp::{Baseline, CdpSession};
 use crate::cli::CliOptions;
 use crate::dsl::Emulation;
-use crate::dsl::{Edge, Entrance, SceneCue, Step};
+use crate::dsl::{Edge, Entrance, SceneCue, Step, Viewport};
 use crate::record::{self, Part, Take};
 use crate::{execute_steps, recording_outcome, status_word, Flow};
 use local_common::term::Colour;
@@ -291,18 +291,18 @@ impl Plan<'_> {
     /// and runs none of the prelude's `goto`, sign-in or data steps. A
     /// `viewport` or `emulate` behind `if` depends on the page, which only a
     /// run can see.
-    fn baseline(&self, start: Option<(u32, u32)>) -> Result<Baseline, String> {
+    fn baseline(&self, start: Option<Viewport>) -> Result<Baseline, String> {
         let mut viewport = start;
         let mut emulations: Vec<Emulation> = Vec::new();
         for step in self.prelude {
             match (step, step.held_or_self()) {
-                (Step::If { .. }, s) if matches!(s, Step::Viewport { .. } | Step::Emulate(_)) => {
+                (Step::If { .. }, s) if matches!(s, Step::Viewport(_) | Step::Emulate(_)) => {
                     return Err(format!(
                         "--plan cannot tell the viewport: '{}' runs behind 'if' before 'record'",
                         s.verb()
                     ));
                 }
-                (_, Step::Viewport { width, height }) => viewport = Some((*width, *height)),
+                (_, Step::Viewport(v)) => viewport = Some(*v),
                 (_, Step::Emulate(e)) => emulations.push(e.clone()),
                 _ => {}
             }
@@ -316,7 +316,7 @@ impl Plan<'_> {
 pub(crate) fn preview(
     plan: &Plan<'_>,
     opts: &CliOptions,
-    start: Option<(u32, u32)>,
+    start: Option<Viewport>,
     out: &mut impl Write,
     c: &Colour,
 ) -> Result<(), String> {
@@ -855,10 +855,11 @@ mod tests {
         )
         .unwrap();
         let p = plan(&steps).unwrap().unwrap();
-        let base = p.baseline(Some((1, 1))).unwrap();
+        let saved: Viewport = "1x1".parse().unwrap();
+        let base = p.baseline(Some(saved)).unwrap();
         assert_eq!(
             base,
-            Baseline::new(Some((800, 600)), vec![Emulation::Touch(true)])
+            Baseline::new("800x600".parse().ok(), vec![Emulation::Touch(true)])
         );
         // No viewport step: a session's saved one stands.
         let steps = parse_script(
@@ -868,8 +869,8 @@ mod tests {
         .unwrap();
         let p = plan(&steps).unwrap().unwrap();
         assert_eq!(
-            p.baseline(Some((1, 1))).unwrap(),
-            Baseline::new(Some((1, 1)), Vec::new())
+            p.baseline(Some(saved)).unwrap(),
+            Baseline::new(Some(saved), Vec::new())
         );
     }
 

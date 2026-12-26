@@ -78,7 +78,7 @@ fn zoom_keeps_a_side_panel_target_in_frame() {
         return;
     }
     let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
-    cdp.set_viewport(1600, 900).unwrap();
+    cdp.set_viewport("1600x900".parse().unwrap()).unwrap();
     cdp.navigate(
         "data:text/html,<body style='margin:0;display:flex;height:100vh'>\
          <main style='flex:1'>tree</main>\
@@ -110,14 +110,17 @@ fn a_recording_refuses_another_viewport_size() {
     let (w, h): (u32, u32) = (w.parse().unwrap(), h.parse().unwrap());
     let dir = std::env::temp_dir().join(format!("wd-viewport-take-{}", std::process::id()));
     cdp.start_take(dir.clone(), "out.mp4").unwrap();
-    cdp.set_viewport(w, h).unwrap();
-    let err = cdp.set_viewport(390, 844).unwrap_err();
-    assert!(err.contains("'record stop'"), "{err}");
+    cdp.set_viewport(format!("{w}x{h}").parse().unwrap())
+        .unwrap();
+    for other in ["390x844".to_string(), format!("{w}x{h}@2")] {
+        let err = cdp.set_viewport(other.parse().unwrap()).unwrap_err();
+        assert!(err.contains("'record stop'"), "{other}: {err}");
+    }
     assert_eq!(
         cdp.evaluate("innerWidth").unwrap().to_json_string(),
         w.to_string()
     );
     cdp.abandon_take();
-    cdp.set_viewport(390, 844).unwrap();
+    cdp.set_viewport("390x844".parse().unwrap()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

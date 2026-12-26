@@ -428,7 +428,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
 {}
     {} <url>                     Navigate to URL (default for initial URL)
     {}                         Reload current page
-    {} <w> <h>               Set window size (e.g. 1280 800 or 1280x800)
+    {} <w> <h> [--dpr <n>]   Set window size (e.g. 1280 800 or 1280x800); --dpr: device pixels per CSS pixel
     {} <loc> [timeout]       Wait until element is visible AND painted
     {} <substr> [t]      Wait until URL contains substring (redirects)
     {} [quiet]     Wait until DOM stops mutating (default 500ms; alias: settle)
