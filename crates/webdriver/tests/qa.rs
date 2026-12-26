@@ -382,3 +382,68 @@ fn a_viewport_has_a_pixel_ratio() {
     let png = cdp.capture_screenshot(false, None).unwrap();
     assert_eq!(png[16..24], [0, 0, 4, 146, 0, 0, 9, 228]);
 }
+
+/// Through the binary, because the step launches a browser of its own.
+#[test]
+fn a_sheet_shows_each_picture_and_leaves_the_page() {
+    let Some((_b, mut cdp)) = launch() else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("wd-sheet-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for colour in ["red", "blue"] {
+        cdp.navigate(&format!("data:text/html,<body bgcolor={colour}>"), 10_000)
+            .unwrap();
+        std::fs::write(
+            dir.join(format!("{colour}.png")),
+            cdp.capture_screenshot(false, None).unwrap(),
+        )
+        .unwrap();
+    }
+    std::fs::write(dir.join("not.png"), "text").unwrap();
+    let run = |steps: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_belt-webdriver"))
+            .current_dir(&dir)
+            .args(["data:text/html,<title>kept</title>", "viewport", "500x400"])
+            .args(steps)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr)
+    };
+
+    let said = run(&[
+        "sheet",
+        "all.png",
+        "red.png",
+        "blue.png",
+        "eval",
+        "document.title + innerWidth",
+    ]);
+    assert!(said.contains("kept500"), "{said}");
+
+    let sheet = local_common::base64::encode(&std::fs::read(dir.join("all.png")).unwrap());
+    let colours = format!(
+        "(async () => {{
+            const img = new Image();
+            img.src = 'data:image/png;base64,{sheet}';
+            await img.decode();
+            const ctx = document.createElement('canvas').getContext('2d');
+            const at = (x) => {{
+                ctx.drawImage(img, -x, -20);
+                return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)].join();
+            }};
+            return [img.width, at(100), at(744)].join(' ');
+        }})()"
+    );
+    assert_eq!(eval(&mut cdp, &colours), "\"1288 255,0,0 0,0,255\"");
+
+    for (file, why) in [
+        ("gone.png", "failed to read 'gone.png'"),
+        ("not.png", "'not.png' is not a picture"),
+    ] {
+        let said = run(&["sheet", "bad.png", "red.png", file]);
+        assert!(said.contains(why), "{said}");
+        assert!(!dir.join("bad.png").exists());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

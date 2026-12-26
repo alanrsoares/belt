@@ -25,7 +25,7 @@ One line per step: `ok`, `ok <payload>`, `warn <detail>`, or `err <message>`. Ex
 
 - `warn` is not a failure: near-blank screenshot, `a11y` findings, too many `find` matches, `snapshot` cut at 200 nodes.
 - A failed step stops the run unless `--keep-going`.
-- `--json`: one object per line instead, `{"step":3,"verb":"text","ok":true,"value":"Welcome","ms":41}`. A failure is `"ok":false,"error":"…"`, a warning adds `"warn":"…"`. `value` is JSON where natural: `eval` results unquoted, `snapshot`/`find` as `[{"ref","role","name"}]`, `console` as an array of lines, `screenshot`/`pdf` as `{"path","bytes"}`; else the text. Lines with no step: `{"event":"dialog","value":…}`, `{"event":"gpu","warn":…}`, and `{"verb":"record",…}` when a run ends mid-recording. A run that stops on a failure also prints the error on stderr. Not with `record … takes`.
+- `--json`: one object per line instead, `{"step":3,"verb":"text","ok":true,"value":"Welcome","ms":41}`. A failure is `"ok":false,"error":"…"`, a warning adds `"warn":"…"`. `value` is JSON where natural: `eval` results unquoted, `snapshot`/`find` as `[{"ref","role","name"}]`, `console` as an array of lines, `screenshot`/`sheet`/`pdf` as `{"path","bytes"}`; else the text. Lines with no step: `{"event":"dialog","value":…}`, `{"event":"gpu","warn":…}`, and `{"verb":"record",…}` when a run ends mid-recording. A run that stops on a failure also prints the error on stderr. Not with `record … takes`.
 
 ## Locators
 
@@ -78,6 +78,7 @@ Recording verbs are one line here; read [`RECORDING.md`](RECORDING.md) before wr
 - `snapshot [--all]` — Accessibility tree as `eN role "name"`, max 200 nodes (`warn` past that; use `find`).
 - `frame <substr> | --top` — Target an iframe by URL or name, or the top page.
 - `screenshot [path] [--full-page] [--selector <loc>]` — PNG.
+- `sheet <out.png> <picture…>` — PNGs or JPEGs from disk on one PNG, each under its name. It does not touch the page.
 - `pdf [path]` — Print to PDF.
 - `html [path]` — Current HTML to a file or stdout.
 - `record <path>|stop` — Screencast via `ffmpeg`; options `crf N`, `music f`.

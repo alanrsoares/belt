@@ -456,6 +456,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
     {} [--all]                 Accessibility tree as 'eN role \"name\"' lines
     {} <substr> | --top           Aim later commands at an iframe (URL or name)
     {} [path] [flags]      Capture PNG (flags: --full-page, --selector <loc>)
+    {} <out.png> <picture>...   PNGs or JPEGs from disk on one PNG, each under its name
     {} [path]                     Print page to PDF
     {} [path]                    Dump current HTML to file or stdout
     {} <path> [crf N] [music f] | stop  Screencast via ffmpeg. mp4/mov are libx264 crf 18 (N: 0-51); music f loops under the voice
@@ -579,6 +580,7 @@ pub fn print_help(out: &mut impl Write, c: &Colour) {
         c.yellow("snapshot"),
         c.yellow("frame"),
         c.yellow("screenshot"),
+        c.yellow("sheet"),
         c.yellow("pdf"),
         c.yellow("html"),
         c.yellow("record"),
