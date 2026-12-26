@@ -2,4 +2,8 @@
 # Enable with `just hooks`. Runs `just qa`: what CI checks on every OS, minus
 # the cross-platform matrix. Skip once with `git push --no-verify`.
 cd "$(git rev-parse --show-toplevel)" || exit 1
+# In a linked worktree git exports GIT_DIR, and the tests' own `git` calls would
+# change this repository.
+# shellcheck disable=SC2046 # one word per variable
+unset $(git rev-parse --local-env-vars)
 exec just qa
