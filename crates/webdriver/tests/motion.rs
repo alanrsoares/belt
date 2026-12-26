@@ -103,16 +103,17 @@ fn a_recording_refuses_another_viewport_size() {
     if !webdriver::browser::test_browser_available().unwrap() {
         return;
     }
-    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &[]).unwrap();
-    // No `viewport` yet: the browser's own size is the one to keep.
+    let args = ["--force-device-scale-factor=1.1".to_string()];
+    let (_browser, mut cdp) = BrowserInstance::launch(None, true, None, &args).unwrap();
+    // No `viewport` yet: the browser's own size and ratio are the ones to keep.
     let size = cdp.evaluate("[innerWidth, innerHeight]").unwrap();
     let [w, h] = [0, 1].map(|i| num(&size.as_array().unwrap()[i]).to_string());
     let (w, h): (u32, u32) = (w.parse().unwrap(), h.parse().unwrap());
     let dir = std::env::temp_dir().join(format!("wd-viewport-take-{}", std::process::id()));
     cdp.start_take(dir.clone(), "out.mp4").unwrap();
-    cdp.set_viewport(format!("{w}x{h}").parse().unwrap())
+    cdp.set_viewport(format!("{w}x{h}@1.1").parse().unwrap())
         .unwrap();
-    for other in ["390x844".to_string(), format!("{w}x{h}@2")] {
+    for other in ["390x844@1.1".to_string(), format!("{w}x{h}")] {
         let err = cdp.set_viewport(other.parse().unwrap()).unwrap_err();
         assert!(err.contains("'record stop'"), "{other}: {err}");
     }
