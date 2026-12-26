@@ -157,6 +157,16 @@ belt webdriver http://localhost:3000 \
   har run.har
 ```
 
+`sheet` puts pictures from disk on one PNG, each under its name. The page does
+not change:
+
+```sh
+belt webdriver http://localhost:3000 \
+  viewport 1280 800 screenshot wide.png \
+  viewport 390 844 --dpr 2 screenshot phone.png \
+  sheet both.png wide.png phone.png
+```
+
 `record demo.mp4 music bed.mp3` loops a music bed under the narration.
 
 ## Benchmarks

@@ -7,6 +7,7 @@ pub mod dsl;
 pub mod locator;
 pub mod network;
 pub mod record;
+mod sheet;
 mod takes;
 pub mod tts;
 mod ws;
@@ -879,6 +880,17 @@ fn run_step(
             } else {
                 Outcome::with(format!("{where_} ({size})"))
             }
+            .value(saved_file(c, path, bytes.len()))
+        }
+        Step::Sheet { path, files } => {
+            let bytes = sheet::draw(files, opts.custom_browser.as_deref(), &opts.browser_args)?;
+            fs::write(path, &bytes)
+                .map_err(|e| format!("failed to save sheet to '{path}': {e}"))?;
+            Outcome::with(format!(
+                "{} ({})",
+                linked(c, path),
+                format_size(bytes.len() as u64)
+            ))
             .value(saved_file(c, path, bytes.len()))
         }
         Step::Pdf { path } => {

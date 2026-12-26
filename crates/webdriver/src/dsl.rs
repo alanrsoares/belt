@@ -70,6 +70,11 @@ pub enum Step {
         full_page: bool,
         selector: Option<String>,
     },
+    /// Pictures from disk drawn on one PNG, each under its name.
+    Sheet {
+        path: String,
+        files: Vec<String>,
+    },
     Pdf {
         path: String,
     },
@@ -375,6 +380,7 @@ impl Step {
             Step::Markdown { .. } => "markdown",
             Step::Console { .. } => "console",
             Step::Screenshot { .. } => "screenshot",
+            Step::Sheet { .. } => "sheet",
             Step::Pdf { .. } => "pdf",
             Step::Html { .. } => "html",
             Step::ExpectText { .. } => "expect-text",
@@ -871,6 +877,14 @@ fn parse_marked(
     let lit = |i: usize| !filled.get(i).copied().unwrap_or(false);
     let verb_at = |i: usize| lit(i) && is_verb(&tokens[i]);
     let url_at = |i: usize| lit(i) && is_url(&tokens[i]);
+    // The first path is required, so it is taken as written. More run to the next
+    // verb or URL, so a CLI line can go on after them.
+    let paths_at = |first: usize| -> Vec<String> {
+        (first..tokens.len())
+            .take_while(|&i| i == first || (!verb_at(i) && !url_at(i)))
+            .map(|i| tokens[i].clone())
+            .collect()
+    };
     let mut steps = Vec::new();
     let mut idx = 0;
 
@@ -1310,6 +1324,18 @@ fn parse_marked(
                     selector,
                 });
             }
+            "sheet" => {
+                idx += 1;
+                let paths = paths_at(idx + 1);
+                let Some(path) = tokens.get(idx).filter(|_| !paths.is_empty()) else {
+                    return Err("'sheet' requires <out.png> and <picture> arguments".to_string());
+                };
+                idx += 1 + paths.len();
+                steps.push(Step::Sheet {
+                    path: path.clone(),
+                    files: paths,
+                });
+            }
             "pdf" => {
                 idx += 1;
                 let path = if idx < tokens.len() && !tokens[idx].starts_with('-') && !verb_at(idx) {
@@ -1394,12 +1420,7 @@ fn parse_marked(
                 let Some(selector) = tokens.get(idx) else {
                     return Err("'upload' requires <locator> and <path> arguments".to_string());
                 };
-                // The first path is required, so it is taken as written. More run to the
-                // next verb or URL, so a CLI line can go on after them.
-                let paths: Vec<String> = (idx + 1..tokens.len())
-                    .take_while(|&i| i == idx + 1 || (!verb_at(i) && !url_at(i)))
-                    .map(|i| tokens[i].clone())
-                    .collect();
+                let paths = paths_at(idx + 1);
                 if paths.is_empty() {
                     return Err("'upload' requires <locator> and <path> arguments".to_string());
                 }
@@ -1901,6 +1922,7 @@ const VERBS: &[&str] = &[
     "fill-env",
     "eval",
     "screenshot",
+    "sheet",
     "pdf",
     "html",
     "reload",
@@ -2962,6 +2984,23 @@ mod tests {
                 Step::Wait { duration_ms: 1000 }
             ]
         );
+    }
+
+    #[test]
+    fn sheet_takes_an_output_and_its_pictures() {
+        assert_eq!(
+            parse_script("sheet all.png a.png 'b c.png' wait 1s", 1000).unwrap(),
+            vec![
+                Step::Sheet {
+                    path: "all.png".into(),
+                    files: vec!["a.png".into(), "b c.png".into()]
+                },
+                Step::Wait { duration_ms: 1000 }
+            ]
+        );
+        for short in ["sheet", "sheet all.png"] {
+            assert!(parse_script(short, 1000).is_err(), "{short}");
+        }
     }
 
     #[test]
