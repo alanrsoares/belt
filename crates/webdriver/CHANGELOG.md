@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.20.0...webdriver-v0.21.0) (2026-12-26)
+
+
+### Features
+
+* **webdriver:** put pictures on one sheet ([#131](https://github.com/alanrsoares/belt/issues/131)) ([c2df95b](https://github.com/alanrsoares/belt/commit/c2df95b5899e1b6e8def4accc53d614d607ec5aa))
+
 ## [0.20.0](https://github.com/alanrsoares/belt/compare/webdriver-v0.19.3...webdriver-v0.20.0) (2026-12-26)
 
 
